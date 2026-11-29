@@ -35,6 +35,8 @@ class HdPack(unittest.TestCase):
         self.sprite_rgba = tile_rgba()
         (self.assets / "zz/sprite/car/0000").mkdir(parents=True)
         (self.assets / "zz/sprite/car/0000/default.png").write_bytes(png_bytes(4, 4, self.sprite_rgba))
+        (self.assets / "zz/font/00/0000").mkdir(parents=True)
+        (self.assets / "zz/font/00/0000/default.png").write_bytes(png_bytes(4, 4, self.rgba))
         style = {"name": "zz", "source_sha256": "a" * 64,
                  "chunks": [{"type": "TILE", "size": 65536, "sha256": "b" * 64, "offset": 6},
                             {"type": "PALX", "size": 32768, "sha256": "3" * 64, "offset": 65550}],
@@ -45,6 +47,10 @@ class HdPack(unittest.TestCase):
                      {"id": "gta2/sty/zz/sprite/car/0000/default", "type": "sprite", "variant": "default",
                       "index": 0, "sprite_index": 7, "width": 4, "height": 4, "png": "zz/sprite/car/0000/default.png",
                       "original_sha256": "e" * 64, "indexed_sha256": "f" * 64},
+                     {"id": "gta2/sty/zz/font/00/0000/default", "type": "font", "variant": "default",
+                      "index": 0, "font_index": 0, "glyph_index": 0, "sprite_index": 8,
+                      "width": 4, "height": 4, "png": "zz/font/00/0000/default.png",
+                      "original_sha256": "6" * 64, "indexed_sha256": "7" * 64},
                      {"id": "gta2/sty/zz/delta/0000/00", "type": "delta", "variant": "delta:0", "index": 0, "sprite_index": 0,
                       "width": 4, "height": 4, "png": "zz/tile/0001/default.png",
                       "original_sha256": "1" * 64, "indexed_sha256": "2" * 64},
@@ -144,6 +150,26 @@ class HdPack(unittest.TestCase):
         e["image"]["sha256"] = sha(blob)
         self.write([e])
         self.rejects("dimensions")
+
+    def test_font_restyle_profile_allows_new_coverage_and_marks_the_index(self):
+        """Only a font can redraw its coverage; the compiled host marks it explicitly."""
+        aid = "gta2/sty/zz/font/00/0000/default"
+        e = self.entry(aid, "6" * 64)
+        changed = bytearray(hp.upscale(4, 4, self.rgba, 2))
+        changed[3] = 255                              # a new pixel of the letter
+        blob = png_bytes(8, 8, bytes(changed))
+        (self.pack / e["image"]["path"]).write_bytes(blob)
+        e["image"]["sha256"] = sha(blob)
+        self.write([e])
+        self.rejects("exact-appearance must preserve a glyph's coverage")
+        self.write([e])
+        doc = json.loads((self.pack / "pack.json").read_text())
+        doc["profile"] = "font-restyle-v1"
+        (self.pack / "pack.json").write_text(json.dumps(doc))
+        out = Path(self.tmp.name) / "out"
+        self.assertEqual(hp.compile_pack(self.pack, self.assets, out), (1, []))
+        line = next(l for l in (out / "index.txt").read_text().splitlines() if l.startswith("sprite "))
+        self.assertTrue(line.endswith(" restyle"))
 
     def test_remap_delta_compiles_with_remap_and_key(self):
         self.write([self.entry("gta2/sty/zz/delta/0000/00/remap-003", "4" * 64)])

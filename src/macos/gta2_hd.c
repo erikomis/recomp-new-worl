@@ -54,6 +54,7 @@ typedef struct { char name[16]; uint32_t bytes; uint8_t sha[32]; } style_t;
 typedef struct {
     int style, kind, variant; uint32_t index; int w, h, scale; uint8_t sha[32]; char file[256]; uint8_t *rgba; uint64_t used;
     char orig_file[256]; uint8_t *orig;            /* sprites and deltas: the x1 original (RGBA), to check against */
+    int restyle;                                   /* a glyph drawn anew (font-restyle-v1): its own alpha, not the original's */
 } entry_t;
 static style_t g_styles[8];
 static int g_nstyles;
@@ -192,9 +193,10 @@ int gta2_hd_start(const char *dir) {
             if (hexsha(sh, st->sha)) g_nstyles++;
             continue;
         }
+        char mark[16] = "";
         if (sscanf(line, "tile %15s %u %d %d %d %64s %299s", name, &index, &w, &h, &scale, sh, file) == 7) kind = K_TILE;
-        else if (sscanf(line, "sprite %15s %u %d %d %d %d %64s %299s %299s", name, &index, &variant, &w, &h, &scale, sh, file,
-                        orig) == 9)
+        else if (sscanf(line, "sprite %15s %u %d %d %d %d %64s %299s %299s %15s", name, &index, &variant, &w, &h, &scale, sh, file,
+                        orig, mark) >= 9)
             kind = K_SPRITE;
         else if (sscanf(line, "delta %15s %u %d %d %d %d %64s %299s %299s", name, &index, &variant, &w, &h, &scale, sh, file,
                         orig) == 9)
@@ -213,6 +215,7 @@ int gta2_hd_start(const char *dir) {
         e->style = st, e->kind = kind, e->index = index, e->variant = variant, e->w = w, e->h = h, e->scale = scale;
         snprintf(e->file, sizeof e->file, "%s", file);
         snprintf(e->orig_file, sizeof e->orig_file, "%s", orig);
+        e->restyle = kind == K_SPRITE && !strcmp(mark, "restyle");
         if (remap >= 0) {                                    /* a remap's delta: keyed by its palette */
             e->index = DELTA_INDEX(index, key);
             int known = remap_of_key(st, (uint16_t)key);
@@ -687,7 +690,11 @@ int gta2_hd_texture(surf_t *s, int *w, int *h, const uint32_t **argb, const uint
                 size_t o = (size_t)(y / sc) * (size_t)s->w + (size_t)(x / sc), d = (size_t)y * W + (size_t)x;
                 uint32_t v = s->argb[o];
                 uint8_t key = s->keyed[o];
-                if (x / sc < e->w && y / sc < e->h && !key && (v >> 24)) {
+                if (e->restyle && !comp && x / sc < e->w && y / sc < e->h) {   /* a new letter: where it is drawn */
+                    const uint8_t *p = e->rgba + ((size_t)y * (size_t)(e->w * sc) + (size_t)x) * 4;
+                    if (p[3] >= 128) v = 0xFF000000u | through(p[0], rb) << 16 | through(p[1], gb) << 8 | through(p[2], bb), key = 0;
+                    else v &= 0x00FFFFFFu, key = 1;
+                } else if (x / sc < e->w && y / sc < e->h && !key && (v >> 24)) {
                     const uint8_t *p = e->rgba + ((size_t)y * (size_t)(e->w * sc) + (size_t)x) * 4;
                     int i = (y / sc) * e->w + x / sc;
                     if (comp && src[i] >= 0) {                /* the delta's HD block at its source, flipped if mirrored */

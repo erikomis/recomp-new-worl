@@ -32,6 +32,10 @@ DELTA_VARIANT = re.compile(r"delta:[0-9]+(:remap:[0-9]+)?")
 from gta2_assets import png_bytes  # noqa: E402  (the manifest's own PNG writer)
 
 FORMAT, PROFILE = "gta2-hd-pack", "exact-appearance-v1"
+# Font glyphs drawn anew (tools/gta2_font_pack.py): their alpha is the new
+# letter's, not the original's coverage; everything else in such a pack
+# keeps the exact-appearance rules.
+RESTYLE_PROFILE = "font-restyle-v1"
 SCALES = (2, 4, 8)
 LIMITS = {"json": 16 << 20, "entries": 16384, "side": 4096, "file": 64 << 20, "total": 512 << 20}
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -151,8 +155,9 @@ def validate(pack_dir, assets_dir):
         raise PackError("pack.json too large")
     pack = json.loads(data)
     exact_keys(pack, ("format", "format_version", "profile", "pack", "source_manifest", "entries"), "pack.json")
-    if (pack["format"], pack["format_version"], pack["profile"]) != (FORMAT, 1, PROFILE):
-        raise PackError(f"expected {FORMAT} v1, profile {PROFILE}")
+    if (pack["format"], pack["format_version"]) != (FORMAT, 1) or pack["profile"] not in (PROFILE, RESTYLE_PROFILE):
+        raise PackError(f"expected {FORMAT} v1, profile {PROFILE} or {RESTYLE_PROFILE}")
+    restyle = pack["profile"] == RESTYLE_PROFILE
     exact_keys(pack["pack"], ("id", "revision", "title", "author", "license"), "pack")
     if not isinstance(pack["pack"]["id"], str) or not PACK_ID.fullmatch(pack["pack"]["id"]):
         raise PackError("pack.id must be lower-case ASCII letters, digits, . _ -")
@@ -215,7 +220,9 @@ def validate(pack_dir, assets_dir):
             raise PackError(f"{aid}: image is {w}x{h}, expected {asset['width'] * s}x{asset['height'] * s}")
         _, _, orig = png_decode((Path(assets_dir) / asset["png"]).read_bytes())
         want = upscale(asset["width"], asset["height"], orig, s)
-        if any(rgba[i] not in (0, 255) or (rgba[i] == 0) != (want[i] == 0) for i in range(3, len(rgba), 4)):
+        if restyle and asset["type"] == "font":
+            pass                                         # a new letter: its own coverage, any alpha
+        elif any(rgba[i] not in (0, 255) or (rgba[i] == 0) != (want[i] == 0) for i in range(3, len(rgba), 4)):
             raise PackError(f"{aid}: alpha must be exactly the original coverage (0 or 255)")
         if asset["type"] in ("tile", "sprite", "font") and \
                 (asset["variant"] == "default" or str(asset["variant"]).startswith("remap:")):
@@ -268,8 +275,10 @@ def compile_pack(pack_dir, assets_dir, out_dir):
                          f"{asset['height']} {scale} {asset['indexed_sha256']} {rel} {org}")
             continue
         variant = -1 if asset["variant"] == "default" else int(str(asset["variant"]).split(":")[1])
+        # a restyled glyph: the host takes its alpha, not the original's coverage
+        mark = " restyle" if pack["profile"] == RESTYLE_PROFILE and asset["type"] == "font" else ""
         lines.append(f"sprite {style['name']} {asset['sprite_index']} {variant} {asset['width']} "
-                     f"{asset['height']} {scale} {asset['indexed_sha256']} {rel} {org}")
+                     f"{asset['height']} {scale} {asset['indexed_sha256']} {rel} {org}{mark}")
     (out / "index.txt").write_text("\n".join(lines) + "\n")
     return len(accepted), skipped
 

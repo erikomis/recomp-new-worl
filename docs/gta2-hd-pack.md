@@ -112,6 +112,22 @@ hífen e underscore, até 128 caracteres; são metadados, não caminhos.
 `entries` é uma lista não vazia, com um registro por `asset_id` exato.
 `styles` contém nomes únicos, exatamente os estilos usados nas entradas.
 
+### Perfil opcional `font-restyle-v1`
+
+`font-restyle-v1` usa o mesmo invólucro, hashes, escalas e regras de caminho,
+mas permite uma imagem de tipo `font` ter a própria cobertura alpha. É para
+tipografia redesenhada, não para tiles, sprites ou deltas: esses continuam
+sujeitos à cobertura original. O índice compilado marca cada glifo desse
+perfil; o runtime toma seu alpha novo só quando o descritor de origem não foi
+composto nem modificado pelo jogo. Se perder essa identidade, usa o original.
+
+`tools/gta2_font_pack.py` é um gerador local desse perfil. Ele renderiza uma
+fonte CoreText instalada no macOS dentro da célula, baseline e altura de cada
+glifo do STY, e reproduz as cores de preenchimento e contorno/sombra que
+encontrar na fonte original. A fonte instalada e as imagens resultantes não
+entram no repositório. Os acentuados (glifos 95–143) também são redesenhados,
+na ordem lida dos próprios glifos.
+
 ### Compatibilidade com o manifesto
 
 O vínculo é `schema_version + estilo/source_sha256 + asset_id/original_sha256`.
