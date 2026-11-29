@@ -78,9 +78,29 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--classic` | the original 640x480, no remaster |
 | `--pacing frame` | how frames reach the screen: `frame` (the default) on the game's frame boundary, `even` at the flip, `all` every write |
 | `--game DIR` | the game's install root, the folder with `WINO` and `GTADATA` (default `./game`) |
+| `--preset enhanced` | the picture: `classic` (the original, the default), `enhanced` or `remastered` |
+| `--aa fxaa` | FXAA on the frame (`off` by default) |
+| `--scaler lanczos` | the frame resampled on the GPU to the size it is shown at: `lanczos`, or `metalfx` when enlarging (`off`: the scaling above) |
+| `--lut FILE.cube`, `--lut-strength 0.8` | a 3D colour LUT over the picture |
+
+GTA1's picture effects (`src/macos/gta1_present.m`) are GTA2's presenter on
+the finished frame: the sharpen, contrast, saturation, vibrance and vignette
+of the presets, FXAA, the LUT and the scaler. GTA1 draws in software, so
+they take the whole frame, HUD included: no SMAA, bloom or lighting, which
+need the world apart from the HUD or the renderer's own data. With all of
+them off (Classic, the default) screen.c presents as it always has. With
+one on, each new frame is uploaded to a Metal texture (565 as B5G6R5, the
+8-bit front end through its palette) and drawn into SDL's target. In tests
+that path, forced with no effect (`GTA1_PRESENT_GPU=1`,
+`GTA1_PRESENT_CHECK=1`), drew 35 frames identical to screen.c's conversion:
+the 8-bit and 16-bit front end at 640x480 and the city at 1920x1080. With
+Remastered, FXAA and Lanczos the city ran at the same 22-24 frames a second
+as Classic, with the same worst gap (47-52 ms). `GTA1_PRESENT_SHOTS=DIR`
+writes the drawn frames as PPMs.
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
-fullscreen, F12 scaling. The settings are remembered in `gta-macos.ini`
+fullscreen, F12 scaling; F10's Picture, Anti-aliasing and Resampling take
+effect at once. The settings are remembered in `gta-macos.ini`
 beside the program. A controller maps to the game's keys: the stick and
 dpad steer, A is the vehicle, B attacks, X brakes, Y is special, the
 shoulders change weapon, Start is Esc.

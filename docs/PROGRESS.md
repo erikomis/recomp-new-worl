@@ -45,6 +45,7 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] HD pack coverage: remapped sprites (people, the player) now get HD inside the city (their registrations came before the district's style was recognised); every texture drawn in the city has a pack identity except the ones the game redraws; particles are ordinary sprites
 - [x] Anisotropic filtering (`--aniso 2..16`, opt-in): taps along a pixel's longer extent in the texture; off = identical
 - [x] Optional modern lettering (`tools/gta2_font_pack.py`, pack profile font-restyle-v1): the game's fonts drawn anew with a macOS font, in each glyph's cell, baseline and colours, accents included
+- [x] GTA1 on macOS: picture presets, FXAA, LUT and the GPU scaler on its finished frame (`--preset`, `--aa fxaa`, `--scaler`, `--lut`, F10), GTA2's presenter; off = screen.c's path; the GPU path with no effect identical to screen.c's conversion
 - [ ] MetalFX temporal (needs motion vectors and depth the engine does not give)
 - [ ] Validate missions, physical gamepad input, extended stability and visual parity
 
