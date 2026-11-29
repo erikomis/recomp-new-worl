@@ -96,6 +96,8 @@ void gta2_present_lighting(int pixel);
 /* Sprites' shadows softened at the edge (1) or the original (0), over the
  * preset's (Remastered: soft). */
 void gta2_present_shadows(int soft);
+/* Anisotropic filtering, at most `taps` (2..16; 0 off, the default in every preset). */
+void gta2_present_aniso(int taps);
 /* Ambient occlusion over the preset's: strength 0..1 (0 off), radius in
  * blocks; -1 keeps the preset's (Remastered: 0.6 over 0.75 blocks). */
 void gta2_present_ao(float strength, float radius);

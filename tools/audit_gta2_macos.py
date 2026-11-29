@@ -140,6 +140,7 @@ def main():
     parser.add_argument("--ui-scale", help="the HUD's size, 0.5 .. 1.5 of the original's")
     parser.add_argument("--view", help="the camera further back, 1.0 (original) .. 1.5")
     parser.add_argument("--ao", help="ambient occlusion strength 0..1, or strength:radius in blocks")
+    parser.add_argument("--aniso", help="anisotropic filtering, 0 (off) or 2..16 taps")
     parser.add_argument("--shadows", choices=("soft", "original"), help="sprites' shadows: a soft edge or the original")
     parser.add_argument("--scaler", choices=("off", "lanczos", "metalfx"),
                         help="the frame resampled on the GPU to the size shown (Lanczos, or MetalFX when enlarging)")
@@ -217,7 +218,7 @@ def main():
     for key in ("GTA2_SOFTWARE_D3D", "GTA_SHOTS", "GTA2_CAPTURE_PRESENTED", "GTA2_SCRIPTED_INPUT_ONLY", "GTA_TRACE",
                 "HLE_METALTRACE", "HLE_PRESENTTRACE", "HLE_METALSTATS", "GTA2_PRESENT_READBACK", "GTA2_EAGER_LOCKS", "GTA2_WIDESCREEN",
                 "GTA2_TICK_KEYS", "GTA2_TICK_SHOTS", "GTA2_TICK_LOG", "GTA2_FPS", "HLE_MAX_FPS", "GTA2_HD_PACK", "GTA2_PRESET", "GTA2_LUT",
-                "GTA2_BLOOM", "GTA2_HD_BUDGET_MB", "GTA2_HD_PRELOAD", "GTA2_LIGHTING", "GTA2_LIGHT_CHECK", "GTA2_SCALER", "GTA2_SHADOWS", "GTA2_AO", "GTA2_VIEW", "GTA2_UI_SCALE"):
+                "GTA2_BLOOM", "GTA2_HD_BUDGET_MB", "GTA2_HD_PRELOAD", "GTA2_LIGHTING", "GTA2_LIGHT_CHECK", "GTA2_SCALER", "GTA2_SHADOWS", "GTA2_AO", "GTA2_VIEW", "GTA2_UI_SCALE", "GTA2_ANISO"):
         env.pop(key, None)
     if args.hd_budget is not None:
         env["GTA2_HD_BUDGET_MB"] = str(args.hd_budget)
@@ -262,6 +263,8 @@ def main():
         command += ["--scaler", args.scaler]
     if args.shadows:
         command += ["--shadows", args.shadows]
+    if args.aniso:
+        command += ["--aniso", args.aniso]
     if args.ao:
         command += ["--ao", args.ao]
     if args.view:
@@ -404,6 +407,7 @@ def main():
         "lighting": args.lighting,
         "scaler": args.scaler,
         "shadows": args.shadows,
+        "aniso": args.aniso,
         "ao": args.ao,
         "view": args.view,
         "ui_scale": args.ui_scale,

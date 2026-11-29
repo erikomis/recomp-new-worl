@@ -326,6 +326,7 @@ extern void gta2_view_set(double v);
 extern int gta_menu_gta2_view(void);
 extern void gta_menu_gta2_set_view(int pct);
 static const char *g_ao_arg;             /* --ao STRENGTH[:RADIUS] or GTA2_AO; else the picture preset's */
+static int g_aniso_arg = -1;             /* --aniso 0|2..16 or GTA2_ANISO (off unless asked) */
 static int g_shadows_arg = -1;           /* --shadows soft|original or GTA2_SHADOWS; else the picture preset's */
 static int g_lighting_arg = -1;          /* --lighting vertex|pixel or GTA2_LIGHTING; else the picture preset's */
 extern int gta_menu_gta2_aa(void);
@@ -602,6 +603,10 @@ int main(int argc, char **argv) {
             if (g_scaler_arg < 0) { fprintf(stderr, "--scaler off, lanczos or metalfx\n"); return 1; }
         }
         else if (!strcmp(argv[i], "--ao") && i + 1 < argc) g_ao_arg = argv[++i];   /* 0..1[:0.25..3] */
+        else if (!strcmp(argv[i], "--aniso") && i + 1 < argc) {   /* anisotropic filtering: 0 off, 2..16 taps */
+            g_aniso_arg = atoi(argv[++i]);
+            if (g_aniso_arg != 0 && (g_aniso_arg < 2 || g_aniso_arg > 16)) { fprintf(stderr, "--aniso 0 (off) or 2..16\n"); return 1; }
+        }
         else if (!strcmp(argv[i], "--shadows") && i + 1 < argc) {   /* sprites' shadows: soft edge or the original */
             const char *v = argv[++i];
             if (strcmp(v, "soft") && strcmp(v, "original")) { fprintf(stderr, "--shadows soft or original\n"); return 1; }
@@ -635,7 +640,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--autotap") && i + 1 < argc) g_autotap = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace")) win32hle_trace = 1;
         else {
-            printf("usage: gta2 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer] [--res WxH] [--widescreen] [--view 1.0..1.5] [--ui-scale 0.5..1.5] [--fps 30|60|120] [--hd-pack DIR] [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--lut FILE.cube[:0..1]] [--bloom 0..2[:0..1]] [--lighting vertex|pixel] [--shadows soft|original] [--ao 0..1[:blocks]] [--scaler off|lanczos|metalfx] [--gamma 0.5..3.0]\n"
+            printf("usage: gta2 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer] [--res WxH] [--widescreen] [--view 1.0..1.5] [--ui-scale 0.5..1.5] [--fps 30|60|120] [--hd-pack DIR] [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--lut FILE.cube[:0..1]] [--bloom 0..2[:0..1]] [--lighting vertex|pixel] [--shadows soft|original] [--aniso 0|2..16] [--ao 0..1[:blocks]] [--scaler off|lanczos|metalfx] [--gamma 0.5..3.0]\n"
                    "            [--game DIR] [--mute] [--watchdog S] [--trace]\n"
                    "\n"
                    "--game DIR is the game's install folder (default ./gta2-game/extracted).\n");
@@ -808,6 +813,8 @@ int main(int argc, char **argv) {
     if (g_lighting_arg >= 0) gta2_present_lighting(g_lighting_arg);
     if (g_shadows_arg < 0 && getenv("GTA2_SHADOWS")) g_shadows_arg = !strcmp(getenv("GTA2_SHADOWS"), "soft");
     if (g_shadows_arg >= 0) gta2_present_shadows(g_shadows_arg);
+    if (g_aniso_arg < 0 && getenv("GTA2_ANISO")) g_aniso_arg = atoi(getenv("GTA2_ANISO"));
+    if (g_aniso_arg >= 0) gta2_present_aniso(g_aniso_arg);
     if (!g_ao_arg) g_ao_arg = getenv("GTA2_AO");
     if (g_ao_arg) {                      /* strength, or strength:radius in blocks */
         char *end;

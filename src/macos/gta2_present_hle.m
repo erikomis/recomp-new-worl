@@ -262,6 +262,7 @@ static float g_bloom_set[2] = { -1, -1 };           /* --bloom, over the preset'
 static int g_lighting_set = -1;                     /* --lighting, over the preset's (Enhanced and Remastered: per pixel) */
 static int g_shadows_set = -1;                      /* --shadows, over the preset's (Remastered: soft) */
 static float g_ao_set[2] = { -1, -1 };              /* --ao, over the preset's */
+static int g_aniso_set = -1;                        /* --aniso, over the preset's */
 #define SOFT_SHADOW_TEXELS 1.5f
 static void picture_apply(void) {
     float fx[6] = { 0 }, bl[2] = { 0, 0.75f };
@@ -281,6 +282,8 @@ static void picture_apply(void) {
     hle_metal_pixel_lights = g_lighting_set >= 0 ? g_lighting_set : g_preset > 0;
     /* Soft shadows, drawn by Direct3D on the GPU too: software Direct3D keeps the original edge. */
     hle_metal_shadows((g_shadows_set >= 0 ? g_shadows_set : g_preset == 2) ? SOFT_SHADOW_TEXELS : 0);
+    /* Anisotropic filtering: Direct3D on the GPU; software Direct3D samples as before. */
+    hle_metal_aniso(g_aniso_set > 0 ? g_aniso_set : 0);   /* opt-in: no preset turns it on */
     /* Ambient occlusion: Direct3D keeps the distances only while it is on. */
     float ao[2] = { g_preset == 2 ? 0.6f : 0, 0.75f };
     if (g_ao_set[0] >= 0) ao[0] = g_ao_set[0];
@@ -317,6 +320,12 @@ void gta2_present_ao(float strength, float radius) {
     picture_apply();
     fprintf(stderr, "[present] ambient occlusion: %s%.2f over %.2f blocks%s\n", strength < 0 ? "the preset's, " : "",
             strength < 0 ? 0 : strength, radius < 0 ? 0.75f : radius, g_on ? "" : " (frames through memory: none)");
+}
+void gta2_present_aniso(int taps) {
+    g_aniso_set = taps >= 2 && taps <= 16 ? taps : 0;
+    picture_apply();
+    fprintf(stderr, "[present] anisotropic filtering: %s\n", g_aniso_set ? "on" : "off");
+    if (g_aniso_set) fprintf(stderr, "[present]   up to %d taps along a pixel's longer extent in a texture\n", g_aniso_set);
 }
 void gta2_present_shadows(int soft) {
     g_shadows_set = soft != 0;

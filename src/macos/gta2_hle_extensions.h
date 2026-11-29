@@ -50,6 +50,9 @@ extern int hle_metal_pixel_lights;
 extern int hle_metal_ao_on;
 void hle_metal_ao(int on);
 void *hle_metal_world_dist(float *block_px);
+/* Anisotropic filtering: at most `taps` (2..16) bilinear taps along a pixel's
+ * longer extent in a texture; 0 off (the original sampling). */
+void hle_metal_aniso(int taps);
 /* Soft shadows: sprites' shadows with a penumbra of `radius` texels inward (0: the original edge). */
 void hle_metal_shadows(float radius);
 void hle_metal_lights(int n, const float (*l)[12], float ambient);
