@@ -368,10 +368,13 @@ rtk proxy python3 tools/audit_gta2_macos.py --renderer metal --scenario temple-r
 Replace `SESSION` with the actual directory name. `temple-reload` requires an
 existing nonempty status save, the expected initial 950000 cash from the
 MUCHCASH fixture, and unchanged status-save hashes. It rejects starting a new
-area with 500000. The experimental `classic-driving` scenario has not passed route validation.
-It requires at least a quarter block of horizontal motion of the same occupied car
-between nearby samples while forward input is observed, followed by an on-foot state. Current routes have been blocked by the church walls/fence; random traffic
-can also cause this wall-time script to miss a car and fail. A key press by itself
+area with 500000. `classic-driving` drives by world tick, so it is the same in every run: out
+of the church garden by a route read off `wil.gmp` (east, north past the
+diagonal wall at 164,137, east onto the avenue at 169,136), Enter at tick 680
+for the car that stops for the player, forward for 60 ticks (about six blocks
+south) and Enter again to get out. It requires at least a quarter block of
+horizontal motion of the same occupied car between nearby samples while
+forward input is observed, followed by an on-foot state. A key press by itself
 is insufficient. Captured runs are functional checks, not performance results.
 
 The runner defaults to `GTA2_SCRIPTED_INPUT_ONLY=1`: this test process ignores

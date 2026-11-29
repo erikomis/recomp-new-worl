@@ -36,10 +36,12 @@
     ]
   },
   "classic-driving": {
-    "description": "EXPERIMENTAL route, not validated: attempts to leave the church garden and enter traffic. Pass requires same-car horizontal motion under forward input followed by an on-foot state; failed navigation must remain a failure.",
-    "seconds": 135,
-    "res": "640x480",
-    "keys": "10:enter,16:enter,22:enter,30:down*3,36:right*0.25,38:up*2,42:left*0.25,44:up*10,57:right*0.25,59:up*5,66:enter,80:up*6,89:left*0.25,92:up*5,102:enter,110:up*3,120:esc,122:enter",
+    "description": "Deterministic drive by world tick: out of the church garden by the route read off wil.gmp (east, north past the diagonal wall at 164,137, east onto the avenue at 169,136), enter the car that stops for the player, accelerate about six blocks south and get out. Pass requires same-car horizontal motion under forward input followed by an on-foot state.",
+    "seconds": 60,
+    "res": "1280x720",
+    "keys": "4:enter,9:enter,14:enter",
+    "tick_keys": "40:right*8,55:up*64,130:left*8,145:up*48,205:right*8,220:up*90,680:enter,770:up*60,850:enter",
+    "tick_shots": "700,760,800,840,880",
     "required": [
       "vehicle_motion",
       "vehicle_exit_after_driving"
