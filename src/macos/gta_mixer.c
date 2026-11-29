@@ -507,6 +507,7 @@ void *mixer_load_wav(const char *path, uint32_t *bytes, int *rate, int *bits, in
             if (size > want) fseek(f, (long)(size - want), SEEK_CUR);
         } else if (!memcmp(ch, "data", 4)) {
             long here = ftell(f);
+            free(pcm);                               /* an earlier data chunk: the last one is kept */
             pcm = malloc(size ? size : 1);
             if (pcm && fread(pcm, 1, size, f) == size) {
                 *bytes = size;
