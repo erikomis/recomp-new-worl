@@ -46,22 +46,25 @@ int gta_menu_gta2_widescreen(void) { return g_gta2 && g_wide; }
 static int g_fps = 30;                  /* GTA2: frames a second, for the next start */
 static const int k_fps[3] = { 30, 60, 120 };
 int gta_menu_gta2_fps(void) { return g_gta2 ? g_fps : 30; }
-static int g_pic;                       /* GTA2: picture preset, at once */
+static int g_pic;                       /* picture preset, at once (GTA1: gta1_present.m) */
 static const char *const k_pic[3] = { "Classic", "Enhanced", "Remastered" };
 int gta_menu_gta2_picture(void) { return g_gta2 ? g_pic : 0; }
+int gta_menu_picture(void) { return g_pic; }
 void gta_menu_gta2_set_picture(int p) { if (p >= 0 && p < 3) g_pic = p; }
-static int g_aa;                        /* GTA2: anti-aliasing, at once: 0 off, 1 FXAA, 2 SMAA */
+static int g_aa;                        /* anti-aliasing, at once: 0 off, 1 FXAA, 2 SMAA (GTA2 only) */
 static const char *const k_aa[] = { "off", "fxaa", "smaa" };
 static const char *const k_aa_label[] = { "Off", "FXAA", "SMAA 1x" };
 static hle_menu_item_t g_aam[3];
 int gta_menu_gta2_aa(void) { return g_gta2 ? g_aa : 0; }
+int gta_menu_aa(void) { return g_gta2 || g_aa < 2 ? g_aa : 1; }   /* GTA1 has no world/HUD split for SMAA */
 void gta_menu_gta2_set_aa(int mode) { if (mode >= 0 && mode < 3) g_aa = mode; }
 
 static hle_menu_item_t g_sclm[3];
-static int g_scl;                       /* GTA2: the frame resampled to the shown size (gta2_present_scaler) */
+static int g_scl;                       /* the frame resampled to the shown size (both games' presenters) */
 static const char *const k_scl[] = { "off", "lanczos", "metalfx" };
 static const char *const k_scl_label[] = { "Off (the scaling above)", "Lanczos", "MetalFX (when enlarging)" };
 int gta_menu_gta2_scaler(void) { return g_gta2 ? g_scl : 0; }
+int gta_menu_scaler(void) { return g_scl; }
 void gta_menu_gta2_set_scaler(int m) { if (m >= 0 && m < 3) g_scl = m; }
 /* GTA2: the camera further back (gta2_widescreen.c's --view), at once. */
 static const int k_gview[] = { 100, 115, 130, 150 };
@@ -148,9 +151,9 @@ static void save_all(void) {
     if (g_gta2) ini_set("game", "widescreen", g_wide ? "1" : "0");
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_gview); ini_set("game", "camera", v); }
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v); }
-    if (g_gta2) ini_set("present", "picture", k_pic[g_pic]);
-    if (g_gta2) ini_set("present", "aa", k_aa[g_aa]);
-    if (g_gta2) ini_set("present", "scaler", k_scl[g_scl]);
+    ini_set("present", "picture", k_pic[g_pic]);
+    ini_set("present", "aa", k_aa[gta_menu_aa()]);
+    ini_set("present", "scaler", k_scl[g_scl]);
 }
 
 /* ---- the menu ----------------------------------------------------------- */
@@ -218,6 +221,20 @@ static void menu_open(void) {
     if (!g_gta2) {
     g_main[n].label = "View"; g_main[n].hint = "zoom";
     g_main[n].sub = g_view, g_main[n].nsub = 5, g_main[n].id = 0, n++;
+    /* GTA1's picture on the GPU (gta1_present.m): on the whole frame, HUD
+     * included, so FXAA only (SMAA and bloom want the world alone). */
+    for (int k = 0; k < 3; k++)
+        g_picm[k].label = k_pic[k], g_picm[k].id = ID_PIC + k, g_picm[k].checked = g_pic == k;
+    g_main[n].label = "Picture"; g_main[n].hint = NULL;
+    g_main[n].sub = g_picm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+    for (int k = 0; k < 2; k++)
+        g_aam[k].label = k_aa_label[k], g_aam[k].id = ID_AA + k, g_aam[k].checked = gta_menu_aa() == k;
+    g_main[n].label = "Anti-aliasing"; g_main[n].hint = NULL;
+    g_main[n].sub = g_aam, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+    for (int k = 0; k < 3; k++)
+        g_sclm[k].label = k_scl_label[k], g_sclm[k].id = ID_SCL + k, g_sclm[k].checked = g_scl == k;
+    g_main[n].label = "Resampling"; g_main[n].hint = NULL;
+    g_main[n].sub = g_sclm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
     }
     if (g_gta2) {   /* more world at the sides, past 4:3; it widens what the game counts as on screen */
         g_main[n].label = "Widescreen (Hor+)"; g_main[n].hint = "next start";
@@ -289,11 +306,11 @@ void gta_menu_start(void) {
         if (g_gta2 && ini_get("game", "widescreen", v, sizeof v)) g_wide = !strcmp(v, "1");
         if (g_gta2 && ini_get("game", "camera", v, sizeof v)) gta_menu_gta2_set_view(atoi(v));
         if (g_gta2 && ini_get("present", "fxaa", v, sizeof v)) g_aa = !strcmp(v, "1");   /* the older key */
-        if (g_gta2 && ini_get("present", "aa", v, sizeof v))
-            for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_aa[k])) g_aa = k;
-        if (g_gta2 && ini_get("present", "scaler", v, sizeof v))
+        if (ini_get("present", "aa", v, sizeof v))
+            for (int k = 0; k < (g_gta2 ? 3 : 2); k++) if (!strcasecmp(v, k_aa[k])) g_aa = k;
+        if (ini_get("present", "scaler", v, sizeof v))
             for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_scl[k])) g_scl = k;
-        if (g_gta2 && ini_get("present", "picture", v, sizeof v))
+        if (ini_get("present", "picture", v, sizeof v))
             for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_pic[k])) g_pic = k;
         if (g_gta2 && ini_get("game", "fps", v, sizeof v)) {
             int f = atoi(v);

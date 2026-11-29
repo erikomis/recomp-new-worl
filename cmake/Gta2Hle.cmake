@@ -1,6 +1,7 @@
-# Keep the upstream checkout untouched and GTA1 on its original sources.
-# GTA2 compiles build-local copies of two win32hle files with its presentation
-# extensions (src/macos/hle-patches). Context-only patching is deliberately
+# Keep the upstream checkout untouched. GTA2 compiles build-local copies of
+# three win32hle files with its presentation extensions (src/macos/hle-patches);
+# GTA1 takes the screen.c copy alone, whose hooks stay unset unless its picture
+# effects are on (gta1_present.m). Context-only patching is deliberately
 # restricted to the audited sources: an unknown runtime must be reviewed
 # instead of accepting a fuzzy patch.
 find_program(GTA2_PATCH_EXECUTABLE patch REQUIRED)

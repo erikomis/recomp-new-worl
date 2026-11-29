@@ -35,6 +35,7 @@
 #include "gta_keys.h"
 #include "pe_loader.h"
 #include "host.h"
+#include "gta1_present.h"
 
 #include "../remaster/remaster.h"   /* g_rm (defined in gta_hooks.c) */
 
@@ -212,6 +213,16 @@ static int quit_watch(void *ud, SDL_Event *e) {
     return 1;
 }
 
+/* F10's Picture, Anti-aliasing and Resampling (gta_menu.c), at once:
+ * applied when they change. */
+extern int gta_menu_picture(void), gta_menu_aa(void), gta_menu_scaler(void);
+static void picture_from_menu(void) {
+    static int pic = -1, aa = -1, scl = -1;
+    if (gta_menu_picture() != pic) gta1_present_preset(pic = gta_menu_picture());
+    if (gta_menu_aa() != aa) gta1_present_aa(aa = gta_menu_aa());
+    if (gta_menu_scaler() != scl) scl = gta1_present_scaler(gta_menu_scaler());
+}
+
 static void frame_pump(void) {
     static int watching;
     if (!watching && SDL_WasInit(SDL_INIT_EVENTS)) { SDL_AddEventWatch(quit_watch, NULL); watching = 1; }
@@ -221,6 +232,7 @@ static void frame_pump(void) {
     int w, h, pitch, bpp;
     unsigned seq = 0;
     hle_screen_pump();
+    picture_from_menu();
     gta_pad_pump();                       /* the game does not poll SDL: the pad is read here */
     uint32_t now = hle_ticks_ms();
     if (hle_dd_frame(&px, &w, &h, &pitch, &bpp, &pal, &seq) && seq != g_last_seq) {
@@ -262,8 +274,9 @@ static uint32_t exe_stamp(const char *path) {
 int main(int argc, char **argv) {
     char game_buf[PATH_MAX];
     const char *game = "game";
-    const char *scale = NULL;
-    int run = 0;
+    const char *scale = NULL, *lut = NULL;
+    int run = 0, preset = -1, aa = -1, scaler = -1;
+    float lut_strength = 1.0f;
     setvbuf(stderr, NULL, _IONBF, 0);
 
     g_rm.res_w = 1920; g_rm.res_h = 1080;   /* the remaster's defaults; --classic for 640x480 */
@@ -293,10 +306,25 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) g_dp_port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--watchdog") && i + 1 < argc) g_watchdog_s = (unsigned)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--trace")) win32hle_trace = 1;
+        else if (!strcmp(argv[i], "--preset") && i + 1 < argc) {
+            if ((preset = gta1_present_preset_of(argv[++i])) < 0) { fprintf(stderr, "--preset classic|enhanced|remastered\n"); return 1; }
+        }
+        else if (!strcmp(argv[i], "--aa") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strcmp(m, "off") && strcmp(m, "fxaa")) { fprintf(stderr, "--aa off|fxaa\n"); return 1; }
+            aa = !strcmp(m, "fxaa");
+        }
+        else if (!strcmp(argv[i], "--scaler") && i + 1 < argc) {
+            if ((scaler = gta1_present_scaler_of(argv[++i])) < 0) { fprintf(stderr, "--scaler off|lanczos|metalfx\n"); return 1; }
+        }
+        else if (!strcmp(argv[i], "--lut") && i + 1 < argc) lut = argv[++i];
+        else if (!strcmp(argv[i], "--lut-strength") && i + 1 < argc) lut_strength = (float)atof(argv[++i]);
         else {
             printf("usage: gta1 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer]\n"
                    "            [--res WxH] [--view 25..100] [--classic] [--pacing frame|even|all] [--game DIR]\n"
                    "            [--join ADDR[:PORT]] [--port N] [--mute] [--watchdog S] [--trace]\n"
+                   "            [--preset classic|enhanced|remastered] [--aa off|fxaa]\n"
+                   "            [--scaler off|lanczos|metalfx] [--lut FILE.cube] [--lut-strength 0..1]\n"
                    "\n"
                    "--game DIR is the game's install root: the folder holding WINO and GTADATA\n"
                    "            (default ./game). Controls: arrows move, Enter the car, Ctrl attack,\n"
@@ -424,10 +452,22 @@ int main(int argc, char **argv) {
     if (scale && !hle_screen_scale(scale))
         fprintf(stderr, "[host] no scaling \"%s\": sharp, smooth, crt, nearest or integer\n", scale);
     gta_menu_start();                     /* the ini's settings, and F10 */
+    {   /* the picture: the command line wins over the ini, as F10 then shows it */
+        extern void gta_menu_gta2_set_picture(int), gta_menu_gta2_set_aa(int), gta_menu_gta2_set_scaler(int);
+        if (preset >= 0) gta_menu_gta2_set_picture(preset);
+        if (aa >= 0) gta_menu_gta2_set_aa(aa);
+        if (scaler >= 0) gta_menu_gta2_set_scaler(scaler);
+    }
     if (g_fullscreen > 0) g_rm.fullscreen = 1;   /* the command line wins over the ini */
     if (hle_screen_open("Grand Theft Auto", g_rm.fullscreen, g_headless) != 0) return 1;
     hle_set_pump_hook(frame_pump);
     if (!hle_screen_frame_hook) hle_screen_frame_hook = count_shown;
+    /* Picture effects on the GPU (gta1_present.m): taken only while one is on. */
+    picture_from_menu();                  /* the choices first: the presenter starts with them */
+    if (!g_headless && gta1_present_start() == 0) {
+        if (lut) gta1_present_lut(lut, lut_strength);
+        atexit(gta1_present_report);
+    }
     gta_pad_start();                      /* a controller maps to the game's keys */
     if (g_pacing_even) {
         s_show_frame = hle_dd_primary_hook;      /* screen.c's: the picture (NULL headless) */

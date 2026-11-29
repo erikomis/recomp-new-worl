@@ -63,6 +63,14 @@ if(APPLE)
     # recomp_part.c is drive32's MSVC part-DLL artifact (__declspec); the
     # single-binary host uses recomp_dispatch.c instead.
     list(FILTER GTA1_RECOMP_SOURCES EXCLUDE REGEX "recomp_part\\.c$")
+    # The audited win32hle copies with the presentation hooks (screen.c's GPU
+    # hook, and GTA2's Direct3D and DirectDraw extensions).
+    include(cmake/Gta2Hle.cmake)
+    # GTA1 takes screen.c's copy alone: its hooks stay unset until a picture
+    # effect is chosen (gta1_present.m), so screen.c's own path is unchanged.
+    set(GTA1_HLE_SOURCES ${HLE_SOURCES})
+    list(REMOVE_ITEM GTA1_HLE_SOURCES "${HLE}/screen.c")
+    list(APPEND GTA1_HLE_SOURCES "${GTA2_HLE_SCREEN}")
     add_executable(gta1
         src/macos/main.c
         src/macos/gta_keys.c
@@ -73,7 +81,12 @@ if(APPLE)
         src/macos/gta_net.c
         src/macos/gta_pad.c
         src/macos/gta_smack.c
-        ${HLE_SOURCES}
+        src/macos/gta1_present.m
+        src/macos/gta2_cube.c
+        src/macos/gta2_metal_present.m
+        src/macos/gta2_smaa.m
+        src/macos/gta2_smaa_tex.c
+        ${GTA1_HLE_SOURCES}
         ${GTA1_RECOMP_SOURCES})
     target_include_directories(gta1 PRIVATE src/macos src/remaster ${HLE})
     # The fast set redalert2-recomp's native host uses (#65, #66): local
@@ -94,7 +107,8 @@ if(APPLE)
     set_source_files_properties(${GTA1_RECOMP_SOURCES} PROPERTIES
         COMPILE_OPTIONS "-O2;-w;-fno-strict-aliasing;-fwrapv")
     target_compile_options(gta1 PRIVATE -fno-strict-aliasing -fwrapv)
-    target_link_libraries(gta1 PRIVATE PkgConfig::SDL2 PkgConfig::SDL2_TTF pthread m)
+    target_link_libraries(gta1 PRIVATE PkgConfig::SDL2 PkgConfig::SDL2_TTF pthread m
+        "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework Foundation")
     set_target_properties(gta1 PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
         OUTPUT_NAME gta1)
@@ -114,7 +128,6 @@ if(APPLE)
     list(FILTER DMAVIDEO_RECOMP_SOURCES EXCLUDE REGEX "recomp_part\\.c$|recomp_dispatch\\.c$|/[.]_[^/]*$")
     list(FILTER D3DDLL_RECOMP_SOURCES EXCLUDE REGEX "recomp_part\\.c$|recomp_dispatch\\.c$|/[.]_[^/]*$")
     if(GTA2_RECOMP_SOURCES)
-        include(cmake/Gta2Hle.cmake)
         add_executable(gta2
             src/macos/gta2_main.c
             src/macos/gta2_dispatch.c
