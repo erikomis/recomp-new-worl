@@ -1,0 +1,2605 @@
+# Auditoria do GTA2 nativo para macOS
+
+Data: 27 de novembro de 2026. Escopo: Fase 0 do pedido GTA 2 Remastered.
+
+O GTA2 existente já executa código ARM64 e rasteriza por Metal. A auditoria
+encontrou construtores e um destrutor ausentes no dispatch, recuperados do
+executável original conforme as seções de correções abaixo. Os cenários Classic
+validaram movimento, input de ataque, pausa e um ciclo de status save/load no
+templo. Gamma também passou a armazenar
+e aplicar a rampa real do jogo, com testes de pixels e da ABI. A apresentação ainda transfere
+o framebuffer da GPU para a CPU e de volta à GPU. A prioridade é validar a
+fidelidade do renderer existente antes de substituí-lo ou adicionar efeitos.
+A Fase 1 não está validada.
+
+O pedido recebido termina em “Separ”, no início da Fase 5. Os requisitos
+posteriores a esse ponto não estavam disponíveis.
+
+## Versões e critérios de evidência
+
+| Componente | Versão examinada |
+|---|---|
+| Este repositório, baseline limpo | `5a28513c9e5eddbc058de0a6c84f390cb89eebda` |
+| pcrecomp local, sem alterações | `1f2ec771184a0efee103cdc60a69d6eed1f970c1` |
+| GTA2 Recompiled, código público | `f0dbee94e659631be99fa36f2472a33e11dae6b4` |
+| winrecomp da referência | `dc5527f788d697cb4682aa1711c960c5be1d6f87` |
+| Máquina de execução | Apple M4 Pro, ARM64, macOS 27.0.1 |
+| Jogo local | freeware, timestamp PE `0x408EC2AC`, entrada `0x004D84F9` |
+
+“Implementada e validada” significa observação nesta auditoria, no cenário
+descrito; não significa cobertura integral do jogo. “Implementada, mas não
+validada” significa implementação localizada no código, sem execução que a
+comprove. “Implementada parcialmente” indica lacunas concretas. “Ausente”
+indica ausência no caminho auditado. “Bloqueada” indica um impedimento para
+a validação ou uso especificado.
+
+A referência foi inspecionada estaticamente, incluindo seu runtime. Não foi
+executada em outra plataforma nem instalada uma pilha Vulkan neste Mac.
+Por isso suas funcionalidades não recebem validação de execução nesta matriz.
+
+## Arquitetura e recompilação
+
+O caminho macOS de `CMakeLists.txt` retorna antes dos targets Windows.
+`src/engine`, `src/video/ddraw_shim.c`, `src/sound` e `src/remaster/present.c`
+não são o runtime gráfico utilizado pelo GTA2 neste Mac.
+
+O caminho ativo é:
+
+```text
+gta2.exe traduzido para C → gta2_dispatch → win32hle
+                        → dmavideo.dll traduzida → DirectDraw
+                        → d3ddll.dll traduzida → Direct3D 6
+                                              → d3d_metal.m ou d3d_raster.c
+                                              → framebuffer → screen.c / SDL
+```
+
+`src/macos/gta2_main.c` mapeia o PE do usuário e suas duas DLLs, resolve
+imports, registra Miles e DirectPlay e entra no código recompilado. Os endereços
+de imagem são `0x00400000`, `0x01000000` e `0x00E00000` respectivamente.
+O dispatch mesclado tem 30.680 entradas no baseline. GTA2 usa registradores
+locais e tracing; as opções rápidas de caches e x87 aplicadas ao target GTA1
+não estão igualmente habilitadas no target GTA2.
+
+O contrato de memória do pcrecomp reserva 4 GiB de espaço virtual a partir de
+`0x100000000000`. Isso não equivale a 4 GiB de RAM residente: páginas são
+comprometidas conforme necessário. O runtime mantém heap e ponteiros de 32 bits
+do guest, convertidos pelo endereço base para ponteiros do host.
+
+Os arquivos `work/*.lift_stats.json` registram zero erros de geração, mas o
+lift do executável tem instruções não implementadas e regiões sem terminador; dmavideo
+tem `fnstenv`/`fldenv` não implementados. Contagens não provam que essas regiões
+são executadas. Zero erros de geração e zero imports pendentes não provam
+cobertura das chamadas indiretas.
+
+A referência mantém o jogo traduzido, mas substitui `Vid_*` e `gbh_*` por
+implementações próprias. Usa winrecomp, SDL3 e Vulkan, com Bink traduzido.
+O nosso projeto conserva mais código original das DLLs e usa SDL2/FFmpeg.
+Trocar todo o runtime para copiar funcionalidades da referência seria uma
+migração ampla, desnecessária para obter Metal e arriscada para GTA1/London.
+
+## Renderização e recursos
+
+### Metal existente
+
+`pcrecomp/runtime/win32hle/d3d_metal.m` já contém dispositivo, command queue,
+pipelines de render e compute, cache de pipelines por blending, estados de
+depth e buffers de vértices compartilhados reciclados após conclusão da GPU.
+Agrupa primitivas consecutivas com estado igual, preservando a ordem recebida.
+Não há batching semântico separado de carros, pedestres ou tiles, atlas global
+de assets do jogo ou instancing nesse backend.
+
+As superfícies têm registros GPU com texturas BGRA8, depth opcional, texture
+de cor e máscara de color key, gerações e estado de sincronização. Texturas
+com conteúdo alterado podem receber novos recursos para preservar draws já
+enfileirados. Isso é correto como estratégia de lifetime, mas precisa de
+contadores para medir recriações e consumo durante animações.
+
+O shader converte coordenadas de tela em clip space, inverte Y e usa
+`w = 1/rhw` para interpolação em perspectiva. Implementa operações de cor e
+alpha do estágio 0, color key, point/bilinear manual, alpha test, fog e specular.
+Depth e blending ficam no pipeline Metal. Não há sampler hardware nesse
+caminho de leitura manual, nem anisotropia ou mipmaps.
+
+O suporte a depth do backend não autoriza ligar depth no GTA2: a interface
+GBH original usa principalmente a ordem de pintura. Agrupar por textura
+reordenando polígonos pode quebrar edifícios, sombras, sprites e transparências.
+Os documentos GBH da referência descrevem os estados e layouts; as DLLs
+originais traduzidas continuam sendo a referência comportamental local.
+
+### Apresentação e gargalos
+
+O backend faz renderização offscreen. `show_flip()` executa um kernel de pack
+para um buffer compartilhado; `m_frame()` entrega pixels à CPU; `screen.c`
+converte formatos quando necessário e chama `SDL_UpdateTexture`, seguido de
+`SDL_RenderPresent`. O SDL escolheu Metal na execução observada.
+
+Portanto há Metal nativo na rasterização e na apresentação SDL, mas não uma
+entrega direta da textura renderizada ao drawable. Memória unificada não
+elimina o pack, a conversão CPU e a nova atualização da textura. Há chamadas
+`waitUntilCompleted` no flip, sync, liberação e alguns downloads; o desenho
+assíncrono existente não garante ausência de stalls.
+
+Correção posterior, medida com contadores (seção “Fase 1” abaixo): no GTA2
+esse pack do flip nunca chegava a executar. O jogo mantém o back buffer
+travado entre quadros, e cada lock baixava o quadro inteiro da GPU, com
+espera, antes do flip; o quadro era então apresentado a partir da memória.
+O parágrafo acima descreve o código do runtime, não o caminho que o GTA2
+percorria.
+
+O software usa rasterização por bounding box, interpolação em perspectiva,
+conversão de formato e shading por pixel, com trabalho por bandas. É útil
+como referência visual, não como caminho desejado para resoluções altas.
+A amostra CPU coletada mostrou `dv_EndScene → d3d_raster_flush → run_band →
+d3d_raster_triangle → shade/sample` dominando a thread principal.
+
+`HLE_D3DFPS` mede cenas Direct3D, não frames efetivamente exibidos, ticks ou
+latência. Seu contador de triângulos usa estado estático entre dispositivos;
+na troca menu/cidade apareceu um valor impossível de milhões de triângulos
+por cena. Descartar essa janela para contagens de geometria.
+
+### Luz, sombras e gamma
+
+As DLLs originais permanecem responsáveis pela iluminação e preparação das
+primitivas. GBH já dispõe de ambient e luzes pontuais em CPU, antes do draw;
+isso é distinto de uma nova implementação de iluminação remasterizada.
+Sombras e sprites existentes devem manter ordem e alpha originais.
+
+No baseline, `gamma_SetGammaControl()` retornava sucesso sem aplicar a rampa,
+e `gamma_GetGammaControl()` sempre produzia identidade. Essa lacuna foi
+corrigida por `gta2_gamma_hle.c` e um filtro de apresentação exclusivo do GTA2,
+descrito abaixo. A validação cobre rampas e saída em Metal/software; fades e
+todos os modos de escala ainda precisam de cenários específicos.
+DirectMusic também aceita interfaces para passar a
+verificação de versão, sem implementar o serviço completo. Essas respostas
+permissivas não foram adicionadas nesta auditoria.
+
+## Lógica, câmera e tempo
+
+O intervalo original localizado em `sub_0045A460` é 33 ms no single player
+normal, aproximadamente 30,30 ticks/s, com modo debug de 11 ms e intervalo de
+rede próprio. O scheduler está em `sub_00462A30`; o tick passa por
+`sub_00461930` e o desenho por `sub_00461960`. Não se deve aplicar a explicação
+de 23,3 FPS de GTA1 ao GTA2.
+
+A referência possui interpolação de posições de câmera e sprites entre ticks
+de 33 ms, com restauração após desenhar e tratamento de saltos. Seus documentos
+de engenharia reversa incluem hipóteses antigas sobre listas de sprites;
+o código atual afirma que elas são reconstruídas no draw. É necessário medir
+isso no nosso lift, além de RNG, efeitos colaterais, pausa, teleporte e rede.
+Desligar o limitador ou reduzir o intervalo para 16/8 ms acelera a simulação.
+
+`--res` local semeia o registro do Manager e troca o modo de vídeo. Não há
+hooks GTA2 de projeção, culling e HUD em `patch_gen_gta2.py`, cujo mapa de hooks
+está vazio. Aceitar 1920x1080 não prova widescreen correto: a câmera original
+tem constantes 640/480 e escala horizontal. Também não prova UI independente.
+
+O widescreen da referência altera `sub_0041E7A0` para todas as câmeras, incluindo
+retângulos usados em testes de visibilidade da lógica. Sua documentação aponta
+risco de mudar geração e descarte de tráfego/pedestres; o código atual não se
+restringe à câmera de render. Além disso, a lista por camada tem capacidade
+de 1.500 tiles e requer medição em ultrawide e zoom máximo. Essa adaptação
+não pode ser importada diretamente sob a exigência de preservar comportamento.
+
+## Áudio, input, saves e rede
+
+Miles é respondido por `src/macos/gta_mss.c` e `gta_mixer.c`: áudio SDL,
+samples, timers, streams WAV e decode IMA ADPCM. A execução inicializou saída
+22.050 Hz, 16 bits, estéreo; carregou música, rádio e vocals. Isso valida
+inicialização/carregamento, não qualidade auditiva, sincronismo ou ausência de
+underruns. O modelo 3D oferece 16 samples, distância e pan aproximados; sem EAX.
+Streams são decodificados inteiros em memória, relevante para RAM e cargas.
+Bink por FFmpeg inicializou vídeo e áudio, sem avaliação audiovisual completa.
+
+Input usa eventos SDL e interfaces Win32/DirectInput do runtime, além do
+gamepad mapeado às teclas GTA2 em `gta_pad.c`. Há um handler antigo de erro de
+DirectInput8 no arquivo, mas sua mera presença não prova uso: distinguir
+registro ativo de código residual. O roteiro `GTA_KEYS` foi observado no log;
+não substitui teste físico de teclado, controle, hotplug e remapeamento.
+
+Saves do jogo continuam pelo filesystem do runtime e pelo código original.
+O round trip no templo foi executado após a auditoria inicial, conforme a
+seção de validação Classic abaixo. Não foi realizado ensaio de interrupção de escrita.
+Na referência, `runtime/src/win32/kernel32.c` escreve substituições em arquivos
+temporários, sincroniza e renomeia ao fechar, com roteamento para pasta de saves;
+isso é uma melhoria concreta a adaptar com testes de falha e compatibilidade.
+
+Nosso DirectPlay usa estrela TCP em `gta_net.c`; GTA2 registra seus shims,
+mas não expõe `--join/--port` como o host GTA1. A sessão GTA2 entre dois peers
+não foi validada. A referência tem `DirectPlayCreate` indisponível em
+`runtime/src/win32/misc.c`; não constitui evidência de multiplayer funcional.
+
+## Matriz comparativa
+
+A matriz registra o estado após as correções e os cenários Classic descritos abaixo. A validação
+local se limita aos cenários descritos; os problemas do baseline e os
+resultados posteriores estão separados nas seções de evidências e correções.
+
+| Funcionalidade | Nosso GTA2 macOS | GTA2 Recompiled | Evidência ou limite |
+|---|---|---|---|
+| Host ARM64 e mapeamento PE | Implementada e validada | Implementada, mas não validada | `file`, execução e imports locais; referência possui caminho Android |
+| Cobertura da recompilação | Implementada parcialmente | Implementada, mas não validada | Construtores recuperados; instruções não suportadas e caminhos longos ainda exigem validação |
+| Intro e menu | Implementada e validada | Implementada, mas não validada | Metal, Bink e menu alcançados; não cobre todas as opções |
+| Entrada na cidade | Implementada e validada | Implementada, mas não validada | Acesso em Metal e software sem misses nos testes corrigidos; não comprova todas as missões |
+| Renderer Metal | Implementada e validada | Ausente | Dispositivo M4 Pro e draw; paridade completa pendente |
+| Renderer software selecionável | Implementada e validada | Ausente | `GTA2_SOFTWARE_D3D=1`, cidade capturada |
+| DirectDraw e Direct3D 6 | Implementada parcialmente | Ausente | Local via HLE; referência substitui APIs por Vid/GBH nativos |
+| Backend Vid e GBH próprio | Ausente | Implementada parcialmente | Referência ainda tem exports sem implementação completa |
+| Buffers e cache de pipelines GPU | Implementada, mas não validada | Implementada, mas não validada | Implementações localizadas, sem stress de lifetime |
+| Batching mantendo ordem | Implementada, mas não validada | Implementada, mas não validada | Estado consecutivo; sem prova de todas as transparências |
+| Sprites, tiles e edifícios | Implementada parcialmente | Implementada, mas não validada | Inspeção de frames iniciais, sem replay idêntico |
+| Veículos, pedestres e partículas | Implementada, mas não validada | Implementada, mas não validada | Necessário cenário específico e cobertura de oclusão |
+| Blending, depth e color key | Implementada, mas não validada | Implementada, mas não validada | Shader/estados existem; depth original deve ser respeitado |
+| Luzes e sombras originais | Implementada e validada (opcional: por pixel, sombras suaves) | Implementada, mas não validada | Luz do `d3ddll` conferida canal a canal; sombras de sprites identificadas (preto, alpha 0xA0) e suavizáveis; originais idênticas quando desligadas |
+| Entrega direta GPU ao drawable | Implementada e validada | Implementada, mas não validada | Quadro copiado entre texturas na GPU e desenhado no frame Metal do SDL; shader bit-exato; sem o quadro de atraso do caminho antigo (uma espera curta por quadro); 0 MB/s pela memória na cidade |
+| Instancing e atlas global de assets | Ausente | Ausente | Referência tem atlas de fonte, não atlas geral do jogo |
+| Gamma real | Implementada e validada | Implementada, mas não validada | Rampa original, ABI e pixels testados; 1080p Metal/software. Em Metal aplicada na GPU (shader bit-exato); em software, CPU. Sempre antes da escala |
+| 640x480 e 1080p | Implementada e validada | Implementada, mas não validada | Modo e frames locais; não implica projeção correta |
+| 720p, 1440p e 4K | Implementada e validada | Implementada, mas não validada | Smoke de 45 s em cada, Metal direto: p50 33,0 ms, p99 ≤ 46 ms; 4K exigiu realocar a tabela de linhas do d3ddll (abaixo) |
+| 5K e resolução personalizada irrestrita | Implementada e validada | Implementada parcialmente | O tamanho de `--res` (até 8192x8192) é oferecido na enumeração; 5120x2880 criou o dispositivo e passou com captura |
+| Widescreen 16:9 correto | Implementada e validada (opcional) | Implementada parcialmente | `--widescreen` / F10: Hor+ com a altura de mundo do 4:3, HUD ancorado; desligado = original. Muda de propósito a área "visível" que a lógica usa |
+| Ultrawide 21:9 e 32:9 validado | Implementada parcialmente | Implementada parcialmente | 2560x1080 (21:9) com Hor+ validado em smoke e captura; pico de 170 blocos por camada (limite 1500); 32:9 não testado |
+| Retina e janela redimensionável | Implementada e validada | Implementada, mas não validada | `window-modes`: 2x pixels por ponto em cada estado, janela 1280x720 e 800x600, apresentação direta mantida. Troca de monitor não testada (um display) |
+| Borderless e windowed | Implementada e validada | Implementada, mas não validada | Fullscreen do macOS (Space própria, abaixo do notch) e volta à janela, duas vezes; ~600 ms de intervalo na animação |
+| Fullscreen exclusivo | Ausente | Implementada, mas não validada | Não aplicável como no Windows: o macOS usa Spaces; trocar o modo do display não foi adotado |
+| UI com escala independente | Implementada e validada (opcional) | Implementada parcialmente | `--ui-scale` 0,5..1,5 (ampliar só até caber na largura); HUD ancorado em x pela tabela do Hor+ e em y por posição; 1,0 idêntico com e sem Hor+ |
+| Câmera manual GTA2 | Implementada e validada (distância, opcional) | Implementada, mas não validada | `--view`/F10: câmera mais afastada pela conta do próprio jogo; distância original idêntica; autoteste 0 diferenças. Sem câmera livre |
+| 60 e 120 FPS interpolados | Implementada e validada (opcional) | Implementada, mas não validada | `--fps`/F10; lógica idêntica por tick; câmera, posições e rotação interpoladas |
+| Controle de VSync e telemetria | Implementada parcialmente | Implementada, mas não validada | Local tem VSYNC SDL e diagnóstico por cena, sem percentis |
+| FXAA, SMAA, CAS e Lanczos integrados | Implementada e validada (opcional) | Implementada parcialmente | FXAA e nitidez estilo CAS testados contra CPU; Lanczos (supersampling) testado contra CPU e no jogo; SMAA 1x (porte MIT do iryoku/smaa, texturas idênticas às publicadas) só no mundo, HUD intacto |
+| Anisotropia 16x | Ausente | Ausente | Local faz sampling manual; referência usa nearest/linear |
+| MetalFX espacial e temporal | Implementada parcialmente | Ausente | Espacial (`--scaler metalfx`) validado ao ampliar; temporal depende de vetores de movimento e profundidade que o motor não fornece |
+| Mods por pasta sem alterar originais | Implementada parcialmente | Implementada, mas não validada | Referência resolve diretórios de mods antes dos originais |
+| Substituição HD por ID estável | Implementada e validada (tiles, sprites, fontes, deltas) | Ausente | Pack v1 por ID e hashes; identidade do jogo (PALX do estilo e índices de cada imagem); pack de identidade idêntico pixel a pixel com amostragem pontual. Deltas na paleta padrão e nos remaps exportados, conferidos contra os originais; buffers de trabalho originais |
+| Minimap e mapa de distrito | Ausente | Implementada, mas não validada | Código dedicado de radar na referência |
+| Presets Classic, Enhanced e Remastered GTA2 | Implementada parcialmente | Ausente | `--preset`/F10; Classic idêntico ao original; Enhanced/Remastered com nitidez, contraste, saturação, vibrance e vinheta; Enhanced e Remastered com iluminação dinâmica por pixel (a fórmula do `d3ddll`); Remastered com bloom, sombras suaves e oclusão ambiental |
+| Bloom, LUT, chuva e reflexos aprimorados | Implementada e validada (LUT e bloom; o resto não se aplica) | Implementada parcialmente | LUT `.cube` 3D e bloom (só do mundo, sem o HUD) validados; chuva e reflexos molhados não se aplicam: o GTA2 não tem chuva nem superfícies molhadas |
+| Rádio e efeitos originais | Implementada parcialmente | Implementada, mas não validada | Loads locais observados; audição/underrun pendentes |
+| Rádio de músicas pessoais | Ausente | Implementada, mas não validada | MIXTAPE da referência |
+| Gamepad clássico | Implementada, mas não validada | Implementada, mas não validada | Código local de mapping; sem controle físico testado |
+| Remapeamento, rumble e mira moderna | Ausente | Implementada, mas não validada | Preservar mapping clássico como padrão |
+| Saves e carregamento | Implementada e validada no cenário | Implementada, mas não validada | Perfil e status do templo; sem cobertura de interrupção, todos os slots ou áreas |
+| Substituição atômica de saves | Implementada e validada | Implementada, mas não validada | Temporário + fsync + rename + fsync do diretório; morte antes do rename preserva o save anterior byte a byte |
+| Multiplayer GTA2 | Implementada, mas não validada | Ausente | Local shims TCP; referência retorna indisponível |
+| Traduções opcionais | Ausente | Implementada, mas não validada | Auditar fontes e licenças separadamente |
+| Preservação GTA1 e London | Implementada parcialmente | Ausente | GTA1 usa screen.c original e passou smoke de 30 s na cidade; sem lifts London locais ou regressão completa de pacing |
+
+## Evidências de execução e profiling
+
+Arquivos privados desta máquina ficam em `work/gta2-audit-2026-11-27/`,
+ignorado pelo Git. Não adicionar capturas, PEs, áudio ou C traduzido ao Git.
+Logs iniciais também estão em `/private/tmp/gta2-audit-*`.
+
+1. `cmake --build build-macos --target gta2 gta1 -j 6`: sem trabalho pendente,
+   ambos os targets disponíveis. Isso confirma consistência incremental;
+   não é um build limpo reproduzido do zero.
+2. `file build-macos/bin/gta2`: Mach-O ARM64. `otool -L`: Metal, Foundation,
+   SDL, FFmpeg e bibliotecas do sistema; sem dependência direta dos tradutores
+   gráficos proibidos no pedido.
+3. Dry run: 216 imports do EXE resolvidos, dispatch de 30.680 entradas.
+   Na execução, dmavideo resolve 47 imports e d3ddll resolve 48.
+4. Execução gráfica exige acesso ao display/GPU fora do sandbox. A primeira
+   tentativa isolada falhou antes da entrada por ausência de display/Metal;
+   não foi contabilizada como falha do renderer.
+5. Metal abriu no M4 Pro, SDL confirmou renderer `metal`, intro/menu/cidade
+   foram alcançados. Software também alcançou a cidade em 1080p.
+6. Baseline registra misses de `0x0043AE70` e `0x00491D80`, provenientes
+   de `0x004D6925`. Disassembly local identifica construtores chamados pela
+   rotina de construção de arrays do CRT. O runtime continua com `eax=0`
+   quando não encontra a função; a imagem aparecer não comprova jogo correto.
+7. Duas primeiras execuções 1080p tiveram sobreposição parcial. Suas taxas não
+   são um benchmark comparativo controlado. As capturas também têm custo CPU.
+   Janelas finais de software sem o outro jogo ativo ficaram em 18,9 e 16,4
+   cenas/s. Isso é diagnóstico, não medição de percentis ou FPS apresentado.
+   A tentativa `software-1080-serial.log` coincidiu com regeneração do lift e
+   também não é um benchmark isolado. Usar os testes em `verified/` para
+   comparar execuções sequenciais sem compilação ou captura de imagens.
+8. A amostra `sample` de três segundos da execução software capturou 1.681
+   amostras da thread principal, 1.560 no ramo de EndScene/rasterização; a
+   chamada de flush inclui espera por workers. Não converter contagem de
+   stacks em tempo exclusivo de GPU ou porcentagem global de CPU.
+9. `metal-frame005.png` e `software-frame005.png` mostram a área inicial junto
+   ao templo com tiles, paredes, personagem, sombra e HUD. Há diferença de
+   mensagem/transiente entre as imagens. Como são amostras por tempo de parede,
+   não são frames do mesmo tick e não servem para um teste pixel a pixel.
+
+O watchdog encerra com código 4 por projeto. Esse resultado indica término
+do teste e não saída normal validada. Não foram validados save/load, missão
+completa, explosões, clima, multiplayer, troca de monitor ou duração longa.
+Ainda faltam GPU capture/counters, percentis de frame time e replay determinista.
+
+## Adaptação técnica e licenças
+
+Os arquivos de licença examinados declaram MIT para nosso código, pcrecomp,
+o port da referência e winrecomp, com exceções de terceiros. Trechos adaptados
+precisam preservar os avisos autorais e MIT pertinentes. Isso não transfere
+direitos sobre executáveis, DLLs, mapas, música ou texturas do GTA2.
+
+| Candidato | Aproveitamento | Condições |
+|---|---|---|
+| Documentação GBH, Vid, áudio e timing | Alta prioridade como especificação e casos de teste | Confrontar com nosso PE e código; preservar atribuição se reproduzida |
+| Interpolação em `gta2_framerate.c` | Algoritmo independente de Vulkan | Traduzir contrato `wr_*` para recomp32, testar restauração e efeitos colaterais |
+| Save temporário, sync e rename | Adaptável sem renderer | Escopo GTA2, tratamento de erro e ensaio de interrupção |
+| Diretórios de mods em `wr_paths.c` | Adaptável sem Vulkan | Precedência determinista, traversal, original sempre disponível |
+| Anchors e câmera em `gta2_manual.c` | Parcial | Separar câmera de render da lógica antes de usar |
+| Paletas, UVs, flags e luz CPU de `gbh.c` | Especificação útil | Não substituir as DLLs traduzidas antes de provar paridade |
+| Minimap, rumble e rádio pessoal | Possível etapa posterior | Dependem do contrato de input/áudio e opções, não prioritários |
+| Backend Vulkan e SPIR-V | Não incorporar | Reimplementar contratos em Metal quando necessário |
+| librashader e packs | Não adotar nesta etapa | MPL e dependências próprias; presets Vulkan não funcionam automaticamente em Metal |
+| Launcher Linux | Não incorporar ao host MIT | Licença separada GPL-3.0-or-later |
+| SMAA (iryoku/smaa, `71c806a8`) | Portado: shaders e geradores das texturas | MIT; aviso preservado em `gta2_smaa.m` e `gta2_smaa_tex.c` |
+| Fontes e traduções | Avaliar por arquivo | OFL e proveniência independentes; evitar copiar material do jogo |
+
+Referências fixadas:
+
+- [Port e código GTA2 Recompiled](https://github.com/almost-drowned-rat/Grand-Theft-Auto-2-Recompiled/tree/f0dbee94e659631be99fa36f2472a33e11dae6b4).
+- [Licenças da referência](https://github.com/almost-drowned-rat/Grand-Theft-Auto-2-Recompiled/blob/f0dbee94e659631be99fa36f2472a33e11dae6b4/LICENSES.md).
+- [Runtime winrecomp](https://github.com/almost-drowned-rat/winrecomp/tree/dc5527f788d697cb4682aa1711c960c5be1d6f87).
+- [pcrecomp utilizado localmente](https://github.com/sp00nznet/pcrecomp/tree/1f2ec771184a0efee103cdc60a69d6eed1f970c1).
+
+Nenhum código da referência foi incorporado na auditoria inicial.
+
+## Correções e validação após a auditoria inicial
+
+Foram adicionadas três seeds GTA2: `0x0043AE70`, `0x00491D80` e o construtor
+interno `0x00433830` usado pelos dois anteriores. O pipeline existente
+`tools/lift.py` regenerou as implementações diretamente do executável local
+do usuário, sem substituir lógica por stubs. O dispatch mesclado passou de
+30.680 para 30.683 entradas únicas em ordem crescente. O C traduzido continua
+ignorado pelo Git; apenas seeds e referências do dispatch fazem parte da mudança.
+
+O build dos targets `gta2` e `gta1` terminou com sucesso. O dry run GTA1
+resolveu seus 166 imports e manteve 6.625 entradas; não houve alteração de
+fontes ou hooks compartilhados. Isso cobre carregamento, não regressão de
+gameplay ou validação de London.
+
+`tools/audit_gta2_macos.py` executa um teste limitado com os assets locais e
+produz `run.log`, `result.json` e, opcionalmente, uma amostra de CPU. Usa apenas
+a biblioteca padrão Python e as ferramentas do sistema; não instala dependências.
+Valida arquitetura ARM64 antes de iniciar, observa o backend e tamanho do
+dispositivo, detecta chamadas/imports pendentes e distingue término esperado
+pelo watchdog de crash ou timeout. Não afirma paridade gráfica nem correção
+da simulação a partir desse resultado.
+
+Reprodução, sem outro jogo ou compilação em andamento, executando uma linha
+de cada vez a partir da raiz do repositório:
+
+```sh
+rtk proxy python3 tools/audit_gta2_macos.py --renderer metal --sample
+rtk proxy python3 tools/audit_gta2_macos.py --renderer software --sample
+```
+
+O build corrigido completou a execução Metal de 45 segundos em 1080p sem
+chamadas indiretas ou imports pendentes detectados. O arquivo
+`work/gta2-audit-2026-11-27/verified/20261127-151348-metal/result.json`
+registra hash do binário, roteiro e taxas por janela: as últimas três
+ficaram em 30,3 cenas/s. O período de carga e o menu permanecem identificados
+no log e não devem compor uma média de desempenho da cidade.
+
+O teste software seguinte também completou 45 segundos sem misses, imports
+pendentes ou erros de host detectados; registrou o mesmo hash de binário.
+Seu resultado está em
+`work/gta2-audit-2026-11-27/verified/20261127-151442-software/result.json`.
+As execuções corrigidas foram sequenciais, sem compilação nem captura de
+imagens concorrentes; ambas coletaram uma amostra CPU de três segundos.
+
+| Execução corrigida 1080p | Últimas três janelas de cenas/s | Resultado do smoke |
+|---|---|---|
+| Metal | 30,3 / 30,3 / 30,3 | Passou |
+| Software | 17,0 / 19,4 / 19,1 | Passou |
+
+É uma observação de execuções individuais com roteiro por tempo de parede,
+não um replay de ticks equivalentes. A menor taxa do software pode mudar o
+estado alcançado a cada input; não calcular speedup de GPU ou equivalência
+da simulação a partir desses números.
+
+A amostra de CPU dessa execução Metal mostra espera em `pace/nanosleep`,
+processamento de mensagens e atualização de textura pelo SDL. Isso reforça a
+necessidade de medir pacing e apresentação separadamente da rasterização;
+não determina tempo de GPU ou latência de ponta a ponta.
+No software corrigido, 1.466 de 1.618 amostras da thread principal estavam
+no ramo de EndScene, com rasterização e espera por bandas; o custo CPU do
+software continua evidente, sem depender da falha dos construtores.
+
+Os seis testes existentes de extração GTA2 passaram; o runner passou pela
+compilação de sintaxe Python. A validação relevante para a recuperação das
+seeds é a execução real e a ausência dos misses, não esses testes auxiliares.
+
+### Gamma e isolamento do runtime
+
+`gta2_gamma_hle.c` substitui as respostas permissivas anteriores por
+Get/SetGammaRamp reais. O layout é o DirectDraw de três argumentos stdcall
+(`this`, flags, rampa), também verificado em `Vid_SetGamma` na DLL local.
+A interface valida flags e parâmetros nulos, devolve a rampa atual e compartilha
+o estado de apresentação entre interfaces. Seu IUnknown mantém a identidade
+da superfície; referências da interface mantêm a superfície viva até Release.
+As regras de flags seguem a [documentação de SetGammaRamp da Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawgammacontrol-setgammaramp).
+
+`gta2_gamma.c` aplica os três canais independentemente a pixels 8/16/32 bits,
+incluindo paleta, pitch e endereços não alinhados. Retém os valores de 16 bits
+da rampa e arredonda para a saída RGB de 8 bits. A identidade não aloca nem
+copia pixels; outras rampas reutilizam buffer e LUT RGB565. O framebuffer
+original nunca é escrito pelo filtro. A transformação ocorre antes da escala
+SDL e não altera o gamma do monitor nem as outras janelas.
+
+Isso é uma correção de fidelidade no caminho atual com readback, não a
+implementação final de pós-processamento GPU. Gamma após a escala, HDR,
+calibração do display e remoção das transferências permanecem fora desta etapa.
+
+`--gamma 0.5..3.0`, arredondado a décimos, semeia a chave original do Manager;
+o próprio `Vid_SetGamma` calcula a rampa. Não substitui sua matemática por
+outro algoritmo nem persiste alterações nos assets. Sem o argumento, a
+configuração original do jogo continua determinando a rampa.
+
+O launcher agora fixa pcrecomp no commit auditado. `cmake/Gta2Hle.cmake` verifica
+o SHA256 de `screen.c` e aplica o patch de `src/macos/hle-patches/` em uma
+cópia no build, sem fuzz (originalmente `screen-filter.patch`, hoje incluído
+em `screen-present.patch`). Esse patch acrescenta o filtro antes da
+gravação/apresentação e uma invalidação de cache ao alterar gamma. O target
+GTA1 continua compilando o arquivo externo original. O checkout pcrecomp
+permaneceu limpo e o hash original não mudou. A cópia de código MIT existe
+somente no build, mantendo a atribuição e a licença do runtime.
+
+Com `-DGTA2_BUILD_TESTS=ON`, dois testes CTest verificam:
+
+- Todos os 65.536 valores RGB565 contra a conversão SDL, com curva conhecida;
+  rampas por canal, paleta, pitch, alinhamento, identidade e fontes intactas.
+- Chamadas pela ABI guest, flags/erros, Get/Set, referência e identidade COM,
+  liberação da superfície e o caminho real de apresentação antes do recorder.
+
+Ambos passaram. O teste de pixels também passou com UBSan. ASan+UBSan passou
+na variante pura do teste, sem carregar SDL. A tentativa de carregar SDL com
+ASan parou no inicializador de `sdl2-compat`, antes do `main`, em um diálogo
+de erro do loader (amostra em `work/gta2-gamma-validation/asan.sample.txt`);
+isso não constitui validação de memória do driver SDL. A comparação exaustiva
+contra SDL foi executada nos testes normais e com UBSan.
+
+Testes gráficos com assets locais, todos de 45 segundos:
+
+| Execução em `work/gta2-gamma-validation/` | Resultado e alcance |
+|---|---|
+| `20261127-152448-metal` | Gamma original/identidade, cidade 1080p, smoke passou |
+| `20261127-152649-metal` | Gamma 1,4 ativo, capturas após transformação, smoke passou |
+| `20261127-152810-software` | Gamma 1,4 ativo, capturas após transformação, smoke passou |
+| `20261127-153035-metal` | Build final, gamma 1,4 sem capturas; últimas três janelas de 30,3 cenas/s |
+
+As duas capturas da cidade foram inspecionadas: o aumento de brilho aparece
+na imagem, com geometria/HUD preservados na amostra. Ainda são ticks diferentes,
+com transientes diferentes; não provam paridade pixel a pixel dos renderers.
+As execuções não registraram chamadas indiretas pendentes nem erros de gamma
+detectados. Os resultados incluem hash do binário e distinguem capturas de
+medições sem captura. Os frames continuam privados e ignorados pelo Git.
+
+O build limpo em `work/gta2-gamma-clean-build` compilou `gta1`, `gta2` e os
+dois testes com `CMAKE_OSX_ARCHITECTURES=arm64`. Ambos os testes CTest passaram
+nesse diretório; `file` confirmou os dois executáveis ARM64. A geração usou
+os lifts locais existentes, não refez a extração dos assets do usuário.
+
+O GTA1 desse build entrou na cidade a 640x480, carregou áudio e completou
+30 segundos até o watchdog, sem fault ou chamadas pendentes detectadas.
+O log registrou a cadência habitual próxima de 23 FPS e também picos de
+intervalo de 531 ms e 2.561 ms, incluindo carga; não houve comparação por
+ticks com o baseline para atribuir esses picos. Esse smoke demonstra que o
+caminho continua executável, sem certificar toda a estabilidade ou frame pacing.
+GTA London continua sem lift local para executar a regressão.
+
+## Validação Classic após os testes de gamma
+
+A sessão Metal de 180 segundos entrou na cidade e percorreu ruas sem misses.
+Ao acrescentar saída e retorno ao menu, outro roteiro encontrou 50 chamadas
+a `0x0045AE10`, destrutor de array passado ao helper CRT `0x004D69F7`.
+A função foi recuperada do PE original pela seed e regeneração do lift, sem
+stub. O dispatch agora contém 30.684 entradas (baseline: 30.680), incluindo
+as três recuperações anteriores. O verificador
+`tools/check_gta2_array_callbacks.py` confere as declarações de 90 callbacks literais dos helpers
+CRT de construção/destruição no lift atual. Callbacks indiretos por registrador
+ou memória continuam exigindo cobertura dinâmica.
+
+O thread nativo de `GTA_KEYS` passou a adquirir o machine lock ao atualizar
+as filas compartilhadas de teclado/DirectInput, liberando-o durante as esperas.
+Essa correção afeta o auxílio de teste compartilhado com GTA1. As capturas de
+estado também mostraram interferência de input físico em execuções anteriores;
+o runner agora isola esse input no seu próprio processo por padrão.
+
+`gta2_diagnostics.c` coleta amostras opcionais e somente de leitura do PE
+identificado, com leituras verificadas para ponteiros indisponíveis. Não chama
+funções guest nem altera dinheiro, coordenadas, ticks ou o framebuffer.
+O teste C constrói estado sintético, invalida um ponteiro e confirma que a
+memória guest inteira fica intacta. Os JSONL não constituem replay por ticks.
+
+Os cenários em `config/gta2-audit-scenarios.json` executam binário e instalação
+clonados, com arquivos independentes. Hashes dos arquivos player da origem
+confirmam sua preservação. Não se usa overlay com redirecionamento parcial:
+DeleteFile/MoveFile não oferecem whiteouts no runtime atual.
+
+| Sessão em `work/gta2-classic-scenarios/` | Evidência |
+|---|---|
+| `20261127-162138-metal` | 135 s: rota ao norte ainda não entrou em carro; sem misses/faults, origem preservada; direção continua pendente |
+| `20261127-161906-metal` | 125 s: rota alcançou jardim cercado, não o tráfego; direção não validada, sem misses/faults |
+| `20261127-161712-metal` | 100 s: correção parcial do giro ainda não alcançou carro; direção não validada, sem misses/faults |
+| `20261127-161517-metal` | 100 s: o roteiro voltou para a parede da igreja e não entrou em carro; observações de direção falharam, sem misses/faults |
+| `20261127-161422-metal` | 60 s: processo novo carregou o status criado por software; primeiro cash ativo 950.000, `.svg` preservado, quit observado; passou |
+| `20261127-155856-metal` | 85 s: nome MUCHCASH original na cópia privada, pagamento do templo, novo `.svg`, retorno ao menu e carregamento; passou |
+| `20261127-160047-metal` | 115 s: movimento, input de ataque, F6 congelando posição/tick e retomando, quit e duas entradas na cidade; passou |
+| `20261127-160525-software` | 95 s: roteiro com margem inicial, pagamento, novo status save e carregamento; passou sem misses, origem preservada |
+| `20261127-160336-software` | Falhou na navegação do menu: primeiro Enter sem avanço da intro; selecionou Manager em vez de PLAY. Sem entrada na cidade, não conta como validação de saves |
+
+O teste de templo observou 500.000 → 450.000 ao pagar → 950.000 ao carregar.
+O acréscimo no carregamento é o comportamento do nome MUCHCASH original,
+utilizado exclusivamente como preparação de fundos da cópia de teste.
+O `.svg` é o status salvo pelo jogo original, não snapshot completo da cidade.
+O perfil e o status do templo também foram carregados em outro processo,
+incluindo o status escrito pelo rasterizador software e carregado com Metal.
+O cenário `temple-reload` exige `.svg` pré-existente e inalterado, além de
+950.000 no primeiro estado ativo; iniciar área nova com 500.000 falha.
+Os scripts usam tempo de parede; o roteiro de templo ganhou margem inicial
+após a falha por software, sem mascarar o resultado anterior.
+
+A rotina de controles observou dois samples com ataque pressionado; não prova
+acerto, dano ou vitória em combate. Não houve sample de jogador dentro de um
+carro nesse cenário. Quatro rotas exploratórias adicionais também não entraram em carro; a
+validação de direção exige movimento horizontal de pelo menos 1/4 de bloco
+do mesmo veículo ocupado, entre samples próximos com input de aceleração,
+e depois estado a pé. Jitter e movimento apenas vertical não contam.
+O cenário continua explicitamente experimental, sem aprovação de direção.
+Direção, missões, perseguições, todos os distritos, input
+físico e gamepad continuam pendentes de validação específica.
+
+Ao retornar ao menu, o jogo solicitou `data\gtaudio\m.wav` e o mixer registrou
+falha de abertura. O manifesto do instalador local lista A.wav e D.wav,
+sem M.wav; a extração local também não o contém. Não foi criado fallback nem
+arquivo substituto. Isso permanece uma limitação de áudio dessa instalação,
+com a causa da seleção de M ainda a investigar.
+
+O GTA1 recompilado também completou um novo smoke de 30 s na cidade após
+a correção do thread de teclado, sem misses/faults detectados. O log em
+`work/gta1-input-regression/run.log` registrou aproximadamente 20–25 frames/s
+no mundo e uma pausa de carga de 2.565 ms. Isso não valida frame pacing
+integral nem London.
+
+A suíte passou a seis testes CTest: pixels/gamma, ABI/apresentação, diagnóstico
+somente de leitura, cobertura literal de callbacks, casos do verificador e
+observações dos cenários. Os testes Python também incluem a extração: 15 casos
+passaram. Esses resultados não certificam equivalência de gameplay ou paridade
+visual com Windows ou com a referência.
+
+## Fase 1: apresentação direta e locks preguiçosos
+
+Direção: o usuário confirmou manualmente a entrada no carro após a sessão
+anterior. O cenário automatizado `classic-driving` continua experimental e
+não aprovado; a confirmação manual não está registrada em `state.jsonl`.
+
+Contadores novos (`HLE_METALSTATS=1`, ativados pelo runner) mostraram que o
+pack do flip nunca executava no GTA2. Em cada quadro, o back buffer chegava
+ao Flip já baixado para a memória, e o quadro era apresentado de lá. A origem,
+lida no código original: `gbh_BeginScene` (d3ddll `0x00E04BF0`) chama
+`Vid_FreeSurface` se o back buffer estiver travado, e `gbh_EndScene`
+(`0x00E04C70`) chama `Vid_GetSurface`, travando-o de novo. O GTA2 mantém o back
+buffer travado entre quadros. Cada `Lock` baixava o quadro inteiro com espera
+pela GPU; Lock/Unlock incrementavam a geração da superfície e o próximo
+`BeginScene` reenviava o buffer inteiro. Na cidade a 1080p: 30 downloads
+síncronos e 30 uploads por segundo, cerca de 240 MB/s e 152 esperas pela GPU a
+cada 5 s.
+
+Duas mudanças, só no target GTA2, por cópias patcheadas no build com SHA256
+verificado (`screen.c`, `d3d_metal.m`, `ddraw.c`; `src/macos/hle-patches/`):
+
+- **Locks preguiçosos.** Um `Lock` de pixels que a GPU tem mais novos protege
+  suas páginas (`PROT_NONE`) em vez de baixá-los. O primeiro acesso, do jogo
+  ou de qualquer código, gera uma falha; `hle_metal_fault` baixa os pixels
+  e o acesso prossegue. A semântica do lock é preservada; um lock que nada toca
+  não custa nada. Só se aplica quando os pixels ocupam páginas próprias
+  (bloco do heap no início de uma página, com folga depois). `Unlock` remove a
+  proteção; a liberação de superfícies remove todas antes do heap ler cabeçalhos.
+  `GTA2_EAGER_LOCKS=1` restaura o comportamento anterior.
+- **Apresentação direta.** O flip copia o front para um anel de texturas na
+  GPU. O presenter recebe o encoder Metal do próprio SDL
+  (`SDL_RenderGetMetalCommandEncoder`) apontado para sua textura, e
+  `gta2_metal_present.m` a preenche: arredonda cada canal ao formato da
+  superfície (expressão idêntica ao kernel de pack), expande por replicação de
+  bits e aplica a tabela de gamma. Escala, barras, crt, menu F10 e pacing não
+  mudaram. Como o SDL usa outra command queue, uma textura do anel desenhada
+  pelo presenter só é reescrita após `maximumDrawableCount` apresentações.
+  `GTA2_PRESENT_READBACK=1` mantém o caminho por memória para comparação.
+
+`tests/gta2_metal_present_test.m` (CTest `gta2_metal_present_pixels`) compara
+o shader na GPU com o pack seguido de `gta2_gamma_filter`, em RGB565 e
+XRGB8888, rampas identidade, 1,4, por canal e não monotônica, todos os valores
+de cada canal: 0 pixels diferentes. Uma mutação que remove a replicação de bits
+faz o teste falhar. A suíte tem sete testes CTest, todos aprovados.
+
+Capturas 1080p com gamma 1,4 do caminho novo (`work/gta2-present-direct/
+20261127-185114-metal`) contra as do caminho antigo da sessão de gamma
+(`work/gta2-gamma-validation/20261127-152649-metal`): quadros 5, 8 e 11
+idênticos pixel a pixel; o quadro 13 difere em 0,1% dos pixels, um pedestre em
+outra posição atrás da grade (tempo de parede diferente).
+
+| Sessão em `work/gta2-present-validation/` | Modo | Cidade, janelas de 5 s | Resultado |
+|---|---|---|---|
+| `20261127-185803-metal` | Locks ansiosos (anterior) | 30,3 flips/s da memória; ~240 MB/s; 152 esperas | Passou |
+| `20261127-185849-metal` | Direta + locks preguiçosos | 30,3 flips/s na GPU; 0 MB/s; 0 esperas; 60 locks protegidos/s, 0 tocados | Passou |
+| `20261127-185717-metal` | Readback + locks preguiçosos | 30,3 flips/s pelo pack; 0 downloads/uploads; 0 esperas | Passou |
+| `20261127-185259-metal` | `classic-controls`, direta | Movimento, ataque, pausa, quit, dois episódios | Passou |
+| `20261127-185455-metal` | `temple-save-load`, direta | Novo `.svg`, 500000 → 450000 → 950000 | Passou |
+| `20261127-185631-software` | Software | Inalterado, 19,3 cenas/s | Passou |
+
+A amostra de CPU da execução direta (`work/gta2-present-direct/
+20261127-185008-metal`) não tem `SDL_UpdateTexture`, `m_touch` ou esperas
+pela GPU na thread principal; cerca de 41% dela fica no sleep do pacing.
+Taxa de cenas e de quadros exibidos continua 30,3/s, o limite do tick
+original: o ganho é folga de CPU/GPU e ausência de serialização, não FPS.
+
+O menu (640x480) ainda baixava cerca de 30 quadros síncronos por segundo:
+`Vid_ClearScreen` (dmavideo `0x01002BB0`) limpa o back buffer com
+`Blt(DDBLT_COLORFILL)`, que o `ddraw.c` preenchia na CPU depois de baixar da
+GPU o conteúdo a ser apagado. O patch do `ddraw.c` passa o fill a
+`hle_dd_fill_hook`; o `d3d_metal.m` o desenha como um clear na GPU, exceto no
+primário. A cor no formato da superfície é expandida a 8 bits por replicação
+de bits, e o pack a arredonda de volta ao mesmo valor (verificado para todas
+as larguras de 1 a 8 bits). No menu: 0 downloads síncronos, 0 MB/s e 0
+esperas em regime (`work/gta2-present-validation/20261127-192920-metal`).
+Cinco capturas de menu são idênticas pixel a pixel às do fill em CPU
+(`20261127-185259-metal`); `classic-controls` passou de novo
+(`20261127-193006-metal`).
+
+Limites: carregamentos e algumas janelas de gameplay ainda têm esperas pela
+GPU, com cargas de textura e downloads assíncronos. O SDL ainda
+escala a textura e a escreve no drawable; não há pós-processamento nosso
+depois da escala. O pacing e a latência de ponta a ponta não foram medidos com
+percentis. GTA1 não compila nenhum dos arquivos alterados; não foi executado
+de novo nesta etapa.
+
+## Resoluções, tempo de quadro e limites do d3ddll
+
+`HLE_METALSTATS` também registra, a cada 5 s, os percentis do intervalo entre
+flips do jogo (seus quadros, cargas incluídas), o tempo de GPU dos command
+buffers por flip e o footprint de memória do processo; o runner os grava em
+`frame_times_per_5s_window`.
+
+Matriz de 45 s em `work/gta2-resolutions/`, Metal direto, sem captura, média
+das últimas quatro janelas (cidade):
+
+| Resolução | p50 | p95 | p99 (máx. janela) | GPU por flip | Footprint | Memória |
+|---|---|---|---|---|---|---|
+| 1280x720 | 33,01 ms | 33,47 ms | 35,04 ms | 0,93 ms | 664 MB | 3 MB/s |
+| 1920x1080 | 33,00 ms | 33,72 ms | 36,35 ms | 1,83 ms | 709 MB | 7 MB/s |
+| 2560x1440 | 33,00 ms | 34,04 ms | 38,25 ms | 3,10 ms | 775 MB | 13 MB/s |
+| 3840x2160 | 33,00 ms | 35,59 ms | 45,67 ms | 5,96 ms | 979 MB | 28 MB/s |
+| 1920x1080, locks ansiosos | 33,00 ms | 33,72 ms | 35,20 ms | 1,82 ms | 656 MB | 242 MB/s |
+| 3840x2160, locks ansiosos | 33,11 ms | 36,95 ms | 39,19 ms | 6,17 ms | 805 MB | 921 MB/s, pico de 1040 ms |
+
+O p50 fica no tick original de 33 ms em todas. São execuções únicas, com
+roteiro por tempo de parede; não há replay por ticks.
+
+**Tabela de linhas do d3ddll.** `MakeScreenTable` (`0x00E02690`) grava um
+ponteiro por linha da tela a partir de `0x00E43F40`; há espaço para 1710 antes
+da tabela de luzes de `gbh_AddLight` (`0x00E459F8`). Uma sonda temporária
+mostrou o jogo chamando-a a cada quadro com 2160 linhas em 4K: os ponteiros
+sobrescreviam as luzes. Isso é um limite do DLL original para alturas acima de
+1710. `tools/patch_gen_gta2.py` troca o endereço nas duas únicas instruções que
+o usam (a escrita e a leitura em `gbh_PrintBitmap`, `0x00E05855`) por
+`g_gta2_screen_table`, um buffer de 8192 linhas alocado pelo host. Até 1710
+linhas o resultado é o mesmo. Capturas 4K com e sem a realocação
+(`20261127-194401-metal` e `20261127-194534-metal`) são idênticas nos quadros
+6, 7, 9 e 10; as diferenças nos demais vêm do pedestre atrás da grade e do
+tempo de carga. A sobrescrita era real, mas sem efeito visível nesta cena
+diurna; cenas noturnas com luzes não foram testadas.
+
+**5K e tamanhos personalizados.** A tabela de modos do runtime termina em
+3840x2160, e o jogo voltava a 640x480 em 5K. A cópia GTA2 do `ddraw.c`
+oferece também o tamanho escolhido (`--res`, F10), em ordem; o `dmavideo`
+guarda os modos em lista ligada alocada por modo. `--res` vai até 8192x8192.
+5120x2880 criou o dispositivo e passou (`20261127-194447-metal`, com captura).
+
+**Proporção.** Em 16:9 o jogo mantém a largura de mundo do 4:3 e mostra menos
+altura (Vert−); a imagem não é esticada. Na mesma cena, a grade ocupa x≈250–565
+nas capturas 640x480 (`20261127-194655-metal`) e 1280x720 reduzida, com
+altura de 38 e 35 px. A câmera usa a largura 640 (`0x280` em `sub_0041E7A0`),
+e o mesmo retângulo serve à lógica. Hor+ fica pendente de uma câmera de
+renderização separada.
+
+## Janela, tela cheia e Retina
+
+O roteiro de teclas aceita comandos do host, só no GTA2 (`gta_keys_host_hook`):
+`host-fullscreen`, `host-windowed` e `host-size=WxH`. A thread do roteiro só
+registra o pedido; o pump da thread de vídeo o executa e, 2,5 s depois,
+registra o estado: modo, pontos, pixels, display, refresh, área útil, inset
+do notch e o modo de apresentação. No GTA1, que não instala o gancho, esses
+itens continuam recusados como teclas desconhecidas (smoke de 35 s após a
+mudança: sem faults ou chamadas pendentes, 22–28 quadros/s).
+
+O cenário `window-modes` (75 s, 1080p, `work/gta2-window-modes/
+20261127-202343-metal`) passou: tela cheia, janela, 1280x720, 800x600,
+tela cheia e janela, todos no estado pedido, com apresentação direta e
+quadros a cerca de 30/s no fim. Num MacBook com notch a tela cheia ocupa
+1512x949 de 1512x982 pontos, abaixo do recorte da câmera, como os apps do
+macOS. O critério aceita até 2 pontos de arredondamento do inset fracionário.
+Uma tentativa anterior com 1600x900 resultou em 1600x855: o macOS limita a
+janela à área útil (barra de menus e Dock), então o cenário usa tamanhos que
+cabem. Cada entrada e saída da tela cheia mostra um intervalo de ~600 ms entre
+quadros, a animação de Space do macOS. Troca de monitor não foi testada: há um
+só display nesta máquina.
+
+## Widescreen Hor+ opcional
+
+Decisão do usuário: Hor+ como opção, à maneira da referência, desligada por
+padrão. Implementação própria em `src/macos/gta2_widescreen.c`, seguindo a
+especificação de `docs/re/widescreen.md` do GTA 2 Recompiled (MIT, commit
+`f0dbee9`, atribuída no arquivo), conferida contra o disassembly deste lift.
+Os patches entram por `tools/patch_gen_gta2.py`: 6 hooks no topo de funções,
+7 instruções substituídas e os 72 pontos de chamada das primitivas do HUD
+marcados. Tudo é idempotente e para com erro se o lift não tiver a instrução
+esperada.
+
+Com a opção, numa tela mais larga que 4:3 (A = W / (4/3·H) > 1): a projeção
+de cada câmera usa a largura 4:3 da mesma altura e a meia-largura da visão é
+multiplicada por A (`sub_0041E7A0`); a faixa X de blocos por camada também
+(`0x004721C2`); o HUD escala por H/480 (`sub_0041EB70`) e cada elemento é
+ancorado à esquerda, centro ou direita; os contadores (`sub_0044B500`:
+dinheiro, multiplicador, vidas) vão à direita; o teste "na tela virtual"
+(`sub_0041E710`) e o recorte dos sprites de tela (`sub_004B92B0`) usam a
+largura real. Desligada, ou em 4:3 e mais estreito, nenhum cálculo novo roda.
+`--widescreen`, `GTA2_WIDESCREEN=1` ou o item "Widescreen (Hor+)" do F10
+(próximo início, `gta2-macos.ini` junto do binário) ligam a opção.
+
+**Mudança de comportamento, intencional.** O retângulo de visão também é o da
+lógica: com Hor+, os testes de "visível a um jogador" e a geração de pedestres
+e tráfego passam a cobrir a faixa lateral extra. Não há pop-in nas bordas, mas
+a geração acontece mais longe na horizontal. Física, scripts e missões não
+foram alterados. A referência oferece a alternativa de alargar só a câmera de
+render (lógica idêntica, com pop-in), que não foi implementada.
+
+**Detalhes deste lift.** Este lift empilha 0 como endereço de retorno
+(`RECOMP_RETADDR`), então a tabela de âncoras por endereço de retorno da
+referência nunca casava. Cada ponto de chamada informa sua posição antes da
+chamada (`gta2_ws_site`). Os ícones do grupo direito herdam o x do contador
+já ancorado e não recebem segundo deslocamento, como no código atual da
+referência (o documento dela ainda os lista como "direita").
+
+**Lista de blocos.** `sub_0046BB90` grava a entrada na posição `count` antes
+de procurar duplicatas e sem limite; a lista tem 1500 e, com 1500, a gravação
+cai sobre o próprio contador. A guarda recusa blocos com a lista cheia, em
+qualquer modo, e registra se isso acontecer; não aconteceu. Picos medidos a pé
+perto do templo: 98 (clássico), 134 (16:9 Hor+), 170 (21:9 Hor+). Zoom-out em
+alta velocidade não foi medido.
+
+**Validação** (`work/gta2-widescreen/`, `work/gta2-widescreen-final/`):
+
+- Autoteste `GTA2_WS_SELFTEST=1`: a versão nativa do cálculo da câmera, com
+  A = 1, prevê a cada quadro o que a função original escreve, e a chamada
+  seguinte compara bit a bit: 2304 quadros em `classic-controls` e 801 em 4K,
+  0 diferenças. Uma mutação de 1 unidade Q14 fez 194 de 194 diferirem.
+- Comparar capturas entre execuções não prova equivalência: o roteiro por
+  relógio dá 59–61 ticks para "cima por 2 s", e a posição final do jogador
+  varia ~0,06 bloco mesmo entre execuções sem a opção. As trajetórias são
+  idênticas até a primeira tecla.
+- Com Hor+: 1080p, 720p e 2560x1080 passaram com captura; `classic-controls`
+  e `temple-save-load` passaram (movimento, ataque, pausa, quit, dois
+  episódios, novo `.svg`, 500000 → 450000 → 950000). As capturas mostram a
+  mesma faixa vertical do 4:3 com mais mundo nas laterais, HUD nas bordas e a
+  caixa de mensagem do templo legível, ancorada à esquerda.
+- O item do F10 foi testado pela persistência no `.ini` (liga e desliga). O
+  GTA1, que compartilha `gta_menu.c` e `gta_keys.c`, passou num smoke de 30 s.
+
+Não validado: mudança de resolução durante o jogo (o patch 1 da referência,
+que atualiza câmeras quando só a largura muda, não foi aplicado; a resolução
+só muda no próximo início aqui), 32:9, zoom-out em carro rápido, todas as
+caixas de texto de missão, e o efeito na densidade de tráfego em sessões
+longas.
+
+## Replay por ticks
+
+A lógica do GTA2 é por tick, em ponto fixo e sem delta de tempo, e o RNG é o
+`rand` da CRT semeado com `srand(1)` (`0x00472625`, `0x00472642`, semente em
+`0x595410`). Um roteiro por relógio cai em ticks diferentes a cada execução
+(2 s de tecla: 59 a 61 ticks). `src/macos/gta2_replay.c` aplica o roteiro pelo
+tick do mundo, com um hook no início de `sub_00445A20`, que incrementa
+`0x005E5BF8` uma vez por tick e para na pausa:
+
+- `GTA2_TICK_KEYS="40:up*60,…"`: tecla pressionada no tick 40 e solta 60
+  ticks depois, pela mesma entrada HLE das demais teclas;
+- `GTA2_TICK_LOG`: uma linha por tick (jogador, veículo, direção, dinheiro,
+  ações e o estado do `rand`). O runner grava sempre `ticks.log` na sessão;
+- `GTA2_TICK_SHOTS="30,100"`: o primeiro quadro apresentado depois daquele
+  número de ticks, em `presented/tickNNNNN.ppm`. No modo direto, a captura
+  redesenha o quadro e o lê de volta só nesses quadros.
+
+O menu continua pelo relógio (`GTA_KEYS`); o tick começa em 0 na cidade.
+`tools/compare_gta2_replay.py` compara duas sessões: primeiro tick divergente,
+pixels por tick e o melhor deslocamento de câmera. O cenário `replay-walk`
+anda, vira e ataca por tick, com capturas em 30, 100, 160, 230 e 280.
+
+Resultados (`work/gta2-replay/`):
+
+| Comparação | Ticks | Quadros no mesmo tick |
+|---|---|---|
+| Metal × Metal, mesmo build | 830 em comum, 0 diferentes, inclusive o `rand` | 5 de 5 idênticos pixel a pixel |
+| Metal × software (antes da correção abaixo) | 519 em comum, 0 diferentes | Parados: ≤0,01% acima de 24 níveis. Em movimento: 5–7%, explicados pelo quadro de atraso do Metal (abaixo) |
+| Hor+ desligado × ligado (1080p) | Jogador idêntico nos 830 ticks; o `rand` diverge a partir do tick 12 | Outra vista, como esperado |
+
+Leituras:
+
+- **Determinismo.** Com a entrada por tick, duas execuções do mesmo build
+  repetem o mundo inteiro: o estado do `rand` registra todos os sorteios.
+- **Hor+.** A mudança de comportamento ficou medida: o jogador e os
+  controles não mudam; muda a geração do mundo (sorteios do `rand`), como
+  documentado na seção de widescreen.
+
+**Correção: latência de um quadro no Metal, não câmera por quadro.** Uma
+primeira leitura atribuiu os 5 px de deslocamento Metal × software a uma
+câmera suavizada por quadro. Estava errada: a câmera é atualizada só no tick
+(`sub_0041F2F0`, chamada apenas por `sub_004A7E80`). Capturar só em flips
+não mudou os números. O quadro Metal do tick 100 é igual ao do software no
+tick 99 (0% acima de 24 níveis, sem deslocamento), e o mesmo vale para 230 ×
+229. A causa é o anel de apresentação do `d3d_metal.m`: o presenter mostrava o
+quadro do flip anterior, enquanto o novo terminava na GPU, para nunca esperar.
+O Metal exibia cada quadro um tick (~33 ms) depois do software.
+
+Na apresentação direta, o flip agora mostra o próprio quadro; ao desenhá-lo,
+o presenter espera a cópia na GPU se ela ainda não terminou (o SDL usa outra
+command queue). O caminho por memória ficou como era. Depois da mudança
+(`work/gta2-replay-latest/`):
+
+| Medida | Resultado |
+|---|---|
+| Metal × Metal, mesmo build | 830 ticks e 5 de 5 quadros idênticos |
+| Metal × software, mesmos ticks | 519 ticks iguais; quadros com ≤0,009% de pixels acima de 24 níveis e sem deslocamento (diferenças de arredondamento da rasterização, ~11% dos pixels com delta pequeno) |
+| 1080p | p50 33,0 ms, p99 33,3–36,1 ms; uma espera por quadro (152/5 s), GPU 1,6 ms por quadro |
+| 4K | p50 33,0 ms, p99 33,3–42,6 ms; uma espera por quadro, GPU 5,1 ms por quadro |
+
+As "0 esperas pela GPU" registradas antes para a apresentação direta valiam
+para o desenho com um quadro de atraso. Agora há uma espera curta por quadro,
+limitada ao tempo de GPU daquele quadro, em troca de ~33 ms de latência a
+menos. A latência de ponta a ponta não foi medida com instrumento externo; a
+equivalência das capturas Metal e software no mesmo tick mostra que o quadro
+exibido agora é o do tick atual.
+
+Limites: o roteiro por tick cobre teclado; o controle físico não foi
+incluído. A parte do menu ainda é por relógio. A comparação de renderers usa
+um alinhamento por translação, que não modela a perspectiva dos prédios.
+
+## 60 e 120 FPS interpolados (Fase 5)
+
+`--fps 60|120` (ou `GTA2_FPS`, ou o item "Frame rate" do F10, no próximo
+início) desenha quadros extras entre os ticks de 33 ms, que continuam
+intactos. `src/macos/gta2_fps.c` segue a abordagem descrita e usada pelo GTA 2
+Recompiled (`docs/re/framerate.md`, `src/gta2_framerate.c`, MIT, `f0dbee9`),
+com código próprio sobre os hooks deste lift:
+
+- topo de `sub_00462A30` (passo do loop) e a junção `0x00462B67`: depois de um
+  tick, guarda a câmera; depois de um desenho, restaura; num passo sem tick
+  nem desenho, chama o desenho do jogo (`sub_00461960`, render e flip) nos
+  pontos fixos do tick (60: no meio; 120: nos quartos), ou dorme até o próximo
+  ponto em vez de girar a CPU;
+- topo de `sub_00461960`: câmera de render (`+0x98/+0x9C/+0xA0` de
+  `player+0x14C`) interpolada entre os dois últimos ticks, pelo tempo desde o
+  último tick;
+- topo de `sub_004BE060`, o desenho de um sprite: posição `+0x14/+0x18/+0x1C`
+  e rotação `+0x00` interpoladas, com histórico por ponteiro (pools
+  reaproveitam objetos; saltos de 3 blocos ou mais não são interpolados).
+  O ângulo é Ang16, 1440 por volta: o jogo normaliza em `0x00401C19`/
+  `0x00401C33`, e os valores observados batem. Ele segue o caminho mais curto
+  no círculo; uma virada de 90° ou mais num tick é tratada como corte
+  (`src/macos/gta2_fps_angle.h`, testado em `tests/gta2_fps_angle_test.c`,
+  incluindo a passagem por zero; uma mutação sem a normalização gera 7325
+  falhas).
+
+Tudo o que é escrito para o desenho volta ao valor do tick logo depois dele;
+animação, HUD, timers e luz continuam por tick. O desenho do próprio
+tick também é interpolado, para o movimento ser uniforme: a imagem fica até
+um tick atrás da lógica. Com a opção, o scheduler acumula o prazo (o modo
+catch-up do próprio jogo), para um quadro atrasado nunca atrasar o tick. O
+presenter limita os flips ao alvo (`HLE_MAX_FPS`).
+
+Verificações (`work/gta2-fps*/`):
+
+- **Lógica:** `replay-walk` a 30, 60 e 120 FPS: 830 ticks iguais, inclusive o
+  `rand`. Os quadros extras não mudam o jogo.
+- **Ritmo:** 60 FPS: 60,0 quadros exibidos/s, intervalo entre flips p50
+  16,63 ms, p99 ≤ 18,8 ms. 120 FPS: 120,0/s, p50 8,26 ms, p99 ≤ 9,1 ms.
+  Ticks mantidos a ~30,4/s.
+- **Sprites nos quadros extras:** a referência alertava que as listas são
+  esvaziadas após o desenho. Neste lift elas são refeitas a cada render
+  (`sub_0044B890` esvazia, `sub_00447390` → `sub_00446D60` preenche, tudo
+  em `sub_0045A5A0`). Medido: a mesma média de sprites desenhados por quadro
+  nos quadros de tick e nos extras (por exemplo, 10,3 e 10,3). Uma primeira
+  medição mostrou 0 nos extras, mas o erro era do contador e foi corrigido.
+- **Suavidade:** em regime, a 120 FPS, os alphas são 0 / 0,25 / 0,5 / 0,75 e
+  a câmera avança 1/4 do passo do tick por quadro (128 de 512 unidades), sem
+  saltos (`GTA2_FPS_TRACE=tick`). No primeiro segundo após entrar na cidade,
+  o pacing do presenter ainda segura 2 refreshes por flip e sai um extra por
+  tick (60 efetivos), até se ajustar.
+
+- **Rotação:** a 120 FPS, numa virada do jogador, o ângulo desenhado anda
+  12 unidades (3°) por quadro em vez de 48 por tick (`GTA2_FPS_ANGLE_TRACE=1`).
+  `replay-walk` a 30 × 120 continua com os 830 ticks iguais, e
+  `classic-controls` a 120 passou (`work/gta2-fps-rotation/`).
+
+Limites: carros em curva não foram observados num cenário roteirizado (o
+traçado vale para qualquer sprite, mas só o pedestre do jogador foi
+rastreado); só o renderer Metal foi medido (o software não alcança 60 em
+1080p); latência de um tick por desenho interpolado; rede (`sub_004626D0`)
+fica no caminho original.
+
+## Saves atômicos
+
+`sub_0047EF40` grava um save no arquivo que o chamador nomeia ou, sem nome,
+em `player\plyslot%d.svg`, formatado em `0x5E9808`. Abre o arquivo sete
+vezes pela CRT: `wb` para o cabeçalho de 0x748 bytes e `ab` para cada par
+tamanho + dados, fechando a cada vez. Um crash ou disco cheio no meio deixava
+um save truncado no lugar do anterior.
+
+`src/macos/gta2_saves.c`, por `tools/patch_gen_gta2.py`: na junção
+`0x0047EF7B`, onde os dois caminhos do nome se encontram em `ebx`, o nome
+passa a ser uma cópia própria com `.tmp`, sem escrever no buffer do chamador.
+O jogo grava todos os chunks, sem alteração, no temporário. No `ret`
+(`0x0047F0A4`), o temporário é sincronizado (`fsync`), renomeado sobre o
+save e o diretório é sincronizado. Antes do rename, o save antigo não é
+tocado; depois, o novo está inteiro. Um temporário órfão é removido no
+save seguinte. `GTA2_DIRECT_SAVES=1` restaura a gravação original. A ordem
+segue a transação validada pela frente paralela (rodada 2); a primitiva por chunks do
+patch `kernel32-saves.patch` não foi usada, porque redirecionar o nome cobre
+os sete `fopen` sem planejar chunks nem mexer no `kernel32`. Por não ser
+usado, o patch saiu do código em 28/11/2026, junto com o teste dele
+(`tests/gta2_save_transaction_test.c`, `tools/test_gta2_save_transactions.py`).
+Os três arquivos foram guardados em `work/archive/dormant-save-patch/`,
+ignorado pelo Git. A descrição da rodada 2, abaixo, continua como registro. Persistência
+física em queda de energia não é garantida (`fsync` simples, sem
+`F_FULLFSYNC`).
+
+Uma primeira versão redirecionava logo após o `sprintf` (`0x0047EF6E`) e não
+cobria o re-save: o chamador passa o nome pronto e o `sprintf` é pulado. Um
+rastreamento (`GTA2_SAVE_TRACE=1`) mostrou a rotina retornando sem o
+redirecionamento; o ponto foi movido para a junção.
+
+Validação (`work/gta2-saves-final/`), com `GTA2_SAVE_TEST_KILL`:
+
+| Etapa | Resultado |
+|---|---|
+| Save novo (`temple-save-load`) | Gravado pelo temporário e publicado, 3232 bytes |
+| Re-save morto antes do rename | `.svg` idêntico byte a byte ao anterior; `.tmp` órfão deixado |
+| Recarga (`temple-reload`) | Save antigo carregado, 950000 |
+| Re-save seguinte | `.tmp` órfão removido; novo save publicado |
+
+O save publicado no re-save tem o mesmo SHA256 (`c580ed13…`) que o re-save
+gravado diretamente pelo jogo, sem o redirecionamento, numa execução
+anterior. O conteúdo não muda; só a forma de chegar ao disco. Não se testou
+disco cheio real nem queda de energia.
+
+## Pack HD: tiles (Fase 3, primeira etapa)
+
+Implementação da proposta `gta2-hd-pack` v1 da frente paralela
+([gta2-hd-pack.md](gta2-hd-pack.md)), restrita aos **tiles** (aparência
+default). Sprites, fontes, remaps e deltas continuam originais.
+
+- `tools/gta2_hd_pack.py compile`: valida o pack inteiro contra o manifesto
+  `gta2-assets` (campos exatos, hashes do STY, do original e do PNG, escala
+  2/4/8, dimensões, caminhos sem traversal ou symlink, alpha binário igual
+  à cobertura original) e compila um índice com RGBA bruto. O runtime não lê
+  JSON nem decodifica PNG. `make-identity` e `make-tint` geram packs de teste
+  a partir dos arquivos do próprio usuário. Testes: `tools/test_gta2_hd_pack.py`
+  (CTest `gta2_hd_pack`), com os casos negativos da proposta.
+- `src/macos/gta2_hd.c` (`--hd-pack DIR` ou `GTA2_HD_PACK`): a identidade
+  vem do jogo. No registro dos tiles (`0x004C3089`: `esi` = tile, `eax` =
+  descritor d3ddll), o estilo é reconhecido pelo SHA256 das páginas TILE em
+  RAM (`[0x670684]+0x3C`), de novo a cada carga de estilo (tile 0). Cada tile
+  é conferido pelo SHA256 dos seus índices 64×64. No upload preguiçoso do
+  d3ddll (`sub_00E02810` → `sub_00E061D0`, `0x00E02939`), a superfície
+  desenhada é ligada ao tile: o upload escreve no objeto `[slot+0x24]` e
+  `IDirect3DTexture2::Load` (`0x00E0643A`) copia para `[obj+0x50]`, cuja
+  superfície o desenho usa. A ligação vale enquanto a geração da superfície
+  não mudar.
+- `d3d_metal.m` (patch GTA2): ao montar a textura de um slot ligado, usa a
+  imagem do slot ampliada pelo fator do pack, com o tile HD no canto superior
+  esquerdo, onde o upload o escreve. As UVs normalizadas continuam valendo.
+  Cada cor HD passa pelo que o texel original passou: a conversão de paleta do
+  d3ddll (`gbh_RegisterPalette`, `0x00E03D20`) guarda os bits altos do formato
+  da superfície, e o rasterizador os expande como `round(q/max·255)`. Alpha e
+  color key vêm do texel original.
+
+Validação (`work/gta2-hd*/`):
+
+| Teste | Resultado |
+|---|---|
+| Pack de identidade (original ×2), `replay-walk`, amostragem pontual forçada (`HLE_METAL_POINT=1`) | 5 de 5 quadros idênticos pixel a pixel ao jogo sem pack; 830 ticks iguais |
+| O mesmo, filtragem normal do jogo (bilinear) | ~33% dos pixels com diferença pequena, ≤0,9% acima de 24 níveis: a mesma imagem 2× filtrada tem outra área de influência |
+| Pack tingido de `wil` | Substituição visível, em resolução 2× (xadrez de meio texel), HUD e sprites originais |
+| Pack de `bil` jogado em `wil` | Estilo não reconhecido, nada aplicado |
+| `classic-controls` com o pack | Passou; estilo reconhecido de novo em cada episódio; 155 uploads ligados, 0 tiles recusados; p50 33 ms |
+
+Limites: só tiles; o desenho continua filtrando como o original. O que muda
+é a resolução da textura amostrada, então a nitidez extra depende do filtro
+do jogo. Limites de memória da proposta não foram medidos em packs grandes
+(o de teste tem 992 tiles ×2, 16 MB). Uma imagem HD de autor ainda passa
+pela truncagem de cor do formato da superfície (RGB565), como o original;
+cores de 8 bits por canal exigiriam outro perfil.
+
+## Pack HD: sprites e fontes
+
+O pack passa a cobrir também **sprites e glifos de fonte**, na aparência
+default ou num remap exportado. Deltas continuam recusados pelo perfil, e os
+buffers de trabalho, que nunca são registrados com identidade, ficam
+originais. Formato compilado v2 (`tools/gta2_hd_pack.py`).
+
+- Registros: padrão em `0x004C27DD` (`esi` = índice absoluto SPRX, `edi` =
+  registro, `eax` = descritor); remaps em `0x004C2898` (`edi` = remap; o
+  índice absoluto sai da posição do registro em SPRX, `style+0x20`). Cada
+  imagem é conferida pelo hash dos seus índices w×h.
+- **Identificação do estilo pelo PALX** (`style+0x28`). A primeira tentativa
+  usou o SPRG e não funcionou: os três distritos compartilham o mesmo SPRG
+  no disco (`e845b42e…`), e em RAM ele não bate com o disco. As paletas
+  (PALX/PPAL) diferem por estilo. A leitura para o hash é verificada
+  (`mach_vm_read`); uma versão anterior lia além do fim do bloco do `fstyle`,
+  menor, e derrubava o jogo no menu.
+- A associação é desfeita quando o jogo troca a paleta (`gbh_AssignPalette`),
+  trava o conteúdo (`gbh_LockTexture`) ou libera o descritor
+  (`gbh_FreeTexture`); um mesmo estilo recarregado mantém as associações dos
+  registros já feitos.
+
+Validação (`work/gta2-hd2/`):
+
+| Teste | Resultado |
+|---|---|
+| Identidade `wil` (tiles, sprites e fontes ×2, 3081 imagens), `replay-walk`, amostragem pontual | 5 de 5 quadros idênticos pixel a pixel; 830 ticks iguais; 72 uploads ligados; 7 imagens recusadas por índices diferentes em RAM |
+| Pack tingido só de sprites e fontes | Corações, barras do HUD, `$`, texto e moldura de "TRAINING MISSION" e objetos tingidos; tiles originais |
+| `classic-controls` com o pack completo | Passou; no menu, `fstyle` não reconhecido e original; p50 33 ms |
+
+Limites: remaps só se exportados no manifesto (`--remap`); carros com dano
+(deltas) e sprites montados em buffers de trabalho continuam originais; o
+pack de teste cobre um estilo por vez (a ferramenta gera um estilo por
+chamada, o formato aceita vários).
+
+## Efeitos de imagem e presets (Fase 4, primeira etapa)
+
+Efeitos por pixel desenhados junto com o quadro, no shader da apresentação
+direta (`gta2_metal_present.m`, `pf_fx`), todos depois do gamma e todos
+opcionais: nitidez adaptativa ao contraste (a ideia do CAS da AMD, sobre os
+quatro vizinhos), contraste em torno do cinza médio, saturação e vibrance em
+torno da luma Rec. 709 (vibrance favorece cores menos saturadas) e vinheta
+nos cantos. Com todos desligados, o pipeline usado é o `pf` original,
+intocado.
+
+Presets (`--preset`, `GTA2_PRESET` ou "Picture" no F10, com efeito imediato
+e salvo em `gta2-macos.ini`):
+
+| Preset | Nitidez | Contraste | Saturação | Vibrance | Vinheta |
+|---|---|---|---|---|---|
+| Classic | 0 | 0 | 0 | 0 | 0 |
+| Enhanced | 0,35 | +0,04 | 0 | +0,15 | 0 |
+| Remastered | 0,50 | +0,08 | +0,05 | +0,25 | 0,20 |
+
+Os valores são escolhas estéticas iniciais, ajustáveis; os presets da
+especificação também mencionam texturas HD e iluminação, que aqui são
+independentes (`--hd-pack`) ou ainda ausentes nesta etapa (iluminação dinâmica,
+bloom, LUT; vieram depois, nas seções abaixo).
+
+Validação:
+
+- `tests/gta2_metal_present_test.m`: cada efeito, isolado e todos juntos,
+  contra uma implementação em CPU das mesmas fórmulas sobre a imagem exata:
+  9 casos, no máximo 1 nível de diferença (arredondamento de ponto
+  flutuante). Desligados depois de usados, voltam ao caminho exato (0 pixels).
+- **Classic = original:** `replay-walk` com `--preset classic` tem os 5
+  quadros idênticos pixel a pixel a uma execução sem preset feita horas antes
+  com outro build (`work/gta2-presets/`, `work/gta2-replay-latest/`).
+- Lógica: 830 ticks iguais com Remastered.
+- Custo em 4K: p50 33,0 ms e p99 ~33,2 ms nas janelas estáveis, iguais entre
+  Classic e Remastered. O contador de GPU do `HLE_METALSTATS` mede só os
+  command buffers do renderer, não o do SDL, onde os efeitos rodam.
+
+Limites: só na apresentação direta Metal (pelo caminho da memória e no
+software, o quadro sai sem efeitos, e o log avisa); os efeitos se aplicam ao
+quadro inteiro, HUD incluído; bloom, LUT, color grading por curvas e
+anti-aliasing (FXAA/SMAA) ainda não existiam nesta etapa (LUT, FXAA e bloom
+vieram depois, nas seções abaixo; o bloom vem só do mundo).
+
+## LUT de cor e FXAA
+
+Dois efeitos a mais no mesmo shader (`pf_fx`), opcionais e independentes dos
+presets:
+
+- **LUT 3D** (`--lut ARQUIVO.cube[:intensidade]` ou `GTA2_LUT`): formato
+  `.cube` (Adobe/Resolve), `LUT_3D_SIZE` 2..64, domínio 0..1; arquivo
+  malformado, LUT 1D ou contagem de linhas errada são recusados com o motivo.
+  Textura 3D RGBA32F, interpolação trilinear, aplicada depois do contraste,
+  da saturação e da vibrance, antes da vinheta.
+- **FXAA** (`--aa fxaa` ou "Anti-aliasing (FXAA)" no F10, imediato e salvo):
+  a forma console do FXAA 3.11 de Timothy Lottes, sobre a imagem mostrada
+  (depois do gamma), com amostragem bilinear própria; aplicado antes dos
+  outros efeitos.
+
+Validação: `tests/gta2_metal_present_test.m` compara FXAA (sozinho e com
+todos os efeitos) e LUTs (identidade; inversão, que a interpolação trilinear
+reproduz exatamente, a 100% e 50%) com referências em CPU: no máximo 1 nível
+de diferença; a LUT identidade não muda nada. No jogo, uma LUT "quente" de
+teste aplicou o tom esperado com os 830 ticks iguais (`work/gta2-lut/`).
+Em 4K, Remastered + FXAA + LUT mantêm p50 33,0 ms a 30 FPS, e a 120 FPS
+entregaram 120,0 quadros/s (p50 8,27 ms).
+
+**4K a 120 FPS estável.** Execuções sem efeitos às vezes ficavam em 60
+quadros/s (p50 16,6 ms). A medida (`HLE_METALSTATS`, "presenter waited")
+mostrou a causa: na apresentação direta o presenter esperava a cópia do
+quadro mais novo terminar na GPU, 5–7,5 ms por quadro em 4K. Com o resto do
+quadro, isso passava do orçamento de 8,3 ms, e o pacing fixava dois
+refreshes por flip. Só quando a GPU caía para ~3,5 ms por quadro voltava a
+um refresh por flip.
+
+Correção (`hle_metal_wait_latest`, em `d3d_metal-present.patch`): com
+`--fps` acima de 30, o presenter mostra o quadro mais novo se a GPU já o
+terminou. Senão mostra o anterior, que já está pronto, sem esperar. A 30 FPS
+nada muda: o presenter espera, e cada tick mostra o próprio quadro. O anel
+reserva o quadro anterior enquanto ele é a alternativa.
+
+| 4K, `--fps 120`, sem efeitos (`work/gta2-4k120/`) | p50 por janela | p99 em regime | Espera | Exibidos/s |
+|---|---|---|---|---|
+| Antes (3 execuções) | 16,6 ms em parte das janelas | — | 5–7,5 ms por quadro | 60 em parte das execuções |
+| Depois (3 execuções) | 8,27–8,38 ms | 8,8–12,9 ms | ≤0,15 ms | 119,8–120,0 nas 3 |
+
+- **Custo:** em regime, os 600 quadros de cada janela de 5 s saíram um
+  quadro atrasados, isto é, +8,3 ms de latência de exibição a 120 FPS. Em
+  troca, o ritmo não cai para 60.
+- **Lógica:** `replay-walk` em 4K a 30 × 120 FPS: 623 ticks em comum, 0
+  diferentes, inclusive o `rand`. Os quadros dos ticks 30, 160 e 280 são
+  idênticos. Os dos ticks 100 e 230 diferem em movimento, pela interpolação
+  já documentada (a imagem fica até um tick atrás da lógica).
+- **30 FPS:** 0 quadros mostrados atrasados; o presenter continua esperando
+  (5–6 ms, dentro do tick de 33 ms).
+- **Limite:** a primeira janela após entrar na cidade ainda tem p99 de
+  35–40 ms (carregamento).
+
+## Iluminação dinâmica por pixel (Fase 4)
+
+O GTA2 já tem luzes dinâmicas: postes, faróis, sirenes e explosões passam
+por `gbh_AddLight`. O `d3ddll` as avalia só nos cantos de cada polígono e
+interpola a cor, por isso uma poça de luz segue a forma dos tiles.
+`--lighting pixel` avalia **a mesma fórmula** em cada pixel. Está nos
+presets Enhanced e Remastered; `--lighting vertex` e o Classic mantêm o
+original.
+
+**A fórmula do original**, decodificada do lift:
+
+- **Registro de luz.** `gbh_AddLight` (`sub_00E01D70`) grava 44 bytes em
+  `0x00E459E0 + 44i`, com a contagem em `0x00E43E38`:
+  - tipo nos bits 16–17 da palavra do jogo;
+  - intensidade = byte 0 / 255;
+  - raio = byte 1 / 255 × 8;
+  - raio², 1/raio, posição e cor (0..1).
+
+  As constantes foram lidas do próprio `d3ddll.dll`: 1/255, 8, 1,0, 0,0 e
+  255.
+- **Avaliação.** `sub_00E02A80(n, verts, _, shade)` é chamada só por quads
+  (`sub_00E02CC0`) e triângulos (`sub_00E04020`), quando a iluminação está
+  ligada e `0x00E10838` < 255. Para cada vértice, a posição no mundo fica em
+  `verts + 0x80 + 0x20i` e só conta luz do tipo 1. Uma luz entra quando
+  d² ≤ raio² e (raio − d)/raio > 0, e soma (raio − d)/raio × intensidade ×
+  cor. Cada canal = cor sem luz × shade/255 × soma + `0x00E10838`, limitado
+  a 255. Os acumuladores na pilha da FPU ficam azul, verde e vermelho, na
+  ordem da cor da luz.
+
+**Implementação:**
+
+- **Captura.** Duas edições no lift do `d3ddll` (`patch_gen_gta2.py`)
+  chamam `gta2_light_prim` antes da iluminação e `gta2_light_done` depois do
+  `DrawPrimitive` (`gta2_lighting.c`). Nelas vão posição na tela, posição no
+  mundo e cor sem luz × shade de cada canto, e as luzes do tipo 1 (até 64).
+- **Desenho.** Em `d3d_metal.m`, os vértices de cada triângulo são achados
+  pela posição na tela (o front-end não recorta) e ganham esses atributos. O
+  shader avalia a soma com a posição no mundo interpolada com correção de
+  perspectiva.
+- **Lote.** Mudar o conjunto de luzes fecha o lote, então cada desenho usa
+  as luzes do seu momento.
+- **Corte por polígono.** Só as luzes cuja esfera toca a caixa dos cantos
+  entram, numa máscara de 64 bits. As outras dão zero em todo o polígono.
+- **Fallback.** Mais de 64 luzes, ou um vértice sem par: ficam as cores dos
+  cantos do `d3ddll`.
+
+| Verificação (`work/gta2-light*/`) | Resultado |
+|---|---|
+| Fórmula × `d3ddll` (`GTA2_LIGHT_CHECK=1`): a fórmula em C, a mesma do shader, em cada canto, contra a cor que o `d3ddll` calculou | Cena escura: 528.660 canais, 60.636 com diferença 1, **nenhum com mais**. `replay-walk`: 499.971 canais, pior diferença 1 (arredondamento e tabela de raiz do `d3ddll`) |
+| `--lighting vertex` × build anterior (cena escura, ticks 30/50/70/90) | 4 de 4 quadros idênticos; 540 ticks iguais |
+| Máscara de luzes × sem máscara | 4 de 4 quadros idênticos |
+| Per-pixel × cantos, cena escura | 7–18% dos pixels mudam, nenhum acima de 24 níveis (soma de canais até 28); o mapa de diferença tem a forma de uma poça redonda (mais claro dentro, mais escuro fora) |
+| Lógica | Ticks iguais nas duas cenas, inclusive o `rand` |
+| 4K a 120 FPS, Remastered | 120,0 exibidos/s, p99 8,7 ms. "GPU por flip" do log: cantos 7,9 ms; por pixel sem máscara 10,4 ms; com máscara 8,45 ms (medida imprecisa, veja o bloom) |
+
+Limites:
+
+- **Postes, faróis, sirenes e explosões:** nas cenas testadas há até 25
+  luzes, mas nenhum desses casos foi capturado num cenário fixo. A diferença
+  visível nas capturas é pequena.
+- **Software:** só o Direct3D em Metal desenha por pixel; o Direct3D por
+  software mantém os cantos.
+- **Fallback misto:** polígonos com mais de 64 luzes ficam com as cores dos
+  cantos ao lado de polígonos por pixel. Não aconteceu nas cenas medidas.
+
+## Pack HD: deltas (Fase 3)
+
+Luzes, portas e dano dos carros, e alguns ícones do HUD, são deltas: runs
+de bytes gravados sobre o sprite. Antes, um sprite com deltas ficava
+original. Também acontecia com quase todo carro no trânsito: a máscara
+0x00800040, de luzes, está em quase todos.
+
+**Como o jogo faz** (`sub_0044B0C0`):
+
+- **Cache:** 48 entradas de 0x14 bytes em `[0x5E85C0]`. Cada entrada tem
+  buffer (pitch 256), sprite (índice absoluto no SPRX), máscara de deltas,
+  tempo, id do sprite desenhado e uma chave de paleta.
+- **Composição:** `sub_0044AEA0` aplica os bits em ordem. Um bit < 22 é o
+  delta n = bit, por `sub_004C0290`. Um bit ≥ 22 é o delta bit − 17,
+  espelhado na largura, por `sub_004C02D0`. Um acerto parcial no cache
+  compõe só os bits que faltam.
+- **Os deltas em memória:** `style+0x54` aponta para uma tabela por sprite,
+  com a contagem em +2 e, por delta, ponteiro e tamanho.
+- **Upload:** o `d3ddll` sobe o buffer pelo descritor da entrada; os pixels
+  estão em `desc+20`.
+
+**O que o host faz** (`gta2_hd.c`):
+
+1. Em 0x0044B1B6 (`patch_gen_gta2.py`) registra buffer → sprite e máscara.
+2. No upload, um descritor sem imagem cujos pixels são um buffer registrado
+   fica ligado ao sprite base com a máscara.
+3. Ao montar a textura, emula os dois aplicadores byte a byte, com os runs
+   do estilo em memória. Daí sai, para cada pixel ×1, quem o escreveu por
+   último e de que posição do delta.
+4. Verificação: cada texel visível enviado pelo jogo tem de ser o que os
+   originais ×1 dão (o sprite, ou o delta na posição de origem), pela
+   largura de canal da superfície. Se algum diferir, fica original.
+5. HD: o sprite HD, e nos pixels de cada delta o bloco HD da imagem do
+   delta, espelhado no bloco quando o delta é espelhado.
+
+Formato: `gta2_hd_pack.py` aceita entradas `delta/SSSS/NN` (a imagem HD do
+sprite com aquele delta, paleta padrão). O compilado v3 inclui os originais
+×1 de sprites e deltas, e um pack v2 é recusado com "compile it again".
+`make-identity`/`make-tint --kinds ...,delta` geram packs de teste.
+
+| Teste (`work/gta2-hd-delta/`) | Resultado |
+|---|---|
+| Identidade `wil` ×2 com tiles, sprites, fontes e 868 deltas; `replay-walk`, amostragem pontual | 5 de 5 quadros idênticos ao jogo sem pack; 675 ticks iguais (sem carro com deltas em cena) |
+| `classic-driving`, identidade, duas execuções com `GTA2_HD_TRACE` | 37 e 62 uploads ligados; 12 e 14 em HD (sprites 4, 11, 21, 31 e 50: luzes, portas); 25 e 48 recusados, **todos** com chave de remap (≥ 3084). Nenhum carro na paleta padrão recusado; nenhum delta faltando |
+| Sprites identidade + deltas pintados de magenta | Só os pixels escritos por deltas saem magenta: nos ícones de gangue (o "Z" e o rosto de respeito, também compostos por esse cache), o rosto vira magenta e a boca, do sprite, continua verde |
+| Testes Python | Delta aceito e compilado com o original ×1; delta com outro original recusado; v3 no cabeçalho |
+
+Leituras e limites:
+
+- **Chave de paleta:** a padrão é 992 + sprite (as 992 paletas de tile vêm
+  antes). Carros do trânsito quase sempre usam remap. Em `wil`, `bil` e `ste`
+  as 37 paletas de remap de carro são as virtuais 3081–3117. Com só os deltas
+  na paleta padrão, esses carros ficavam originais. Isso foi resolvido
+  abaixo.
+
+**Deltas por remap (atualização).** O exportador gera, para cada `--remap
+car:N`, os deltas dos carros naquela paleta (`delta/SSSS/NN/remap-NNN`). O
+compilado leva a linha `deltar` com o número do remap e a chave (a paleta
+virtual). Num carro composto, o host procura a chave do cache (+0x12) entre
+as dos deltas de remap do pack. Achando, usa o sprite daquele remap e os
+deltas dele, sempre conferidos contra os originais ×1 nessa paleta. Sem
+achar, cai na paleta padrão, que a conferência recusa para um remap, como
+antes.
+
+| Teste (`work/gta2-hd-remap/`) | Resultado |
+|---|---|
+| Exportação `wil` com 12 remaps de carro | 924 sprites e 10.416 deltas de remap (12 × 868); manifesto com variante, remap e paleta |
+| Pack identidade ×2: sprites e deltas, padrão e os 12 remaps | 13.574 imagens, 10.416 linhas `deltar` |
+| `classic-driving` com `GTA2_HD_TRACE` | 41 uploads ligados; 23 em HD, **17 com remap** (chaves 3084, 3089, 3092, 3093, 3100, 3101, 3104 e 3105, todas do pack) e 6 na paleta padrão; 18 recusados, todos de remaps fora do pack (3085, 3087, 3102, 3106, 3108, 3109 e 3110); nenhum delta faltando |
+| Testes Python | Exportação do delta de remap (ID, variante, paleta 18 contra 16 da padrão); compilação da linha `deltar`; delta de remap sem número recusado |
+| O mesmo pack no `replay-walk`, amostragem pontual, contra o jogo sem pack | 5 de 5 quadros idênticos; 830 ticks iguais |
+
+A conferência e a composição usam as mesmas entradas. Passar na conferência
+mostra que o host escolheu o sprite e os deltas do remap certo. O cenário
+continua dependente de tempo: uma das três execuções não chegou a ter carro
+composto em cena.
+- **O espelhamento no bloco HD** não foi verificado na imagem. Com packs de
+  identidade e de cor sólida, o bloco é uniforme. A posição de cada pixel
+  espelhado foi verificada pelo teste contra os originais.
+- O roteiro `classic-driving` é por tempo e varia entre execuções, então não
+  há comparação de quadros com carros. A garantia de aparência vem da
+  verificação contra os originais, que roda em cada upload.
+
+## Pack HD: memória (Fase 3)
+
+Antes, as imagens do pack eram lidas no primeiro uso e nunca liberadas. A
+memória crescia com cada tile ou sprite diferente visto, e as de um distrito
+continuavam lá depois de trocar de distrito. Uma imagem só é necessária
+enquanto o quadro de um slot é composto: o slot guarda a sua cópia composta.
+Mudanças em `gta2_hd.c`:
+
+- **Teto LRU** para as imagens: 256 MB por padrão (`GTA2_HD_BUDGET_MB`, 0
+  sem limite). Ao passar do teto, saem as menos usadas recentemente. Uma
+  imagem que saiu é lida de novo só quando um slot precisa ser composto
+  outra vez.
+- **Relatório** `[hd] memory`, a cada 10 s: imagens em memória (atual e
+  pico), leituras, liberadas, teto, e quadros compostos dos slots (MB e
+  quantidade).
+- **`GTA2_HD_PRELOAD=1`**, diagnóstico: lê o pack inteiro na partida, com o
+  teto aplicado.
+- O runner ganhou `--hd-budget` e `--hd-preload`, e passa a limpar
+  `GTA2_BLOOM` e as variáveis do pack HD herdadas do ambiente.
+
+Medidas (`work/gta2-hd-mem/`; pack identidade `wil` ×4, tiles, sprites e
+fontes, 3081 imagens; 1080p, `replay-walk`):
+
+| Caso | Imagens em memória | Footprint do processo | Quadros × sem teto |
+|---|---|---|---|
+| Pack inteiro lido, sem teto | 356,6 MB | 1121 MB | — |
+| Pack inteiro lido, teto 256 MB | 255,8 MB (pico 257,0; 432 liberadas, 29 relidas no jogo) | 1020 MB | 5 de 5 idênticos; 675 ticks iguais |
+| Sem preload, teto 8 MB | 7,9 MB (72 leituras, 12 liberadas) | 766 MB | 5 de 5 idênticos; 675 ticks iguais |
+| `classic-driving`, sem teto, 120 s | 15,3 MB (97 imagens) | 764 MB | — |
+
+Leituras:
+
+- **Escala.** Um estilo inteiro (tiles, sprites e fontes; 22,3 MB em ×1)
+  custa 89 MB em ×2, 357 MB em ×4 e 1,43 GB em ×8. Com o teto padrão, o
+  pior caso é 256 MB, mais uma imagem: o pico passa do teto pelo tamanho da
+  imagem lida antes do corte.
+- **Slots compostos.** Ficam fora do teto, mas são limitados pelo cache de
+  texturas do `d3ddll`: foram 72 a 97 slots, cerca de 22–28 MB em ×4. A GPU
+  guarda uma textura do mesmo tamanho por slot (5 bytes por texel).
+- **Disco.** O formato compilado guarda RGBA sem compressão: 360 MB para
+  `wil` ×4, a partir de 17 MB de PNG. Em ×8, um estilo passa de 1,4 GB.
+  Ainda não há formato comprimido.
+- **Ainda não medido:** uma sessão longa que percorra a cidade inteira, a
+  troca de distrito com o pack de cada estilo, e ×8. Com 4,4 GB livres no
+  disco desta máquina, ×8 não foi gerado.
+
+## Bloom (Fase 4)
+
+Bloom configurável: `--bloom FORÇA[:LIMIAR]` (força 0..2, limiar 0..0,95;
+também `GTA2_BLOOM`), por cima do preset. O Remastered traz 0,5 sobre 0,75;
+Classic e Enhanced não têm bloom. Funciona só na apresentação direta, como
+os outros efeitos.
+
+**Só o mundo brilha, não o HUD.** A primeira versão tirava o brilho do quadro
+pronto. Nas capturas, quem brilhava era o HUD: halo em volta da faixa
+"JESUS SAVES" e dos corações. O desenho de um quadro (`sub_0045A5A0`)
+termina o mundo e os sprites (`sub_00472110`, `sub_004B98B0`) e só depois
+chama o HUD (`sub_004CA440`). As duas entradas do ponto 0x0045A619 (com e
+sem sprites) passam pela linha que o `patch_gen_gta2.py` troca ali. Nesse
+ponto, `hle_metal_at_target` fecha o passo de desenho, e as partes claras do
+alvo, que naquele momento contém só o mundo, vão para o primeiro nível do
+bloom. Isso acontece no mesmo command buffer, entre os desenhos do mundo e
+os do HUD. No flip, o resto da cadeia é feito no command buffer que copia o
+quadro para o anel (`hle_metal_flip_hook`). O bloom fica pronto junto com o
+quadro e herda a mesma proteção contra o uso cruzado entre filas. Um quadro
+sem mundo (menus) não tem bloom.
+
+Cadeia (`gta2_metal_present.m`):
+
+1. Partes claras em 1/4 do lado. Quatro amostras bilineares, cada uma a
+   média de 2×2 texels, combinadas com pesos 1/(1+luma) (média de Karis).
+   Depois, a tabela de exibição.
+2. Limiar suave (joelho 0,1) no canal mais claro, reescalado para que o
+   branco dê a cor inteira: o quadro não tem faixa HDR.
+3. Quatro reduções pelo filtro de 13 amostras de Jimenez (SIGGRAPH 2014),
+   até 1/64.
+4. Subida com um tent 3×3, somando cada nível.
+5. Composição em modo screen, depois da nitidez e antes da gradação, com
+   força dividida pelos 5 níveis somados.
+
+Com o bloom em 0, nem o passo é fechado: o caminho exato continua intacto.
+
+| Verificação | Resultado |
+|---|---|
+| Testes (`tests/gta2_metal_present_test.m`) | Quadrado branco: o centro fica 255; o brilho cai com a distância (26/12/3/1 a 2/8/24/48 px) e é igual nos lados; nenhum pixel escurece. Abaixo do limiar: idêntico. Bloom de outro quadro: não é usado. Caminho exato depois: idêntico |
+| HUD (`work/gta2-bloom/night-world-2`, bloom 2 sobre 0,3) | Faixa e corações sem halo; o chão e a pedra brilham |
+| Bloom desligado × build anterior (`replay-walk`, 1080p) | 5 de 5 quadros idênticos pixel a pixel; 675 ticks iguais |
+| Lógica com bloom (0,5:0,75 e 1:0,6) | 675 ticks iguais aos sem bloom, inclusive o `rand` |
+| 120 FPS, 1080p | Depois do menu, todos os 1800 flips medidos tinham o mundo (os quadros extras passam pelo mesmo ponto): sem bloom piscando |
+| 4K, 120 FPS, Remastered + bloom 1:0,6 | 119,9–120,0 exibidos/s, p99 8,9 ms |
+| Custo na GPU, 4K, clock cheio (200 quadros por medida) | Bloom: +0,32 ms; Remastered 1,25 → 1,43 ms com bloom |
+
+O "GPU ms a flip" do `HLE_METALSTATS` variou de 2,9 a 4,4 ms em duas
+execuções sem bloom iguais. Com carga baixa, a GPU baixa o clock, e esse
+intervalo não serve para medir o custo de um efeito. Por isso o custo acima
+vem da medida isolada.
+
+Leituras e limites:
+
+- **Cena de dia (`replay-walk`):** com o limiar 0,75 do Remastered, nada
+  passou do limiar no tick 160 (0% de pixels mudaram). Com 1:0,6, 10,6%
+  ganharam brilho suave no calçamento claro. O padrão só acende o que é
+  realmente claro.
+- **Faltam fontes de luz roteirizadas:** explosões, faróis e néon não foram
+  capturados num cenário fixo. A aparência nesses casos ainda não foi vista.
+- **Não medido:** o custo de fechar o passo no meio do quadro (gravar e
+  recarregar o alvo) ficou fora da medida isolada. No jogo, 4K a 120
+  continuou estável.
+- **Sem bloom:** na leitura pela memória e no Direct3D por software.
+
+## Redimensionamento na GPU: supersampling com Lanczos e MetalFX (Fase 2)
+
+`--scaler off|lanczos|metalfx` (também `GTA2_SCALER` e o item Resampling do
+F10). Desligado é o padrão e mantém o caminho original: o SDL estica o quadro
+para a janela (nearest, sharp ou bilinear). Ligado, o quadro é
+redimensionado na GPU para o tamanho em que aparece:
+
+- **Lanczos:** Lanczos-3 nos dois sentidos. Para reduzir, o núcleo é alargado
+  pela razão, então todo pixel de origem conta. Isso é o downsampling do
+  supersampling: `--res` maior que a janela (por exemplo 3840x2160 ou
+  5120x2880 numa janela de 2560x1440 pixels).
+- **MetalFX:** o `MTLFXSpatialScaler` da Apple amplia quando o quadro é menor
+  que a janela. Para reduzir, usa Lanczos. Sem suporte na GPU, cai para
+  Lanczos e avisa.
+
+O modo `integer` (pixels inteiros) continua exato e não usa o redimensionador.
+
+**Onde roda.** Os docs da Apple limitam o rastreamento automático de hazards
+às passagens de uma mesma fila; entre filas é preciso `MTLEvent`. O
+apresentador desenha no command buffer do SDL, que não está acessível, então
+os passos extras não podem ir para outra fila antes dele. O redimensionamento
+fica no flip, no command buffer do Direct3D que copia o quadro para o anel
+(`hle_metal_flip_hook`, o mesmo do bloom). O resultado fica pronto junto com
+o quadro e herda a mesma espera antes da leitura. O tamanho de destino vem
+do apresentador: o `screen.c` local do GTA2 passou a perguntar o tamanho da
+textura (`hle_screen_gpu_size_hook`) antes de criá-la. Na primeira
+apresentação num tamanho novo, o quadro ainda não tem a versão nesse tamanho
+e sai como antes (o SDL estica). Os flips seguintes já vêm no tamanho novo.
+
+**Aritmética (`gta2_metal_present.m`).** Dois passes, um por eixo. Cada
+amostra é o quadro quantizado como o apresentador o mostra (largura de canal
+da superfície, alargado a 8 bits) e convertido em luz linear por uma tabela de
+256 valores feita na CPU. Os pesos são normalizados. O meio é guardado em
+half float, arredondado no shader. A saída volta para sRGB, é limitada a
+0..1 e arredondada a 8 bits. O apresentador a desenha com canais de 8 bits:
+gamma, efeitos e bloom vêm depois, no tamanho final. O bloom continua o do
+quadro original e é lido por coordenada normalizada. A redução é limitada a
+8× por eixo (núcleo de até 49 amostras); além disso, o quadro fica como está.
+
+| Verificação | Resultado |
+|---|---|
+| Testes contra CPU (`tests/gta2_metal_present_test.m`), Lanczos em dupla precisão | ~2× e ~3× para baixo, ~1,5× para cima, um eixo só: nenhum canal com mais de 1 nível de diferença, no máximo 0,3% com 1 (acumulação em float) |
+| Cor uniforme | Lanczos: exata em redução e ampliação. MetalFX: no máximo 1 nível |
+| MetalFX no quadro de teste, 2× | Gerado no tamanho; vizinhos continuam distintos (não vira borrão) |
+| Limites | Mais de 8× e o próprio tamanho: nada é gerado |
+| Desenho do quadro redimensionado | O apresentador o mostra exatamente (0 canais diferentes) |
+| Bloom sobre quadro redimensionado | O brilho do quadro de origem aparece ao lado do quadrado (0 sem bloom, 10 com) |
+| Desligado × build anterior (cena noturna, 1080p) | 4 de 4 quadros idênticos |
+| No jogo, 3840x2160 → 2560x1440, contra o Lanczos em CPU da captura 4K | 9 quadros em duas cenas: no máximo 24 de 11 milhões de canais com 1 nível, nenhum com mais |
+| Lógica (`replay-walk`) | 623 ticks idênticos: 4K sem e com Lanczos, e 1080p com MetalFX |
+| 4K → 1440p, 120 FPS | 119,7–120,0 exibidos/s, p99 9,0 ms (sem: p99 8,9–12,8 ms); +121 MB de memória |
+| 5120x2880 → 2560x1440 (2× de supersampling), 60 FPS | 60,0–61,3 exibidos/s, p99 20,4 ms |
+| `window-modes` com Lanczos | Tela cheia, janela, 1280x720 e 800x600: o destino acompanha cada tamanho; 1 quadro sem redimensionar por mudança (7 no total) |
+| GTA1 (menu do F10 compartilhado) | 35 s na cidade, 24–28 quadros/s, como antes |
+
+Comparação visual (tick 160 do `replay-walk`, recorte ampliado): MetalFX a
+partir de 1080p fica próximo do 4K reduzido por Lanczos, sem halos ou
+artefatos visíveis.
+
+Limites:
+
+- **Pixel art:** ampliar com Lanczos ou MetalFX suaviza os pixels. Por isso
+  fica desligado por padrão. Para manter os pixels nítidos, os modos
+  sharp/integer continuam disponíveis.
+- **Memória:** uma textura do tamanho da janela por entrada do anel, mais o
+  passo intermediário.
+- **Tempo de GPU:** o custo isolado não foi medido, porque o "GPU ms a flip"
+  varia com o clock. O efeito no jogo é o da tabela.
+- **Sem redimensionador:** na leitura pela memória e no Direct3D por software.
+- **MetalFX temporal:** continua ausente. Ele precisaria de vetores de
+  movimento e profundidade que o motor não fornece de forma confiável.
+- **Supersampling sem atalho:** não há fator automático; é preciso escolher
+  um `--res` maior que a janela.
+
+## SMAA 1x (Fase 2)
+
+`--aa smaa` (também o submenu Anti-aliasing do F10: Off, FXAA, SMAA 1x).
+É SMAA 1x com as configurações do preset HIGH: limiar 0,1, 16 passos de
+busca, 8 diagonais e arredondamento de cantos 25. Usa detecção de bordas por
+luma, cálculo de pesos com diagonais e cantos e mistura com os vizinhos. Não
+usa predicação, reprojeção nem as partes temporais.
+
+**Origem e licença.** `src/macos/gta2_smaa.m` é um porte para Metal Shading
+Language do `SMAA.hlsl` de [iryoku/smaa](https://github.com/iryoku/smaa)
+(commit `71c806a8`, licença MIT). O aviso de copyright e a permissão estão no
+cabeçalho do arquivo. As texturas de área e de busca não foram copiadas:
+`src/macos/gta2_smaa_tex.c` porta os scripts `AreaTex.py` e `SearchTex.py`
+do mesmo repositório (mesmo aviso) e as gera ao ligar o SMAA, em 34 ms.
+`tests/gta2_smaa_tex_test.c` as compara com os `AreaTex.h` e `SearchTex.h`
+publicados quando `GTA2_SMAA_REF` aponta para eles: 0 de 179.200 e 0 de 1.024
+bytes diferentes. Para isso foi preciso desligar a fusão de multiplicação e
+soma (FMA) no arquivo. O clang a aplica no ARM64, e ela decidia de outro jeito
+as amostras que caem exatamente sobre uma linha de 45°, deixando 38% dos
+valores diagonais diferentes.
+
+**Onde roda: só no mundo.** A primeira versão rodava no quadro inteiro, no
+flip. No jogo, a maior parte do que mudava era o HUD: o "Z" e o rosto do
+respeito ficavam com a pixel art suavizada. A especificação pede para não
+prejudicar elementos da interface. Por isso o SMAA passou para o mesmo ponto
+do bloom, entre o mundo e o HUD (`gta2_world_drawn`, 0x0045A619). Ali o alvo
+é copiado e o resultado é escrito de volta nele, no command buffer que o
+desenha. O HUD é desenhado por cima depois e fica intacto. Menus não passam
+por esse ponto e não têm SMAA. O quadro segue a quantização normal da
+superfície; nenhuma mudança no `d3d_metal.m` foi necessária.
+
+| Verificação | Resultado |
+|---|---|
+| Texturas geradas × publicadas | Idênticas byte a byte (área e busca) |
+| Shaders na GPU (`tests/gta2_metal_present_test.m`) | Cor uniforme, borda horizontal reta e borda abaixo do limiar: 0 canais mudados |
+| Erro médio na borda contra a cobertura real (16×16 amostras por pixel) | Inclinação 0,3: 40,9 → 8,4 níveis; íngreme: 37,9 → 10,9; 45°: 89,1 → 41,6 |
+| Desligado × build anterior (`replay-walk`, 1080p e 4K) | 5 de 5 quadros idênticos em cada; ticks iguais |
+| Lógica com SMAA (`replay-walk`, 1080p) | 675 ticks idênticos |
+| Pixels mudados no jogo, 1080p | 0,05–0,10% por quadro, só em bordas do mundo |
+| HUD com SMAA | Ícones do canto: 0 pixels diferentes |
+| 4K, 120 FPS, Remastered + SMAA | 119,9–120,0 exibidos/s, p99 8,9 ms |
+
+Limites:
+
+- **Sprites:** carros e pedestres fazem parte do mundo. As bordas deles também
+  são suavizadas, já que são desenhados girados.
+- **Sem SMAA:** na leitura pela memória, no Direct3D por software e em menus.
+- **Custo isolado na GPU:** não medido, pelo mesmo motivo do redimensionador.
+- **SMAA T2x, S2x e 4x:** ficaram fora. Precisariam de reprojeção temporal ou
+  de multisampling que o motor não usa.
+
+## Sombras suaves (Fase 4)
+
+`--shadows soft|original` (também `GTA2_SHADOWS`), por cima do preset.
+O Remastered traz sombras suaves; Classic e Enhanced mantêm as originais.
+
+**Como o jogo desenha uma sombra.** A referência documenta as flags do
+`gbh_DrawQuad`, mas não as sombras. Por isso elas foram identificadas no
+próprio desenho. Um diagnóstico temporário contou os triângulos por estado
+de mistura e cor de vértice. Só um grupo tem vértices pretos: textura,
+mistura SRCALPHA/INVSRCALPHA e alpha 160 (0xA0) nos quatro vértices.
+Pintar esse grupo de vermelho, também só em caráter temporário, mostrou a
+área escura deslocada para baixo e para a direita do pedestre. A sombra é a
+textura do próprio sprite, em preto translúcido. A borda dela é o contorno
+em que o colour key descarta o texel (cobertura bilinear de 50%), então
+aparece em degraus.
+
+**O que muda.** Só nesses desenhos, reconhecidos em `m_triangle` pelo
+estado e pela cor exata dos três vértices, o shader tira a cobertura média
+da silhueta num disco de 1,5 texel (13 amostras bilineares, colour key como
+transparente). A rampa vai de 0, no contorno original, até a escuridão
+original, onde o disco inteiro está dentro da silhueta. A penumbra é só para
+dentro: um sprite que encosta na borda do próprio quad cortaria uma
+penumbra externa. O raio é um valor estético, não uma medida física. O motor
+não fornece a altura do sprite acima do chão nem o tamanho da fonte de luz.
+
+| Verificação (`replay-walk`, 1080p) | Resultado |
+|---|---|
+| `--shadows original` × build anterior | 5 de 5 quadros idênticos; 675 ticks iguais |
+| Lógica com sombras suaves | 675 ticks iguais |
+| Pixels mudados | Só nos 2 quadros com sombra em cena (901 e 1.787 pixels); nos outros 3, nenhum |
+| Onde mudam | Dentro da área marcada pela sombra pintada, ou a até 7 px dela (texels escuros, que o vermelho não altera); 2.685 de 2.688 ficam mais claros, como esperado de uma borda que perde escuridão |
+| 4K, 120 FPS, Remastered | 119,9–120,0 exibidos/s, p99 8,8 ms |
+
+Limites:
+
+- **Reconhecimento pela assinatura:** a sombra é identificada pela cor e pela
+  mistura, não pela chamada do jogo. Nas cenas medidas, nenhum outro desenho
+  tem essa assinatura. Uma cena com outro desenho preto, de alpha exatamente
+  160, também seria suavizada.
+- **Não verificado:** sombras de carros e as de objetos maiores ficaram fora
+  das cenas fixas. O `replay-walk` só tem pedestres.
+- **Sem sombras suaves:** na leitura pela memória e no Direct3D por software.
+
+## Oclusão ambiental (Fase 4)
+
+`--ao FORÇA[:RAIO]` (força 0..1; raio em blocos, de 0,25 a 3, padrão 0,75;
+também `GTA2_AO`), por cima do preset. O Remastered traz 0,6; Classic e
+Enhanced não têm AO.
+
+**Que dado existe.** O jogo não usa buffer de profundidade: `zbuf` é nulo
+e a ordem vem do próprio GTA2 (painter's). Os vértices, porém, trazem
+`z` = `rhw`. Um diagnóstico temporário gravou os triângulos de um quadro, e
+os valores são frações exatas (1/7, 1/6, 1/5, 2/9, 1/4, 1/3). Isso é 1 sobre
+a distância da câmera em blocos: o chão a 7, os níveis de prédio mais perto.
+As paredes variam ao longo do triângulo. Sprites e HUD vêm com `rhw`
+0,0001, sem perspectiva. Então a distância é real e vem do motor. Um bloco
+ocupa F/d pixels. Na gravação, F foi 1703,5 em 1920×1080 e 567,8 em
+640×480: acompanha a largura, não a altura. Com Hor+, F passa a ser
+proporcional à largura 4:3 equivalente.
+
+**Como é feita.**
+
+1. **Distância.** Com a AO ligada, os passos do `d3d_metal.m` têm um segundo
+   alvo `R32Float`. Cada fragmento escreve a distância, 1/`rhw` interpolado
+   linearmente na tela. Uma mistura `MIN` guarda a superfície mais próxima,
+   que numa vista de cima é a visível. Desenhos translúcidos não escrevem.
+   Clears, cópias e desenhos sem perspectiva escrevem "nenhuma" (65504).
+   Texels transparentes são descartados. O alvo é limpo uma vez por quadro.
+2. **Escala.** F é medido em cada quadro nos próprios tiles vistos de cima
+   (distância constante, textura 64×64, UVs de 63 texels por bloco): é a
+   mediana de √(área na tela ÷ área em texels) × 63 × d. Em jogo deu
+   1703,9 em 1080p, 3407,8 em 4K e 1277,9 com Hor+, como previsto.
+3. **AO.** No ponto entre mundo e HUD, cada ponto volta ao espaço da câmera,
+   em blocos: ((x − cx)·d/F, (y − cy)·d/F, d). A normal vem das derivadas.
+   Doze amostras num disco do raio pedido ocluem conforme ficam à frente da
+   superfície (SSAO orientado pela normal). A base das paredes e o chão
+   junto a elas escurecem; a borda do telhado não. O cálculo é em meia
+   resolução, e a reconstrução usa 3×3 vizinhos ponderados pela distância.
+   O resultado multiplica o mundo, então o HUD não muda.
+
+**A primeira versão errou.** Com `R16Float`, a distância numa parede em
+perspectiva sai em degraus de 0,004. É mais ou menos a mesma variação de um
+pixel para o outro, então a normal virava ruído e a própria parede se
+ocluía: 29–62% dos pixels mudavam, uniformemente. Com `R32Float` passou a
+2,6–14,5%, só nos cantos côncavos. A reconstrução com centro aproximado é uma
+transformação afim, que leva planos em planos, então amostras no mesmo
+plano não ocluem.
+
+| Verificação (`replay-walk`, 1080p) | Resultado |
+|---|---|
+| AO desligada × build anterior | 5 de 5 quadros idênticos; 675 ticks iguais |
+| Lógica com AO | 830 ticks iguais |
+| Onde escurece | Mapa de diferença: só no canto entre as paredes dos dois prédios e no chão junto a elas (tick 100), e na base da parede escura e dos degraus (tick 30); telhados, chão aberto e paredes planas intactos |
+| Pixels mudados | 2,6–14,5% por quadro; até 0,9% do mundo muda mais de 24 níveis |
+| Meia resolução × resolução cheia | No máximo 3,4% dos pixels diferentes, nenhum por mais de 24 níveis |
+| 4K, 120 FPS, Remastered (luz por pixel, bloom, sombras suaves e AO) | Primeira versão: 63–92 exibidos/s. Só o alvo de distância, sem as passagens: 120,0. Final, em meia resolução: 119,8–120,0 exibidos/s, p99 8,7 ms |
+
+Limites:
+
+- **Sprites:** carros e pedestres não ocluem nem recebem uma distância
+  própria. Sob eles fica a do chão.
+- **Fora da tela:** um prédio fora do quadro não oclui (limite de toda
+  SSAO).
+- **Raio:** é em blocos, mas o centro da projeção foi tomado como o centro da
+  tela. Isso deixa a AO levemente anisotrópica, sem afetar superfícies
+  planas.
+- **Sem AO:** na leitura pela memória e no Direct3D por software.
+
+## Distância da câmera (Fase 2)
+
+`--view V` (1,0 a 1,5; também `GTA2_VIEW` e o submenu View do F10, aplicado
+na hora, em passos de 100, 115, 130 e 150%). Afasta a câmera e mostra V vezes
+mais cidade em cada eixo. 1,0 é o original e o padrão.
+
+**Como é feita.** O GTA2 já tem zoom próprio: `sub_0041E7A0` deriva, a cada
+quadro, a escala de projeção (`cam+0x60`, `+0x64`) e o retângulo de visão
+(`+0x78..+0x84`, mais a margem `+0x20..+0x2C`) do zoom `cam+0xA4`, que o
+jogo aumenta e diminui com a velocidade. A opção usa a mesma conta do Hor+
+(`camera_compute`, já verificada quadro a quadro pelo autoteste), com o zoom
+dividido por V. `cam+0xA4` só é lido, nunca gravado. O renderizador de
+blocos (`sub_00472110`) também deriva do zoom os meios-alcances de cada
+camada. Em 0x004721C2, o x (`[esp+0x18]`, já multiplicado por A no Hor+) e
+agora o y (`eax`) são multiplicados por V. Sem isso, a borda ficaria sem
+blocos. O HUD não muda: a escala dele vem da viewport. Com 1,0 e Hor+
+desligado, roda o código original.
+
+**Muda o que o jogo considera "na tela", de propósito, como o Hor+.** O
+retângulo de visão também é o que os testes de visibilidade e a geração de
+pedestres e trânsito usam.
+
+| Verificação | Resultado |
+|---|---|
+| `--view` padrão × build anterior (`replay-walk`, 1080p) | 5 de 5 quadros idênticos; 830 ticks iguais |
+| Autoteste da câmera (`GTA2_WS_SELFTEST`) | 790 quadros de câmera comparados, 0 diferentes |
+| `--view 1.3` | Posição e estado do jogador idênticos nos 830 ticks; o `rand` diverge a partir do tick 13 (mais geração em volta), como esperado |
+| Imagem com 1,3, com e sem Hor+ | Mais cidade, sem faixas sem blocos nas bordas; HUD inalterado |
+| Lista de blocos | Pico de 164 (1,3), 208 (1,3 com Hor+) e 272 (1,5 com Hor+ em 4K) de 1.500; nenhuma recusa |
+| 4K, 120 FPS, Hor+ | 1,5 Classic: 57–62 exibidos/s, com GPU de 5,9 ms (limite de CPU). 1,5 Remastered: 60. 1,3 Remastered: 77–102 |
+| 4K, 60 FPS, Remastered, 1,5, Hor+ | 59,1–60,0 exibidos/s, p99 17,2 ms |
+| GTA1 (menu compartilhado; chave própria `camera` no ini) | Cidade alcançada, 21–25 quadros/s, como antes |
+
+Limites:
+
+- **Custo de CPU:** com mais cidade, o jogo gera e desenha mais. Em 4K, 120
+  FPS só se mantém na distância original; com 1,3 ou 1,5, o alvo realista
+  é 60.
+- **Não testado:** a câmera acima de 1,5 e as missões. O texto acima dos
+  pedestres e os indicadores seguem a projeção do jogo, mas não foram
+  verificados um a um com a câmera afastada.
+
+## Escala independente da interface (Fase 2)
+
+`--ui-scale U` (0,5 a 1,5; também `GTA2_UI_SCALE`). Muda o tamanho do HUD
+sem mudar o mundo. 1,0 é o original e o padrão.
+
+**Como é feita.** As três primitivas do HUD (`sub_004C71B0`, sprites;
+`sub_004C7280` e `sub_004BA2C0`, texto) recebem x e y num espaço virtual de
+640×480, o y logo depois do x na pilha. Elas multiplicam os dois pela escala
+`cam+0xA8` da viewport (`sub_0041EB70`). A opção multiplica essa escala por U
+no mesmo ponto em que o Hor+ já a troca. Depois cada parte volta para a
+borda real da tela:
+
+- **x:** pela tabela de âncoras do Hor+ (esquerda, centro, direita) e pelos
+  contadores da direita, com o deslocamento da largura real em unidades
+  virtuais.
+- **y:** pela posição (novo): o terço de baixo vai para a borda inferior, o
+  do meio fica centralizado.
+
+Com Hor+ e U = 1, a altura real em unidades virtuais é exatamente 480. Nada
+se move em y, e os contadores usam a fórmula antiga.
+
+**Ampliar tem limite.** Acima de 1, o layout de 640 de largura deixaria de
+caber: com 1,4 em 16:9, os corações da direita recuavam para trás da faixa
+central. Por isso U é limitado ao que cabe na largura. Sem Hor+, o original
+já ocupa a largura toda, então o limite é 1,0. Com Hor+ é W/(4/3·H): 1,33 em
+16:9. Reduzir funciona sempre.
+
+| Verificação (`replay-walk`, 1080p) | Resultado |
+|---|---|
+| U = 1 sem Hor+ × build anterior | 5 de 5 quadros idênticos; 830 ticks iguais |
+| U = 1 com Hor+ × execução de 27/11 (build anterior) | 5 de 5 quadros idênticos; 830 ticks iguais |
+| U = 0,6, com e sem Hor+ | HUD menor; ícones à esquerda, corações e dinheiro à direita, faixa centralizada; mundo inalterado |
+| U = 1,4 com Hor+ (limitado a 1,33) | HUD maior, sem sobreposição |
+| Lógica com U = 0,6, e com 1,4 e Hor+ | 830 ticks iguais em ambos |
+
+Limites:
+
+- **Âncora vertical por posição:** não há tabela por chamada, como existe
+  para x. Uma parte que mude de terço durante uma animação pode trocar de
+  âncora.
+- **Não vistos com outra escala:** menus do jogo, pager, mensagens de missão
+  e textos de baixo. O `replay-walk` mostra só o HUD do topo.
+- **Sem opção no F10.** Só por linha de comando ou variável.
+
+## Pack HD: cobertura, remaps na carga do distrito e partículas (Fase 3 e 4)
+
+**Pergunta.** Partículas (fumaça, sangue, faíscas, explosões) são sprites do
+estilo no GTA2. O pack os cobre? Em vez de supor, foi medido se toda textura
+enviada à GPU numa cena tem par no pack. `GTA2_HD_TRACE` agora guarda o que é
+cada descritor registrado (tile, sprite, remap, instância). Para cada envio
+sem par, ele diz o que era e de qual sprite são os pixels.
+
+**Os seis pontos de registro.** O jogo chama `gbh_RegisterTexture`
+(`[0x5952E4]`) em seis lugares:
+
+| Endereço | O que registra |
+|---|---|
+| `0x004C3083` | Tiles |
+| `0x004C27D3` | Sprites na paleta padrão |
+| `0x004C2885` | Matriz de remaps: cada sprite × cada remap do grupo; em `wil`, uns 40 mil |
+| `0x004C2A94` | Instâncias que o próprio jogo redesenha (as tiras de dígitos dos contadores, sprites "user" 9×143) |
+| `0x004C3022` | Texturas quadradas do cache de composição de carros com deltas |
+| `0x004C317F` | Uma textura vazia de 128×128 |
+
+Não há caminho próprio de partículas: elas passam pelos registros de sprite,
+na paleta padrão ou num remap.
+
+**O defeito encontrado.** Na carga de um distrito, a matriz de remaps roda
+antes dos sprites padrão. Nesse momento, o objeto de estilo ainda aponta
+para o PALX do menu, no mesmo endereço, e a identificação do estilo não se
+refazia. Todos os registros de remap eram descartados antes de anotar ou
+vincular. Na prática, nenhum sprite com remap recebia HD dentro da cidade:
+pedestres (cuja roupa é um remap), o pedestre do jogador e carros com remap
+sem dano. Os testes anteriores de remaps não pegaram isso, porque cobriam
+carros compostos, que são vinculados por outro caminho.
+
+**A correção (`gta2_hd.c`).** Registros de remap feitos com o estilo ainda
+desconhecido vão para uma fila (até 65.536). Quando o estilo é reconhecido,
+eles são vinculados, cada um ainda conferido pelo SHA-256 dos índices. A
+fila recomeça a cada nova matriz, para nunca aplicar registros de outro
+estilo. Nessa carga entram 27.684 registros.
+
+| Verificação (`replay-walk`) | Resultado |
+|---|---|
+| Envios sem par, pack de identidade só com a paleta padrão, antes | 154 "não registrados", em sua maioria pedestres (sprites 296–297, 350–357, grupo `ped`), e 66 remaps |
+| Depois | 84 remaps (o pack não os tinha), 79 instâncias redesenhadas pelo jogo e 57 sprites do menu (estilo fora do pack); nenhum pedestre sem identificação |
+| Pack de identidade com os 7 remaps de pedestre da cena | Todos os envios de pedestre vinculados (149 contra 72); 5 de 5 quadros idênticos ao jogo sem pack (amostragem pontual), 779 ticks iguais |
+| Pack pintado só com sprites de remap | O pedestre do jogador sai pintado (antes ficava original) |
+
+Leitura: com as imagens no pack, todo sprite desenhado na cidade recebe HD,
+partículas inclusive. Ficam de fora só as texturas que o jogo reescreve:
+tiles animados, instâncias (dígitos) e a de 128×128.
+
+Limites:
+
+- **Partículas:** nenhuma foi capturada numa cena fixa (falta um cenário com
+  tiros ou explosões). A conclusão vem dos pontos de registro e da cobertura
+  medida, não de uma imagem.
+- **Remaps de pedestre:** são 53 em `wil`, e todos precisam estar no pack.
+  O teste usou os 7 da cena.
+
+## Sessão longa: memória e ritmo (9 minutos)
+
+Duas sessões de 540 s em 4K a 120 FPS, com o jogador parado na cidade depois
+do menu. O runner passou a aceitar até 1.800 s (antes, 300).
+
+| Sessão | Memória depois do aquecimento | Ritmo |
+|---|---|---|
+| Remastered completo (luz por pixel, bloom, sombras suaves, AO), SMAA e pack HD com remaps de pedestre | 1.160–1.195 MB, plana do 1º ao 9º minuto | Mediana 120,0 exibidos/s; p99 por janela 8,8–9,6 ms; 9 de 103 janelas abaixo de 119 |
+| Classic, sem pack | 938–997 MB, plana | 11 de 104 janelas abaixo de 119 |
+
+- **Sem vazamento:** nem do pack (93 leituras, 2,7 MB de imagens), nem das
+  texturas dos efeitos, nem do anel de quadros.
+- **Travadas isoladas:** de 0,1 a 1 s, sem mensagem no log, com a lógica
+  seguindo normal (cerca de 150 ticks a cada 5 s). Acontecem nas duas
+  sessões, na mesma altura (por volta de 7,3 min, janelas 88–90), então não
+  vêm dos efeitos novos nem do pack.
+- **Causa das travadas: a gestão de energia da tela.** As sessões rodam sem
+  ninguém mexendo, e as teclas sintéticas do runner não contam como
+  atividade. Uma terceira sessão igual, sob `caffeinate -dimsu` e com
+  medição temporária do tempo de obter o drawable e do `SDL_RenderPresent`
+  (avisos acima de 50 ms), teve uma única lacuna acima de 100 ms (141 ms),
+  contra cinco de até 1.049 ms. A medição não registrou nenhuma espera
+  longa. Jogando de verdade, com entrada do usuário, a tela não dorme.
+- **Queda sob carga contínua:** nessa terceira sessão, a partir do 5º minuto,
+  o p50 sobe de 8,27 para 9,1 ms e a taxa fica em 104–118 exibidos/s. A cena
+  não ficou mais pesada (sprites e triângulos por quadro sem tendência), o
+  que aponta para clock reduzido por aquecimento sob carga máxima. O macOS
+  não registrou aviso térmico. Para 4K com todos os efeitos por muito
+  tempo, 60 FPS ou o preset Enhanced dão folga.
+
+## Pendência: um cenário fixo com tiros, explosão e faróis
+
+Falta para ver partículas, explosões, faróis, bloom e sombras de carros numa
+cena reproduzível. O que se apurou ao tentar:
+
+- **`NAVARONE` não dá armas neste executável freeware.** `sub_004590F0`
+  compara um hash (Σ caractere × peso, pesos em `0x591F48`). O hash 0x49362
+  liga os códigos; outros 24 alternam flags de depuração em
+  `0x5EAD51..0x5EADA6`.
+- **O que as flags fazem na partida.** `0x004A6DA0` aplica as flags ao
+  jogador:
+  - `0x5EAD97`: +200 mil de dinheiro;
+  - `0x5EADA6`: +9.999.999;
+  - `0x5EAD8F`: 99 vidas;
+  - `0x5EAD7B`: multiplicador 9;
+  - `0x5EAD70`, `0x5EAD9B`: munição infinita em dois tipos de arma;
+  - `0x5EAD83`, `0x5EAD8E`, `0x5EAD65`: bônus via `sub_004A5780`;
+  - nenhuma dá todas as armas; as armas vêm dos dados salvos.
+- **Nenhum carro perto do início.** O objeto vermelho junto ao jogador é a
+  cabine telefônica das missões, dentro do jardim cercado da igreja.
+  Nenhuma execução registrada do `classic-driving` chegou a dirigir
+  (`vehicle_samples` 0 em todas).
+
+Caminhos possíveis: achar por tick a saída do jardim e um carro (para
+incendiá-lo batendo), ou uma arma no mapa. Os dois exigem exploração.
+
+## Roadmap com critérios de passagem
+
+| Ordem | Trabalho | Critério para concluir |
+|---|---|---|
+| P0 realizado no smoke | Recuperar construtores faltantes por seeds e regeneração do código original | Entradas reais no dispatch; dois testes da cidade sem misses. Sessões de 9 min em 4K a 120 FPS, com e sem efeitos: memória plana; travadas isoladas de até 1 s também no Classic |
+| P0 realizado | Fixar dependência reproduzível | Launcher fixado, SHA256 de screen.c verificado e build limpo ARM64 de GTA1/GTA2 e testes concluído |
+| P0 realizado | Criar replay por ticks e captura equivalente | Mesmo build: 830 ticks e 5 quadros idênticos; Metal × software no mesmo tick: ≤0,009% de pixels acima de 24 níveis, após remover o quadro de atraso do Metal |
+| P0 | Paridade visual do backend existente | Edifícios, ruas, veículos, peds, explosões, partículas, alpha, sombras, HUD, menus, clima e câmera sem regressão crítica |
+| Fase 1 realizado na cidade | Remover pack/readback/upload da apresentação normal | Textura Metal desenhada no frame do SDL; readback só para captura e modo de comparação; locks preguiçosos; 0 transferências e 0 esperas nas janelas da cidade. Fills de `Vid_ClearScreen` na GPU; menu também sem readback |
+| Fase 1 | Medir recursos e pacing | Tempos CPU/GPU, draws, uploads, bytes transferidos, waits, p50/p95/p99 e RAM em cenas fixas |
+| Fase 1 | Otimizar lotes e recursos conforme profiling | Nenhuma reordenação visível; limites de memória e lifetime estáveis em sessão longa |
+| Fase 2 em parte | Modos de vídeo e Retina | 640x480 a 5K, custom, tela cheia, janela, tamanhos, Retina, escala da UI e distância da câmera validados; falta troca de display |
+| Fase 2 em parte | Widescreen | Hor+ opcional feito, com mudança intencional da área lógica; falta replay por ticks para provar física/RNG idênticos com a opção desligada além do autoteste |
+| Fase 2 em parte | Filtros opcionais Classic/Enhanced | FXAA, SMAA 1x, CAS, Lanczos (supersampling) e MetalFX espacial feitos e opcionais; anisotropia não se aplica à amostragem atual; MetalFX temporal só com dados confiáveis |
+| Fase 3 realizado | Resolver assets por IDs estáveis | Manifesto `gta2-assets` v1 (frente paralela) e pack v1 com identidade do jogo para tiles |
+| Fase 3 em parte | Packs HD externos | Tiles, sprites, fontes e deltas (padrão e remaps exportados) e limite de memória medido; falta arte HD real |
+| Fase 4 em parte | Efeitos um a um e presets | Nitidez, contraste, saturação, vibrance, vinheta, LUT e FXAA testados contra CPU; Classic exato; bloom só do mundo, iluminação dinâmica por pixel, SMAA, sombras suaves e oclusão ambiental feitos depois; chuva e reflexos molhados não se aplicam (o GTA2 não tem chuva) |
+| Fase 5 realizado | Interpolação 60/120 | Tick preservado; `replay-walk` idêntico a 30/60/120; 60,0 e 120,0 quadros/s; câmera, posição e rotação dos sprites interpoladas |
+
+GTA2 deve ter opções e hooks próprios. Mudanças em arquivos compartilhados
+precisam manter o caminho GTA1 intacto e passar smoke tests desse jogo.
+London não possui lift local para teste; ausência de mudança em seus hooks
+reduz risco, mas não prova compatibilidade. Não publicar releases nem declarar
+paridade com a referência enquanto esses critérios permanecerem abertos.
+
+## Trabalho paralelo
+
+27/11/2026. Sem commits. Diretório de compilação exclusivo `build-codex/`;
+saídas exclusivas `work/codex-*`. Os arquivos reservados à frente principal, os lifts,
+os patches de geração e `build-macos/` não foram alterados por este trabalho.
+As conclusões abaixo não substituem as seções anteriores.
+
+### 1. Áudio: origem de `data\gtaudio\m.wav`
+
+**Conclusão:** o pacote freeware local não contém `M.wav`. Não é um arquivo
+perdido pelo extrator, nem uma escolha de idioma feita pelo port. Não foi
+adicionado fallback, renomeado outro áudio ou alterado o runtime.
+
+Evidência estática do lift local:
+
+- `sub_004B6700` em `src/recomp/gen_gta2/recomp_0019.c` recebe um índice de
+  0 a 2. Em `0x004B673C–0x004B673F`, calcula `0x575214 + índice * 6`.
+  Os três nomes originais são `d.wav`, `m.wav`, `a.wav`, com seis bytes cada,
+  incluindo o NUL. Copia o prefixo do objeto (`this+5`) e concatena esse nome.
+- O chamador do frontend `sub_00411A50`, em
+  `src/recomp/gen_gta2/recomp_0001.c`, empilha 1 em `0x00411B35` e chama
+  `sub_004B6700` em `0x00411B3C`. Os outros ramos empilham 0 ou 2. A letra
+  M vem dessa seleção explícita do jogo; não há tradução ou substituição de
+  caminho no mixer.
+- A chamada indireta em `0x004B6779` usa o import em `0x56E2EC`
+  (`_AIL_open_stream@12`). `src/macos/gta_mss.c:454` recebe a string em
+  `ASTR(1)`, resolve o caminho por `hle_host_path` e chama `mixer_load_wav`.
+  `src/macos/gta_mixer.c:483` abre o arquivo por `fopen(path, "rb")`.
+  Nenhum dos dois escolhe "M". A ausência resulta em PCM nulo e no log
+  `stream FAILED`. O shim ainda retorna um handle mesmo nessa falha;
+  corrigir esse contrato Miles é questão separada, não feita aqui.
+
+O instalador examinado é `GTA2INSTALLER/GTA2.exe`, SHA256
+`0cd380498dfbe62448d56aaddd3e36593cfda324aa8a3972b06a02d015b083a0`.
+`walk_manifest`/`overlay_offset` de `tools/extract_gta2.py` encontraram 15
+registros externos. O `data1.hdr` foi lido por `ISCabinet` do pcrecomp local:
+391 registros, 22 em `data\GTAudio`, índices 308–329, terminando com `A.wav`
+e `D.wav`. Nenhum registro externo ou interno é `M.wav`; os mesmos 22 nomes
+existem na instalação. Os dois volumes foram descobertos (`data1.cab`,
+`data2.cab`). O nome `GTAudio\M.wav` que também aparece dentro do executável
+não é um registro do catálogo InstallShield: sua presença no EXE não coloca
+o WAV no instalador. Não foi determinada a razão editorial da omissão.
+
+Reprodução: importar `walk_manifest` e `overlay_offset`, enumerar os arquivos
+do instalador, gravar somente seus `.hdr`/`.cab` sob
+`work/codex-audio/payload/`, abrir `ISCabinet(data1.hdr, data1.cab)` e enumerar
+`cabinet.files`, filtrando `fd.directory.lower()` por `gtaudio`. Os catálogos
+completos e o resumo estão em `work/codex-audio/{outer-manifest,
+cabinet-manifest,summary}.json`. Nenhum jogo foi executado para essa conclusão.
+
+Arquivos de código alterados nesta tarefa: nenhum. Comando de regressão:
+`rtk proxy python3 -m unittest tools/test_extract_gta2.py`: **6 testes OK**.
+Não há correção de extração nem teste de correção a acrescentar, porque a
+premissa de arquivo fornecido e descartado pelo extrator não se confirmou.
+
+### 2. Manifesto de assets e exportador STY
+
+Arquivos novos: `tools/gta2_assets.py`, `tools/test_gta2_assets.py`.
+Alteração auxiliar: `.gitignore` ignora `build-codex/`. Nenhuma integração com
+o runtime ou modificação dos assets originais. A ferramenta usa somente a
+biblioteca padrão de Python, sem Pillow e sem dependência gráfica.
+
+Comandos executados:
+
+```sh
+rtk proxy python3 -m unittest tools/test_gta2_assets.py
+rtk proxy python3 tools/gta2_assets.py --output work/codex-assets --manifest-only
+rtk proxy python3 tools/gta2_assets.py --output work/codex-assets
+rtk proxy python3 tools/gta2_assets.py gta2-game/extracted/data/bil.sty --output work/codex-assets-remap --remap car:0
+rtk proxy git check-ignore build-codex/bin/gta2 work/codex-assets/manifest.json work/codex-assets/bil/tile/0000/default.png
+```
+
+Os **11 testes** usam exclusivamente fixtures sintéticas. Cobrem páginas e
+stride de tiles/sprites, paletas intercaladas inclusive na segunda página,
+BGRA→RGBA, transparência do índice 0, fontes, aplicação de deltas com offsets
+relativos, PNG/CRC e pixels, remap explícito, identidade após realocação dos
+pixels/reordenação de chunks, hashes após mudança de pixel ou paleta,
+cabeçalhos/tabelas truncados, chunks duplicados, índices fora dos limites e
+chunks desconhecidos. Todos passaram.
+
+Saída local: `work/codex-assets/manifest.json` e **13.613 PNGs**:
+
+| Estilo | Tiles | Sprites sem fontes | Glifos | Deltas armazenados |
+|---|---:|---:|---:|---:|
+| bil | 992 | 1366 | 723 | 868 |
+| ste | 992 | 1366 | 723 | 868 |
+| wil | 992 | 1366 | 723 | 868 |
+| fstyle | 0 | 44 | 1722 | 0 |
+
+A exportação adicional de `bil` com `--remap car:0` contém 4.026 imagens,
+incluindo as 77 variantes candidatas dos sprites de carros. Um decoder de
+PNG separado do caminho de exportação descomprimiu todos os 13.613 arquivos
+base e conferiu dimensões e SHA256 RGBA contra o manifesto: zero diferenças.
+A amostra visual em `work/codex-assets/contact-sheet.png` foi inspecionada;
+os IDs das células estão em `contact-sheet.json`. Carros, tiles, glifos e
+deltas se apresentam coerentes, incluindo sprites com altura de 220 pixels.
+Isso valida a leitura dos assets, não paridade com a tela do renderer.
+`git check-ignore` confirmou que builds, manifesto e PNGs estão ignorados.
+
+#### Contrato do manifesto versão 1
+
+O documento tem `schema: "gta2-assets"`, `schema_version: 1`, `styles` e
+`coverage`. Não contém horários ou caminhos absolutos. Cada estilo registra
+nome, versão GBST, tamanho e SHA256 do arquivo original, mais tamanho, offset
+e hash de **todos** os chunks, inclusive os não interpretados.
+
+IDs são nomes lógicos, não ponteiros nem hashes de conteúdo:
+
+```text
+gta2/sty/bil/tile/0001/default
+gta2/sty/bil/sprite/car/0001/default
+gta2/sty/bil/font/00/0001/default
+gta2/sty/bil/delta/0001/00
+gta2/sty/bil/sprite/car/0001/remap-000
+```
+
+`index` é relativo à categoria para sprites; `sprite_index` guarda também o
+índice absoluto SPRX. Fontes guardam `font_index` e `glyph_index`, sem supor
+que todos os estilos usam Unicode ou uma tabela ASCII idêntica. O ID de delta
+usa o índice absoluto do sprite pai e o número do delta **armazenado**.
+Realocar páginas ou chunks preserva IDs e hashes dos assets; reindexar os
+próprios assets num estilo modificado não é uma operação transparente e deve
+ser detectado pelo hash do original. Estilos homônimos de duas instalações
+não podem entrar no mesmo manifesto: a ferramenta recusa essa ambiguidade.
+
+Cada entrada tem `type`, índices, dimensões, variante, paleta virtual/física,
+`indexed_sha256`, `original_sha256`, `rgba_sha256` e caminho relativo do PNG.
+`original_sha256` é SHA256 de `LE16(width) || LE16(height) || pixels indexados
+em linhas compactas || paleta original de 1024 bytes BGRA`, antes de converter
+alpha. O hash da paleta é separado. Deltas registram também hash, offset e
+tamanho dos bytes DELS; o PNG é o sprite base com **um** delta aplicado.
+O hash integral do STY protege ainda os metadados e todos os bytes não usados
+nessa representação do asset. `--manifest-only` deixa `png: null`.
+
+`remap_palettes` enumera cada paleta por categoria e índice. A exportação
+padrão usa as paletas originais de cada gráfico. `--remap GROUP:INDEX` exporta
+também a paleta solicitada para aquela categoria (`car`, `ped`, `code_object`,
+`map_object`, `user`, `font`); é uma combinação candidata para inspeção, não
+uma afirmação de que todo modelo usa esse remap. A seleção por modelo em
+CARI não foi implementada. Não há deltas espelhados/combinações, packs HD,
+regravação do STY, PSXT ou carregamento pelo jogo nesta versão.
+
+#### Formato validado nos arquivos do usuário
+
+Referência consultada: texto original DMA Design, *GBH Style Format*,
+16/11/1999, [espelhado no GTAMP](https://gtamp.com/gta2/gta2-style-sty-graphics-file-format/comment-page-1/).
+O parser é uma implementação própria, validada com as fixtures e os quatro
+STYs locais, todos `GBST` **700**. A versão 600 mencionada no documento
+antigo não foi validada e é recusada. Os detalhes abaixo descrevem a
+validação local; não prometem ler todo arquivo customizado existente.
+
+- Inteiros little-endian; cabeçalho de 6 bytes (`GBST`, `u16 version`), seguido
+  de chunks com tag de 4 bytes e `u32 size`, sem alinhamento extra. Chunks
+  podem estar em qualquer ordem. Duplicados ou tamanhos além do EOF falham.
+- TILE e SPRG usam páginas indexadas de 256×256 bytes. Cada tile ocupa 64×64,
+  com 4 por linha e 16 por página. SPRX tem registros `<u32 offset,u8 w,u8 h,
+  u16 pad>`; offset é relativo ao SPRG, pitch 256, não endereço do host.
+  Não se impõem os limites antigos de largura/altura par ou altura 64.
+- PALX tem 16.384 `u16`. PALB tem oito contagens; os prefixos cumulativos
+  definem bases para tiles, sprites e seis grupos de remaps. PPAL é paginado:
+  cor `c` da paleta física `p` começa em
+  `(p//64)*65536 + c*256 + (p%64)*4`. Os bytes são B,G,R,ignorado.
+  Índice de pixel 0 vira alpha 0; demais índices viram alpha 255.
+- SPRB tem seis contagens (car, ped, code object, map object, user, font).
+  FONB tem a contagem de fontes seguida de contagens de glifos. Prefixos
+  cumulativos identificam a categoria e fonte de cada sprite. As somas são
+  verificadas contra SPRX/PALB, sem truncamento silencioso.
+- DELX tem conjuntos `<u16 sprite,u8 count,u8 pad,u16 sizes[count]>`.
+  DELS concatena os streams na mesma ordem. Cada run é `<u16 skip,u8 length,
+  bytes[length]>`; o cursor, de pitch 256, avança por skip e depois length.
+  Foram consumidos exatamente 202.947 bytes/868 deltas por estilo de cidade;
+  todos cabem no retângulo original do sprite. Versões que violarem esses
+  limites falham explicitamente.
+- SPEC, CARI, OBJI e RECY têm seus chunks inventariados e hashados, mas não
+  são interpretados. A associação semântica de modelos/carros e superfícies
+  fica para uma futura versão. Não se inventam IDs a partir de ponteiros.
+
+Falhas observadas no processo: `Pillow` não está instalado no `python3`
+disponível; a checagem dos PNGs foi feita com `struct`/`zlib`, sem instalar
+dependências. A primeira URL do espelho da especificação retornou HTTP 403;
+o endereço `/comment-page-1/` respondeu. Nenhuma dessas falhas afeta o CLI.
+
+### 3. Iluminação do distrito industrial em 4K
+
+**Validada nesta cena:** a luz vermelha intermitente da entrada do templo no
+distrito industrial continua acendendo/apagando em 3840×2160, com posição,
+cor e fase coerentes com 640×480. É evidência concreta para a realocação da
+tabela de linhas acima de 1710 linhas; não é cobertura de todas as luzes.
+Nenhum arquivo de código foi alterado nesta tarefa.
+
+Execuções sequenciais, usando sempre `build-codex/bin/gta2`, com SHA256
+`a233b341f1dce9681298b043d4d0e3c9ab3adda27a5c95ac1a6f9c301f758f1a`:
+
+| Saída em work/ | Tempo | Resultado |
+|---|---:|---|
+| codex-night/20261127-223445-metal | 105 s, 4K | Entrada de nomes, área 3, movimento, retorno ao menu; smoke passou, 901 ticks registrados |
+| codex-night-low/20261127-223728-metal | 55 s, 640×480 | Mesma instalação privada, cena industrial reconhecida; smoke passou, 1009 ticks |
+| codex-night-fixed-low/20261127-223903-metal | 35 s, 640×480 | Sem movimento, capturas nos ticks 30/50/70/90; smoke passou, 541 ticks |
+| codex-night-fixed-4k/20261127-223939-metal | 35 s, 4K | Sem movimento, capturas nos mesmos ticks; smoke passou, 487 ticks |
+
+Os quatro resultados registram `source_player_unchanged: true` e zero
+chamadas não resolvidas. O processo do jogo saiu pelo watchdog com código 4,
+como previsto pelo runner; não foi um teste de saída normal. As resoluções
+reais foram conferidas nos PPMs: 3840×2160 e 640×480. O build usado já
+continha a implementação de replay em andamento da frente principal; este trabalho
+apenas usou os argumentos disponíveis, sem editar replay ou regenerar hooks.
+
+Um wrapper consultou os nomes de processos antes de iniciar e uma vez por
+segundo durante cada execução. Se outro GTA fosse detectado, encerraria
+somente o nosso runner/jogo. Não ocorreu interrupção por concorrência. A
+execução anterior da frente principal foi observada e aguardada antes de iniciar.
+Não foram feitas medições de desempenho enquanto se compilava.
+
+**Nome para desbloquear áreas:** o roteiro tentou `GOURANGA`, depois o nome
+solicitado `ITSALLUP`. Neste lift, o hash de `ITSALLUP` é `0x4A9B8`, ausente
+nas comparações de `sub_004590F0`; a comparação que chama o desbloqueio
+`sub_004A8B00` é `0x45B2C`, em `0x00459425–0x00459442`. Por isso o roteiro
+confirmou também `DSERAAAA`, que produz esse hash, com GOURANGA já ativo.
+Foi exclusivamente entrada de teclado na cópia privada, sem patch de save,
+memória ou executável. A confirmação do distrito é a mensagem original
+"Industrial District" e a imagem do templo. O menu capturado antes do
+segundo Right mostra área 2; o segundo Right seleciona a área 3, iniciada
+em seguida. O perfil original do usuário permanece inalterado.
+
+O roteiro completo está em `work/codex-night/keys.txt` e o comando em
+`command.json`. A primeira execução usou:
+
+```sh
+rtk proxy python3 tools/audit_gta2_macos.py --renderer metal --binary build-codex/bin/gta2 --output work/codex-night --res 3840x2160 --capture --seconds 105 --keys "$(cat work/codex-night/keys.txt)"
+```
+
+Para as comparações finais, `--game` aponta à instalação privada preparada
+pela primeira execução, sem repetir a digitação de nomes:
+
+```sh
+rtk proxy python3 tools/audit_gta2_macos.py --renderer metal --binary build-codex/bin/gta2 --game work/codex-night/20261127-223445-metal/game --output work/codex-night-fixed-low --res 640x480 --capture --seconds 35 --keys '4:enter,9:enter,14:enter' --tick-shots '30,50,70,90'
+rtk proxy python3 tools/audit_gta2_macos.py --renderer metal --binary build-codex/bin/gta2 --game work/codex-night/20261127-223445-metal/game --output work/codex-night-fixed-4k --res 3840x2160 --capture --seconds 35 --keys '4:enter,9:enter,14:enter' --tick-shots '30,50,70,90'
+```
+
+As capturas `tick00030.ppm` e `tick00070.ppm` mostram o halo vermelho ligado;
+`tick00050.ppm` e `tick00090.ppm`, desligado. As duas sequências foram
+inspecionadas visualmente, em `work/codex-night-fixed-{low,4k}/ticks.png`.
+O 4K foi reduzido por amostragem pontual de cada bloco 6×6 para 640×360;
+a região equivalente do 640×480 é seu recorte central de 360 linhas
+(o modo clássico 16:9 usa Vert−). Não se exige igualdade do HUD e de todo
+o quadro: há mudança de aspecto e amostragem.
+
+Métrica da luz: média de R−G na região x=[285,350), y=[275,325) da imagem
+640×480; no 4K reduzido, y recebe −60. Valores em unidades de canal 0–255:
+
+| Tick | 640×480 | 4K reduzido |
+|---|---:|---:|
+| 30 | 24,643 | 24,695 |
+| 50 | −2,141 | −2,094 |
+| 70 | 24,643 | 24,695 |
+| 90 | −2,141 | −2,094 |
+
+A alternância forte e repetida, com diferença entre resoluções inferior a
+0,06, confirma que a luz dinâmica dessa cena não foi perdida em 4K.
+Dados em `work/codex-night-fixed-4k/light-metrics.json`. A cena muito escura
+na primeira tentativa não foi tomada como aprovação: foi conferida contra
+resolução baixa e capturas estacionárias; o movimento havia levado a câmera
+sob o teto. Não foram comparados contra um binário sem realocação, nem
+testados faróis/sirenes, explosões, todas as luzes dos distritos ou sessões
+longas. Não se declara paridade visual global.
+
+### 4. Escrita atômica de saves — proposta, não implementada
+
+O arquivo relevante deste runtime não é `kernel32.c`, mas
+`../pcrecomp/runtime/win32hle/kernel32_ext.c`. Hoje `hfile` guarda só o fd
+(linha 57), `file_closer` apenas fecha (linha 58), `k_CreateFileA` abre com
+`O_TRUNC` para CREATE_ALWAYS/TRUNCATE_EXISTING (linhas 109–148), e
+`k_FlushFileBuffers` só testa se o fd é válido (linha 197), sem `fsync`.
+`WriteFile` já tenta completar escritas curtas/EINTR. Esses pontos foram
+inspecionados, não modificados. A referência documenta temp+fsync+rename em
+`docs/milestones.md`; não foi encontrada uma cópia local de seu kernel32 para
+confirmar a implementação inteira.
+
+Local proposto: cópia GTA2 de `kernel32_ext.c`, preparada pelo mecanismo de
+`cmake/Gta2Hle.cmake`, com helper/transação exclusiva de saves GTA2. Antes de
+implementar, combinar com a frente principal os hooks e os arquivos compartilhados.
+Um temp único no **mesmo diretório** do destino preservaria o arquivo antigo.
+Somente após completar a operação: flush dos buffers CRT, `fsync(temp)`,
+fechar com checagem, `rename(temp,destino)`, `fsync(diretório)`; propagar os
+erros Win32 e manter o save antigo se uma etapa antes do rename falhar.
+Temporários não são candidatos a load; a limpeza precisa ocorrer sem apagar
+uma transação ainda ativa. Durabilidade contra perda de energia no macOS
+exige avaliar também `F_FULLFSYNC`; atomicidade de rename e persistência
+física não são a mesma garantia.
+
+**Cuidado essencial:** `sub_0047EF40` escreve `.svg` chamando
+`sub_00402CF0` (`wb`) e `sub_00402DA0` (`ab`) para os vários chunks
+(`0x0047F00F–0x0047F09A`). Publicar em todo CloseHandle pode tornar visível
+um prefixo válido mas incompleto. A fronteira de commit deve ser o retorno
+bem-sucedido de **toda** a função de save, não um único WriteFile/CloseHandle.
+Alternativa a avaliar: hooks de begin/commit/abort no wrapper original de
+save, direcionando todas as suas aberturas para o mesmo temp. Perfis `.dat`
+e `hiscores.hsc` precisam de suas próprias fronteiras verificadas. A regra
+não deve interceptar genericamente qualquer escrita no diretório `player`.
+
+Teste proposto (não executado): processo filho e instalação descartável com
+um save A conhecido; tentar gravar B com failpoints após criação do temp,
+primeiro chunk, append, flush, fsync, antes/depois de rename e sync do
+diretório. Matar o filho com SIGKILL em cada ponto; reiniciar e conferir que
+o destino é A ou B **inteiro**, nunca vazio/misto, e que o jogo o carrega.
+Injetar ENOSPC, escrita curta, EINTR, erro no fsync/rename e append que falha.
+Incluir primeira criação sem A, conflitos de nomes, leitura durante escrita,
+overlay e encerramento sem commit. SIGKILL não simula falta de energia;
+durabilidade precisaria de uma validação separada.
+
+Risco GTA1/London: o backend de handles, CRT e caminhos é compartilhado.
+Alterar globalmente CreateFile/CloseHandle afetaria truncamento, append,
+leitores concorrentes, DeleteFile/MoveFile, memória mapeada e overlays dos
+outros jogos. A cópia exclusiva GTA2 reduz o alcance; ainda se deve compilar
+e testar GTA1 e, quando houver lift, London. Nenhum código desta proposta
+foi implementado e nenhum arquivo reservado foi editado.
+
+### Compilação e verificações de suporte
+
+```sh
+rtk proxy cmake -S . -B build-codex -DGTA2_BUILD_TESTS=ON
+rtk proxy cmake --build build-codex --target gta2 gta2_gamma_test gta2_gamma_hle_test gta2_diagnostics_test gta2_metal_present_test -j 4
+rtk proxy ctest --test-dir build-codex --output-on-failure
+rtk proxy ./build-codex/gta2_metal_present_test
+rtk proxy git diff --check
+```
+
+Configuração e build passaram. CTest: 6 testes passaram, o teste de pixels
+Metal foi **skipped** no sandbox (não contar como teste gráfico aprovado).
+Executado separadamente com acesso à GPU, o teste Metal passou as 7
+comparações RGB565/XRGB8888, identidade/gamma/per-channel/non-monotonic:
+0 de 25.511 pixels diferentes por comparação. `git diff --check` passou.
+Nenhum teste de jogo foi executado simultaneamente a outra instância por
+iniciativa deste trabalho. A consulta inicial de processos foi negada pelo
+sandbox; as consultas seguintes usaram a permissão de leitura de processos.
+
+Checagens adicionais do exportador: tentativa de saída não ignorada em
+`docs/codex-assets-invalid` foi recusada com exit 1, sem criar assets; remap
+`car:999` também foi recusado antes de escrever. Compilação Python com
+`rtk proxy python3 -X pycache_prefix=work/codex-pycache -m py_compile tools/gta2_assets.py tools/test_gta2_assets.py`
+passou. A tentativa inicial sem esse prefixo falhou porque o Python da Apple
+tentou gravar bytecode fora do workspace, em `~/Library/Caches`; não foi
+necessário ampliar a permissão. Uma verificação auxiliar usou inicialmente
+`hashlib.file_digest`, indisponível no Python 3.9: foi substituída por SHA256
+incremental; o exportador não usa essa API. A última execução conjunta de
+`tools/test_gta2_assets.py` e `tools/test_extract_gta2.py`: **17 testes OK**.
+
+Arquivos de produto tocados pela frente paralela: `.gitignore`,
+`tools/gta2_assets.py`, `tools/test_gta2_assets.py` e somente esta seção nova
+de `docs/gta2-remaster-audit.md`. Builds, catálogos, manifestos, PNGs, logs,
+cópias privadas e temporários permanecem nos diretórios ignorados indicados.
+
+### Rodada 2 (frente paralela): áudio, ponto de troca de texturas e patch de saves
+
+27/11/2026. Sem commits e sem integração com a Fase 5 da frente principal. Nesta
+rodada os arquivos de produto tocados são `src/macos/gta_mss.c`,
+`tests/gta_mss_stream_test.c`, `tools/test_gta_mss_stream.py`,
+`src/macos/hle-patches/kernel32-saves.patch`,
+`tests/gta2_save_transaction_test.c`, `tools/test_gta2_save_transactions.py`
+e esta subseção. O novo patch de saves é a exceção específica solicitada à
+reserva geral de `hle-patches/*`: nenhum patch existente foi editado.
+
+#### 1. Contrato real de AIL_open_stream e correção
+
+Fonte primária: página gerada pela RAD do manual **Miles Sound System SDK
+7.2a**, [AIL_open_stream, mirror do SDK](https://github.com/sigmaco/milesss-v7.2a/blob/main/docs/htmlhelp/AIL_open_stream.html).
+O campo Returns diz: “A handle to the new stream, or NULL if the open failed.”
+É um manual posterior às versões dos jogos; o comportamento é corroborado
+pelos testes explícitos de zero nos dois lifts. Não foi executada a DLL Miles
+original no Windows para esta verificação. A cópia do HTML consultado está
+em `work/codex-round2-sources/AIL_open_stream.html`, SHA256
+`8c24c0416285e2dbd9b43fc71ce15ad906da8b6f0afefecdc13b2325bdd16379`.
+
+Uso no código original traduzido:
+
+| Jogo / ponto | Tratamento do retorno |
+|---|---|
+| GTA2 `0x004B6779`, IAT `0x56E2EC` | Guarda em `this+0x9C` em `0x004B6781`; `test eax,eax` e ramo `0x004B6788` saltam configuração/start quando o handle é zero |
+| GTA2 `0x00411B35–0x00411B3C` | Frontend solicita índice 1, o `m.wav` ausente; nas iterações seguintes, o campo nulo permite outra tentativa |
+| GTA1 IAT `0x4A7210`, probe `sub_0040C300` | Abre em `0x0040C359`, guarda em `0x501A9C`; `0x0040C379` evita `stream_info` em zero; comprimento inicial zero continua tratando a faixa como ausente |
+| GTA1 `0x0040C731–0x0040C747` | Playback do rádio testa zero, guarda o handle e retorna imediatamente se a abertura falhou |
+| GTA1 `0x00473329–0x00473336` | Outro stream guarda em `0x770608`; zero salta o caminho de informações/configuração/start |
+
+O import GTA2 foi conferido também no PE: `mss32.dll!_AIL_open_stream@12`
+no endereço `0x56E2EC`. As fontes dos chamadores são
+`gen_gta2/recomp_0019.c`, `gen_gta2/recomp_0001.c`, `gen/recomp_0000.c` e
+`gen/recomp_0011.c`; não foram editadas.
+
+Correção em `gta_mss.c`: o stream só passa a `active` depois de obter PCM e
+uma voz do mixer. Falha de caminho/abertura/decodificação, nome nulo ou
+falta de voz retorna **0**, libera PCM se houver e deixa o slot disponível.
+O log também distingue falta de voz de uma abertura reproduzível. Não se
+adicionou arquivo substituto, fallback ou regra exclusiva para `m.wav`.
+
+Teste `tests/gta_mss_stream_test.c`: chama os exports reais pela ABI guest,
+com o resolvedor e o WAV decoder/mixer reais. Usa somente WAVs sintéticos.
+Cobre 12 aberturas ausentes seguidas, nome nulo, arquivo inválido, codec não
+suportado, quatro streams válidos com dados/formato corretos, limite de
+streams, fechamento e reaproveitamento, esgotamento das 64 vozes do mixer,
+oito falhas nesse estado e recuperação da voz/slot. Não depende de dispositivo
+de áudio. Resultado: **PASS**. O mesmo teste compilado contra o `gta_mss.c`
+anterior à correção falhou com **17 assertions**, exit 1, confirmando que
+detecta o defeito. Logs e comandos completos em `work/codex-mss-stream/`.
+
+Comandos de build e teste, sem editar CMake:
+
+```sh
+rtk proxy cmake --build build-codex --target gta1 gta2 -j 4
+rtk proxy python3 tools/test_gta_mss_stream.py
+```
+
+O script usa os objetos HLE do target `gta2_gamma_hle_test`, já construído na
+rodada 1. Em um build novo, construir antes esse target com
+`rtk proxy cmake --build build-codex --target gta2_gamma_hle_test -j 4`.
+Não usa a pasta de build da frente principal.
+
+Smokes, sempre com verificação `pgrep -fl 'gta2 --run'` e verificação contínua
+dos processos de jogo, sem simultaneidade. O teste aguardou a execução do
+a frente principal terminar. GTA1 recebeu uma cópia APFS privada da instalação e uma
+cópia do binário; o runner GTA2 fez sua própria cópia privada.
+
+| Jogo / evidência | Resultado observado |
+|---|---|
+| GTA1 `work/codex-mss-smokes/gta1/` | 30 s, 166 imports resolvidos, dez faixas de rádio carregadas; captura final mostra Liberty City com pedestres e tráfego, sem fault ou import pendente |
+| GTA2 `work/codex-mss-smokes/gta2/20261127-231510-metal/` | 35 s: cidade, prompt de quit e frontend novamente; `smoke_passed: true`, zero chamadas não resolvidas, `source_player_unchanged: true` |
+
+Ambos terminaram pelo watchdog com exit 4 esperado; não se testou saída
+normal. O runner GTA2 exige pelo menos 35 s, por isso seu smoke excede os
+30 s solicitados. Usou `--res 640x480 --capture --seconds 35` e teclas
+`4:enter,9:enter,14:enter,24:esc,26:enter`. O GTA1 usou `--classic
+--watchdog 30` e `GTA_KEYS=4:enter,9:enter,14:enter,22:up*2`. Os argumentos
+completos estão nos `command.json`; os binários usados ficam sob `host/`.
+O SHA256 GTA2 desta execução é
+`a21a8a8023392eca6322ce4c1353ccbd0389fb4cab1790751e079aedcaece6de`.
+Essa compilação já inclui os arquivos da Fase 5 em desenvolvimento da frente principal,
+com a opção desligada; não é uma validação da interpolação.
+
+**Mudança observável esperada:** o frontend fez 225 tentativas de `m.wav`
+até o fim do smoke, mantendo seus quadros. Antes o handle falso suprimia
+essas novas tentativas. Não se disfarçou a ausência nem se atribuiu à
+correção uma solução para a música que falta no pacote.
+
+#### 2. Fase 3: onde casar as texturas com o manifesto (somente pesquisa)
+
+O levantamento abaixo foi conferido no lift local e por disassembly dos
+bytes dos binários, não apenas copiado da referência. Evidência em
+`work/codex-texture-research/verified-sites.json`, `exports.json` e
+`lift-instructions.txt` (29 funções). SHA256 dos binários examinados:
+
+- gta2.exe: `420af867036b1a66ef94c54b8db2e7e654da359031987c6602bcfa74972e089f`.
+- d3ddll.dll: `c2567d616617039caa2dd609568aaa51c9dbaa6f994a2d241df7e68b7a815666`.
+
+Os endereços do DLL abaixo usam a base de carga **0x00E00000** do host.
+Não houve instrumentação ou substituição de textura em execução.
+
+**Identidade ainda disponível no jogo.** O estilo corrente está em
+`[0x670684]`; a tabela de texturas fica no objeto `[0x671978]`. Usar a
+abertura do estilo (`sub_004C0820` para frontend; caminho de nível
+`sub_004C08D0`) para associar sua vida útil ao nome canônico e ao SHA do STY
+do manifesto. O ponteiro pode indexar um mapa temporário, mas não entra no
+ID externo. Na troca frontend/cidade é preciso encerrar essa geração.
+
+| Etapa verificada | Dados úteis para a identidade |
+|---|---|
+| `0x004BFB35` / `sub_004BFB20` | Base SPRG em `style+0x34` |
+| `0x004BFC74` / `sub_004BFC60` | Tabela SPRX em `style+0x20`; registros de 8 bytes |
+| `0x004BF95A–0x004BF969` | Soma a base SPRG aos offsets SPRX, **alterando os registros em RAM** |
+| `0x004BFAE5` / `sub_004BFAD0` | Base TILE em `style+0x3C` |
+| `0x004BFBB3`, `0x004BFB65` | PALX em `style+0x28`, PPAL em `style+0x2C` |
+| `sub_004BF280`, `0x004BF28C` | `SPRX + sprite_absoluto*8`, com ponteiro, w e h |
+| `sub_004BF2A0` | Converte categoria/índice relativo via bases SPRB cumulativas |
+| `sub_004BF430` | Soma a base PALB da categoria ao índice: ainda produz a **paleta virtual** |
+| `sub_004BF530`, `0x004BF53C` | Resolve `PALX[virtual]`: a partir daqui o resultado é a paleta **física** |
+
+No arquivo, SPRX contém offsets, SPRB/PALB/FONB contêm contagens; em RAM
+os offsets são relocados e as contagens viram bases cumulativas. O hash do
+manifesto é do original em disco, não desses buffers já transformados.
+
+**Tiles.** `sub_004C3040` registra os tiles no call site **0x004C3083**:
+`esi` é o número do tile, argumentos 64×64, ponteiro retornado por
+`sub_004C2EB0`, paleta física `PALX[esi]`, flag 0. O resultado é guardado
+no array de handles do objeto de texturas em `0x004C3089`. Nesse ponto é
+possível ligar o handle a `gta2/sty/<estilo>/tile/<índice>/default`.
+O cálculo do ponteiro em `0x004C2EB0–0x004C2ECE` equivale a:
+
+```text
+TILE + (tile/16)*65536 + ((tile%16)/4)*64*256 + (tile%4)*64
+```
+
+É um recorte 64×64 dentro de uma página 256×256, com pitch 256. O loop de
+registro vai a **1024**, embora os arquivos locais só contenham 992 tiles.
+`sub_004BF7F0` inicializa o mapa de animação em `style+0x40` (0..991 e 32
+entradas adicionais); não se devem fabricar 32 assets de disco no manifesto.
+Aliases/frames de animação precisam guardar também o tile original e a
+geração do conteúdo, em vez de identificar tudo pelo ponteiro atual.
+
+**Sprites e fontes.** O registro padrão em **0x004C27D3**, dentro de
+`sub_004C2780`, ainda tem `esi = índice absoluto SPRX`, `edi = registro`
+com dimensões e pixels. Resolve a paleta virtual de sprite e PALX antes de
+chamar o DLL. `sub_004C27F0` cria matrizes por categoria/remap; em
+**0x004C2885**, `ebp` é o índice relativo da categoria, `edi` o índice de
+remap, `ebx` o registro SPRX; `this+8` identifica a categoria de sprite e
+`this+0xC` a categoria de paleta. O handle é armazenado na matriz em
+`0x004C2898`. O método `sub_004C2A00`, call **0x004C2A94**, registra
+também instâncias a partir de um sprite user/tipo 6. Capturar nesses pontos
+preserva a distinção de categorias e remaps que o backend já não consegue
+recuperar sozinho.
+
+Para o manifesto v1: converter o índice absoluto usando os intervalos SPRB
+do arquivo; para fonte, usar também os intervalos FONB. Guardar índice
+virtual e variante lógica antes de PALX. Categorias de sprite 2..7 são car,
+ped, code_object, map_object, user, font. As paletas default de sprites
+começam em PALB.sprite; os remaps usam suas próprias bases PALB.
+
+**Paletas não são IDs de variantes.** `sub_004C2970` registra as paletas
+físicas pelo call **0x004C29A2**, usando `sub_004BF4E0` para o ponteiro da
+coluna PPAL. No DLL, **gbh_RegisterPalette = 0x00E03D20**. O argumento de
+paleta de RegisterTexture já é **físico**, não virtual. PALX é muitos-para-um;
+nenhum lookup inverso por paleta física recupera unicamente o remap do
+manifesto. Registrar a proveniência virtual antes da conversão é necessário.
+Além disso, RegisterPalette altera os dados recebidos: zera a entrada 0 e
+troca outras entradas pretas por `0x00010000`. Calcular hashes do original
+depois dessa chamada causaria falsos desacordos.
+
+**O que o d3ddll registra e envia à GPU.** Exports confirmados no PE:
+
+| Export / rotina | Endereço | Contrato relevante |
+|---|---|---|
+| gbh_RegisterTexture | `0x00E03C50` | Aloca descritor de 0x20 bytes; armazena w/h em +0xE/+0x10, pixels indexados em +0x14, paleta convertida em +0x18, cache em +0x1C |
+| gbh_LockTexture | `0x00E03F70` | Expõe pixels em +8, pitch 256 em +6, seta lock e invalida/evicta cache por `sub_00E01EC0` |
+| gbh_UnlockTexture | `0x00E03FA0` | Limpa o estado do lock; próximo desenho volta a carregar o conteúdo |
+| gbh_AssignPalette | `0x00E03FC0` | Troca a paleta convertida; se necessário, faz lock/evict/unlock para invalidar o upload |
+| Upload original | `0x00E061D0` | Lê índices com pitch 256 e converte por paleta 16-bit para o slot de textura DirectDraw/Direct3D |
+| gbh_Convert16BitGraphic | `0x00E02780` | Converte pixels X1R5G5B5 in-place para o formato de tela; **não é o upload dos índices STY** |
+| ConvertColourBank | `0x00E02800` | Stub `ret 4` neste DLL; não faz a conversão efetiva de cada texel |
+
+RegisterTexture não sobe uma página STY inteira à GPU. Retém um ponteiro
+para o retângulo individual; o upload é preguiçoso, durante o desenho.
+O cache classifica pelo maior lado, com slots quadrados e variantes opacas
+ou com alpha. O uploader converte os índices, preenche bordas e entrega a
+superfície ao Direct3D. O endereço do slot/surface é reutilizado pelo LRU e
+não identifica o asset. O serial do descritor também é só u16 e pode dar
+volta. Não usar nenhum deles como ID persistente.
+
+`gbh_Convert16BitGraphic` existe nos exports do DLL, mas **a string desse
+nome não existe no gta2.exe local** e o resolvedor de exports do jogo não
+cria um slot para ela. A auditoria estática não encontrou esse caminho como
+entrada dos tiles/sprites. Não selecionar essa função como hook só pelo
+nome. Imagens 16-bit/frontend fora de STY exigem namespace/formato próprio.
+
+**Deltas e buffers mutáveis.** `sub_004BF840` expande DELX em registros de
+RAM de 8 bytes por delta; `sub_004BF900` reloca os offsets para DELS;
+`sub_004BF230` localiza o delta por sprite/número. O caminho de composição
+`sub_0044AEA0` chama esse lookup em **0x0044AED2/0x0044AEFA** e aplica o
+delta por `sub_004C02D0` (espelhado) ou `sub_004C0290` (normal). Índices
+espelhados >=22 são transformados pelo código antes do lookup. O desenho
+pode combinar vários bits/deltas, enquanto o manifesto v1 exporta cada
+delta armazenado separadamente; esse PNG isolado não é uma variante final
+de todo estado do carro.
+
+Há ainda buffers/sprites temporários: `sub_004C2F90` registra 48 texturas
+de trabalho no call **0x004C3022**; `sub_004C30A0` registra outra 128×128
+com ponteiro inicialmente nulo em **0x004C317F**. Não são assets novos de
+disco. `sub_004C2BC0` altera ponteiro/altura dentro de lock em
+**0x004C2C00–0x004C2C1B**; `sub_004C2C30` aplica remap em
+**0x004C2C59–0x004C2C6E**; `sub_004C2C80` troca dimensões e paleta em
+**0x004C2CA8–0x004C2CCF**. O último é chamado pelo caminho de desenho
+`sub_004BE060` em **0x004BE2C8/0x004BE4DB**. O lock em
+**0x00460CF1**, com alterações entre ele e o unlock `0x00460D23`, também
+demonstra que registro não congela o conteúdo. Não atribuir a um buffer
+reutilizado a identidade do primeiro sprite que passou por ele.
+
+**Ponto recomendado, ainda não implementado:** tabela de proveniência de
+vida curta `handle GBH + geração -> ID lógico`, preenchida nos registros
+acima e atualizada em AssignPalette/Lock/Unlock/Free. Para deltas, carregar
+proveniência no compositor (sprite original, máscara, espelhamento e remap
+virtual), não tentar deduzir o estado somente do hash do buffer final.
+O lugar de trocar a imagem pode ficar no limite de upload ou no backend,
+mas a identidade precisa vir do jogo. Preservar largura/altura e geometria
+lógicas; uma imagem HD requer contrato separado de UVs/escala, sem expor um
+ponteiro RGBA ao código original que espera índices e pitch 256.
+
+Riscos para a implementação futura: alias de paleta física, mutação do PPAL,
+reuso de cache/buffers, mudança de estilo, animação de tile, combinações de
+deltas não representadas no schema v1, recorte de fontes altas (há sprites
+de 220 px no disco), color key/alpha e padding de borda. Também manter a
+ordem de draw original e o lifetime dos uploads em voo. Esses pontos foram
+mapeados estaticamente; não se afirma que todos os caminhos foram exercidos
+pelos smokes de áudio. Arquivos de runtime alterados nesta pesquisa: nenhum.
+
+#### 3. Patch de saves preparado, sem integrar
+
+Entregue `src/macos/hle-patches/kernel32-saves.patch`, contra
+`runtime/win32hle/kernel32.c` do pcrecomp
+`1f2ec771184a0efee103cdc60a69d6eed1f970c1`, SHA256 original:
+`bb5c48036880568dfa5689b2db4bc06bdf5c0b9b753acec4d8b0b9f835fbfff1`.
+O arquivo do checkout pcrecomp não foi escrito. O script de teste verifica
+esse SHA antes de copiar/aplicar e novamente depois de testar; patch com
+`-F 0`, sem aceitar contexto aproximado.
+
+Como o core `kernel32.c` não contém as operações de arquivo (elas estão em
+`kernel32_ext.c`), o patch acrescenta uma **primitiva explícita de transação**,
+guardada por `GTA2_SAVE_TRANSACTIONS`. Não altera CreateFile/CloseHandle,
+exports, dispatch ou o comportamento de GTA1/London. Não foi colocado no
+`Gta2Hle.cmake` nem definido para nenhum target de jogo. A compilação sem
+a flag foi testada e `nm` confirmou ausência dos símbolos `gta2_save_*`.
+
+API host, com tipo opaco `struct gta2_save_tx`:
+
+```c
+gta2_save_tx *gta2_save_begin(const char *host_path, uint32_t chunks, uint64_t bytes);
+int gta2_save_chunk(gta2_save_tx *, const void *host_data, size_t bytes);
+int gta2_save_commit(gta2_save_tx *);
+void gta2_save_abort(gta2_save_tx *); /* dispose após sucesso OU falha */
+```
+
+Begin recebe o número e o tamanho total planejados da operação inteira e
+cria temp único (`mkstemp`, O_EXCL) no mesmo diretório. Chunk completa
+escritas curtas/EINTR; erro é persistente e impede commit. Commit recusa
+prefixos incompletos, número errado de chunks ou bytes incompletos, e faz
+`fsync(temp) -> close -> rename -> fsync(diretório)`. O arquivo anterior não
+é aberto com truncamento. Preserva permissões usuais de um destino existente;
+primeira criação usa 0600. Destinos não regulares/symlinks são recusados.
+Abort limpa o temp pertencente à transação, sem remover um destino publicado.
+
+Retorno de commit: **1** = publicado e fsync concluído; **0** = não publicado;
+**−1** = rename já publicou o arquivo inteiro, mas a confirmação posterior
+falhou. Essa distinção evita que a integração faça uma nova operação de save
+cegamente após um erro de sync do diretório. Não há garantia de persistência
+física em perda de energia no Mac (`F_FULLFSYNC` ainda precisa de decisão).
+
+**Cobertura dos chunks reais:** `sub_0047EF40` escreve header de **0x748
+bytes** (`0x0047F00F`), depois três pares `u32 tamanho + payload opcional`:
+`0x0047F028/0x0047F040`, `0x0047F054/0x0047F06C`,
+`0x0047F080/0x0047F09A`. São **4 a 7 chamadas**, conforme quais payloads
+estão vazios. O teste reproduz os oito layouts possíveis com conteúdo
+inteiramente sintético. Não usa um save de usuário como fixture.
+
+```sh
+rtk proxy python3 tools/test_gta2_save_transactions.py
+```
+
+Resultado: **123 casos, zero falhas**, compilando e linkando o
+**kernel32.c inteiro da cópia já patchada** com os objetos reais HLE do
+`build-codex`, não uma reimplementação Python do algoritmo. Cobertura:
+
+- Todos os prefixos de chunks de todos os oito layouts são recusados;
+  todos os layouts completos publicam exatamente os bytes esperados.
+- `SIGKILL` depois de cada chunk em todos os layouts; também dentro de uma
+  escrita parcial, após criação, antes/depois de sync/close/rename e depois
+  do sync do diretório. Antes do rename, A fica inteiro; depois, B inteiro.
+  Interromper a primeira criação deixa o destino ausente, não um save parcial.
+- Falhas injetadas nas fronteiras de I/O, ENOSPC no meio da escrita,
+  escritas de 13 bytes, EINTR, excesso de bytes, quantidade correta de chunks
+  com total de bytes truncado, nova criação e destino symlink. O teste confere
+  o destino depois de cada caso e a distinção de publicação após o rename.
+
+Logs, hashes do patch/original/resultado e comandos de compilação em
+`work/codex-save-transactions/{test.log,result.json,commands.json}`.
+Não se testou o carregamento das fixtures sintéticas no jogo, nem perda de
+energia; o teste cobre atomicidade contra interrupção do processo e os
+retornos de erro da primitiva.
+
+**Integração que fica para revisão da frente principal:** stage exclusivo GTA2 do
+kernel32 patchado e flag, declarar a API ao host e cercar toda a operação
+`sub_0047EF40` com begin/chunk/commit/abort. Calcular antecipadamente
+`4 + número de payloads não vazios` e `0x748 + 12 + soma dos payloads`.
+Interceptar as chamadas de File.cpp apenas enquanto essa transação estiver
+ativa; não publicar em cada fclose nem deixar a escrita original truncar
+o destino em paralelo. Converter guest pointers por `hle_ptr`, verificar
+tamanhos/erros e o caminho de overlay antes da API host. Perfis `.dat` e
+hiscores precisam de fronteiras próprias: não entram automaticamente só
+por estarem em `player/`. Também faltam validação de save/load real e smoke
+dos outros jogos após a integração. O patch isolado ainda não protege os
+saves produzidos pelo binário atual.
+
+Falhas corrigidas durante esta rodada: acesso direto às páginas RAD e à API
+GitHub pelo sandbox não respondeu; o manual foi localizado no catálogo do
+mirror público e baixado em ação de leitura autorizada. A primeira compilação
+do teste Miles usou o campo de cache CMake vazio para pcrecomp e não encontrou
+`win32hle.h`; o script passou a obter o include resolvido de `flags.make` e
+então compilou/passou. Nenhuma dependência foi instalada. O teste red contra
+o shim antigo falhou intencionalmente, como descrito acima.
+
+### Rodada 3 (frente paralela): revisão do ponto de troca e proposta de pack HD
+
+Entregue [gta2-hd-pack.md](gta2-hd-pack.md): proposta
+`gta2-hd-pack` v1, perfil `exact-appearance-v1`, ligada ao manifesto
+`gta2-assets` v1. **Sem integração ao runtime, sem commits.**
+
+A revisão reconferiu seis funções do DLL no lift local (registro de textura
+e paleta, lock, troca de paleta, escolha do cache e upload), com os mesmos
+SHA256 de executável/DLL da rodada 2. Evidências em
+`work/codex-hd-pack-review/{review.json,00E*.txt}`. Mantém-se a recomendação:
+capturar a identidade no jogo antes de PALX e substituir no upload nativo,
+usando proveniência por handle/geração. O registro GBH já recebe paleta
+física ambígua; o slot LRU não é um ID persistente. As páginas STY são
+armazenamento de origem, enquanto o cache GPU contém retângulos individuais
+em slots quadrados. Isso impede propor apenas uma troca de página 256×256.
+
+Decisões principais da proposta:
+
+- Compatibilidade por SHA256 do STY e `asset_id + original_sha256`, sem
+  vincular ao hash do JSON inteiro, que varia com exportação de PNG/remaps.
+- PNG RGBA8, escala inteira 2/4/8, dimensões lógicas e máscara originais;
+  remaps exigem registro explícito no manifesto. `default` não é curinga.
+- Deltas combinados, buffers sem origem e recortes desconhecidos continuam
+  originais. O PNG de um delta armazenado não descreve todos os estados.
+- Preservar UVs, padding, modo de alpha, iluminação e gamma; nenhuma troca
+  de ponteiro indexado guest por RGBA. Limites de memória são propostas
+  para revisão, ainda não medidos.
+
+Exemplo sintético local completo em
+`work/codex-hd-pack-review/sample-pack/pack.json`, com tile bil/0001
+128×128 (escala 2), RGB quadriculado e cobertura original. Não é arte HD
+para distribuição. PNG SHA256:
+`4d3051d8f2bcd1deef44017ded7c4b3ce38b856a72c94931ec67c088a27bd18c`.
+
+Comando reproduzível usado:
+
+```sh
+rtk proxy python3 -X pycache_prefix=work/codex-pycache work/codex-hd-pack-review/check_example.py
+```
+
+Resultado: exemplo válido e **nove casos negativos recusados**: hash do STY,
+ID inexistente, hash do original, hash do PNG, escala/dimensões divergentes,
+path traversal, ID duplicado, delta fora do perfil e alpha alterado mesmo
+com hash PNG atualizado. O script é uma checagem específica dessa fixture,
+**não um validador geral**; não cobre o parser completo, todos os limites,
+symlinks ou ativação no runtime. Resultado em `example-check.json`.
+
+Arquivos alterados nesta rodada: novo `docs/gta2-hd-pack.md` e apenas esta
+subseção acrescentada à auditoria. Evidências, script e PNG/JSON sintéticos
+ficaram em `work/codex-hd-pack-review/`, ignorado pelo Git. Nenhum asset foi
+adicionado ao Git. Nenhum arquivo de runtime/build reservado foi editado.
+Não foi necessário compilar nem executar o jogo nesta revisão.
+
+Limitação de ferramentas: `jsonschema` em Python e Ajv em Node não estavam
+instalados; nenhuma dependência foi instalada. A entrega define o contrato
+em documentação e JSON ilustrativo, sem alegar validação por JSON Schema.
+A confirmação visual do hook, do lifetime e dos caminhos mutáveis fica para
+a futura integração; não se declara esse comportamento validado em jogo.

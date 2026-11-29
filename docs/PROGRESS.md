@@ -2,6 +2,54 @@
 
 Phase-by-phase checklist. The README carries the summary; this is the long form.
 
+## Native macOS GTA2 update — 27 November 2026
+
+The checklist below includes the earlier Windows bring-up history. GTA2 is no
+longer blocked on the local macOS target: the freeware EXE and its video/renderer
+DLLs execute as native ARM64, using Metal or software rasterization.
+
+- [x] Recover three constructor callbacks and one array destructor from the original PE
+- [x] Apply the original display-gamma ramp, with pixel and guest-ABI tests
+- [x] Verify scripted walking, attack input, pause/resume and two gameplay/menu cycles
+- [x] Save at the church and load the original status save, with Metal and software
+- [x] Isolate graphical audits in private game/host copies and check source player hashes
+- [x] Run six CTest checks and a 30-second GTA1 city regression smoke
+- [ ] Verify driving with observed vehicle motion and an exit back to walking (entering a car confirmed manually; the scripted scenario is still experimental)
+- [x] Verify the church status save after starting a fresh host process (software save → Metal load)
+- [x] Metal shows each flip's own frame (it showed the previous one: a tick of latency)
+- [x] Remove the GPU readback/CPU pack/SDL upload from normal Metal presentation: frames drawn from the GPU into SDL's Metal frame, lazy locks; colour fills on the GPU; 0 bytes through memory and 0 GPU waits in the city and the menu
+- [x] Frame-time percentiles, GPU time and memory footprint per 5 s (`HLE_METALSTATS`)
+- [x] 720p, 1080p, 1440p, 4K and 5K smoke-tested on Metal; any `--res` up to 8192x8192 offered
+- [x] d3ddll's screen table relocated: past 1710 lines it overwrote the lights table
+- [x] Window tests: full screen, windowed, sizes, Retina, direct presentation throughout (`window-modes`)
+- [x] Optional Hor+ widescreen (`--widescreen`, F10): HUD anchored, camera arithmetic checked bit for bit with it off; it widens the game's own on-screen area by design
+- [x] Replay by world tick (`GTA2_TICK_KEYS`, `replay-walk`, `tools/compare_gta2_replay.py`): same build identical tick for tick and frame for frame; Metal and software match at the same tick
+- [x] 60 / 120 FPS interpolated (`--fps`, F10), the 30 Hz tick untouched: replay identical at 30, 60 and 120
+- [x] Status saves written whole: a temporary file renamed over the save (killed before the rename, the old save stays byte for byte)
+- [x] HD pack v1, tiles (`--hd-pack`, `tools/gta2_hd_pack.py`): identity from the game; an identity pack draws the same picture
+- [x] HD pack: sprites and font glyphs (default and exported remaps); the style recognised by its PALX
+- [x] HD pack memory: measured (a whole x4 style is 357 MB of images) and capped, LRU at 256 MB by default (`GTA2_HD_BUDGET_MB`); pictures identical with images let go and read again
+- [x] HD pack: deltas (lights, doors, damage) for sprites in the default palette, checked against the originals; remapped cars with deltas stay original
+- [x] HD pack: deltas for remapped cars (`delta/SSSS/NN/remap-NNN`, exported with `--remap car:N`): the remap's sprite and deltas, chosen by the palette the game records and checked against the originals in that palette
+- [x] Picture presets Classic / Enhanced / Remastered (`--preset`, F10): sharpen, contrast, saturation, vibrance, vignette; Classic exact
+- [x] LUT colour grading (`--lut`, .cube) and FXAA (`--aa fxaa`, F10)
+- [x] 4K at 120 FPS steady: above 30 FPS the presenter shows the newest finished frame instead of waiting on the GPU (120.0 shown/s in 3 of 3 runs; one refresh of display latency)
+- [x] Bloom (`--bloom`, in Remastered): from the world alone, before the HUD; ~0.3 ms at 4K
+- [x] Dynamic lighting per pixel (`--lighting pixel`, Enhanced/Remastered): d3ddll's own light formula at each pixel; checked against its corner colours (worst 1 level in ~1M channels); off = identical to the original
+- [x] Resampling on the GPU (`--scaler lanczos|metalfx`, F10's Resampling): Lanczos-3 to the window's size (supersampling: `--res` above the window, e.g. 5120x2880 for 2x at 1440p), MetalFX spatial upscaling when enlarging; checked against the CPU in the game (worst 1 level); off = identical; 4K to 1440p at 120 FPS steady
+- [x] SMAA 1x (`--aa smaa`, F10's Anti-aliasing): a port of SMAA (MIT) to Metal, on the world before the HUD (the HUD keeps its pixels); lookup textures generated, identical to the published ones; off = identical
+- [x] Soft shadows (`--shadows soft`, in Remastered): sprites' shadows (black, alpha 0xA0) get a penumbra inside the original edge; off = identical
+- [x] Ambient occlusion (`--ao`, in Remastered): SSAO from the distance the engine gives each vertex (1 / rhw, in blocks), at the foot of walls; off = identical; 4K at 120 FPS with everything on
+- [x] Camera distance (`--view 1.0..1.5`, F10's View, at once): the game's own zoom, further back; 1.0 identical; like widescreen it widens what counts as on screen
+- [x] Independent HUD scale (`--ui-scale 0.5..1.5`): kept at the screen's edges; larger only as far as the layout fits; 1.0 identical
+- [x] HD pack coverage: remapped sprites (people, the player) now get HD inside the city (their registrations came before the district's style was recognised); every texture drawn in the city has a pack identity except the ones the game redraws; particles are ordinary sprites
+- [ ] MetalFX temporal (needs motion vectors and depth the engine does not give)
+- [ ] Validate missions, physical gamepad input, extended stability and visual parity
+
+See [the macOS audit](gta2-remaster-audit.md) for measured scope, evidence,
+remaining limitations and the roadmap. These checks do not establish completion
+of the remaster, all missions, or a full-world save snapshot.
+
 ## Phase 0: Reconnaissance
 
 - [x] Obtain game files (GTA1, GTA2, London 1969, London 1961)
@@ -19,7 +67,7 @@ Phase-by-phase checklist. The README carries the summary; this is the long form.
 - [x] Unaligned data scan for code pointers (GTA1's handler table starts at 0x4B4AD1)
 - [x] Immediate-operand seeding for callbacks named only by `push 0x48d4e0`
 - [ ] London 1961 disassembly
-- [ ] GTA2 (blocked: TAC-packed)
+- [x] GTA2 freeware disassembly for the native macOS target (see update above)
 
 **Relifted on pcrecomp main (November).** `tools/lift.py` runs pcrecomp's own
 `disasm32` catalog and `drive32` lifter -- no IDA, no hand-run discovery rounds.
@@ -55,7 +103,7 @@ in the middle of another instruction (0x401921 is inside the `mov` at
 - [x] London 1969 on pcrecomp main: **9,954 entries** (5,150 bodies), 75.8% of `.text`, 0 errors, 4 minutes
 - [x] London 1969 in game: its menu, `uk.cmp`, driving through West City
 - [ ] London 1961 lifting
-- [ ] GTA2 lifting (blocked)
+- [x] GTA2 EXE and video/renderer DLL lifts for the native macOS target
 
 ## Phase 4: Shimming
 

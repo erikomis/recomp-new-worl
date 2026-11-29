@@ -36,8 +36,13 @@ and leaves `Grand Theft Auto (recomp).command` and `GTA2 (recomp).command`
 here. Finished steps are skipped (`--force` redoes them); the log is
 `setup.log`. GTA2's installer is opened by `tools/extract_gta2.py`.
 
-The installer fetches pcrecomp at the ref `launcher.json` names; the macOS
-host needs win32hle's pieces from sp00nznet/pcrecomp PR #200 there.
+The installer fetches pcrecomp at the commit pinned in `launcher.json`:
+`1f2ec771184a0efee103cdc60a69d6eed1f970c1`. GTA2's build-local presentation
+extension checks the SHA256 of the audited `screen.c`, `d3d_metal.m` and
+`ddraw.c` and applies a small patch to each copy in the build directory
+(`src/macos/hle-patches`). The checkout and GTA1's sources are not modified.
+An unknown version stops configuration and needs review before updating the
+patches (`cmake/Gta2Hle.cmake`). This uses the system `patch` tool.
 
 ## Building
 
@@ -125,6 +130,11 @@ player is untried; GTA: London is not lifted here yet.
 
 ## GTA2
 
+For the measured baseline, known fidelity issues, comparison with GTA2
+Recompiled and the Metal remaster acceptance criteria, see
+[the GTA2 remaster audit](gta2-remaster-audit.md). Resolution support and a
+successful build alone do not establish visual or gameplay parity.
+
 The freeware `gta2.exe` (1999) runs on the same host: its own lift
 (`src/recomp/gen_gta2`) with its video layer `dmavideo.dll` and its renderer
 `d3ddll.dll` lifted beside it and merged into one dispatch
@@ -142,6 +152,211 @@ python3 tools/patch_gen_gta2.py
 ./build-macos.sh
 build-macos/bin/gta2 --run                 # gta2-game/extracted by default
 ```
+
+`--res WxH` takes any size from 640x480 to 8192x8192: the size is offered to
+the game besides the usual table (5K included). d3ddll's per-line screen table
+is relocated by `tools/patch_gen_gta2.py` (its own room ends at 1710 lines);
+re-run that script after re-lifting. In 16:9 the game keeps the 4:3 width of
+world and shows less of it vertically (Vert−), as its camera does.
+`--widescreen` (or F10's Widescreen, next start) shows more world at the sides
+instead (Hor+), with the HUD at the screen's edges. It changes what the game
+counts as on screen, so peds and traffic appear further out at the sides; off,
+the game is unchanged. `GTA2_WS_SELFTEST=1` checks the camera arithmetic it
+uses against the game's own every frame (with the option off).
+
+`--fps 60` or `--fps 120` (or F10's Frame rate, next start) draws frames
+between the game's 30 Hz ticks, with the camera and objects (position and
+rotation) blended between the last two ticks; the game itself still runs at 30 ticks a second, so its
+speed and behaviour are unchanged (the picture is up to a tick behind).
+At these rates the window shows the newest frame the GPU has finished rather
+than waiting for the one being made, so 4K holds 120 (one refresh of extra
+display latency); at 30 every tick shows its own frame, as before.
+
+Status saves are written to `plyslotN.svg.tmp` and renamed over the save once
+complete, so a crash or a full disk mid-save leaves the previous save as it
+was (`GTA2_DIRECT_SAVES=1` writes in place, as the original).
+
+`--hd-pack DIR` replaces tiles, sprites and font glyphs with an HD pack's
+(docs/gta2-hd-pack.md):
+compile it first with `python3 tools/gta2_hd_pack.py compile PACK --manifest
+ASSETS --out DIR`, where ASSETS is `tools/gta2_assets.py`'s export of your own
+STY files. A pack that does not match the game's files is refused whole, and
+anything it does not cover stays as it is. Cars with lights, doors or damage
+(deltas) use the pack's delta images in their colours: the default ones, or a
+recolouring's (remap) when the pack has that remap's deltas (exported with
+`--remap car:N`); a remapped car without them stays original. Pack images
+are kept in memory up to 256 MB (`GTA2_HD_BUDGET_MB`, 0 for no limit); past
+that the least recently used are let go and read again when needed.
+
+`--preset classic|enhanced|remastered` (or F10's Picture, at once) adds
+picture effects to the Metal presentation: Classic is the original picture
+exactly; Enhanced sharpens lightly and adds a little contrast and vibrance;
+Remastered adds more, a soft vignette and bloom.
+
+`--lighting pixel` (in Enhanced and Remastered; `--lighting vertex` keeps the
+original) evaluates the game's own dynamic lights at every pixel instead of
+at polygon corners: the same formula, so pools of light are round instead of
+following the polygons. Daylight scenes the game draws unlit do not change.
+
+`--shadows soft` (in Remastered; `--shadows original` keeps the original)
+softens the edge of the shadows under cars and people: the same darkness,
+fading out over about a texel and a half inside the original edge.
+
+`--view 1.0..1.5` (or F10's View, at once; `GTA2_VIEW`) takes the camera
+further back to show more of the city. Like `--widescreen`, it widens what
+the game counts as on screen (people and traffic appear further out); at 4K,
+120 FPS holds only at 1.0, so use 60 FPS with a farther view.
+
+`--ui-scale 0.5..1.5` (`GTA2_UI_SCALE`) sizes the HUD on its own, kept at the
+screen's edges; it grows only as far as it still fits the width (with
+`--widescreen` on 16:9, up to about 1.33).
+
+`--ao STRENGTH[:RADIUS]` (0..1, radius in blocks; `GTA2_AO`; in Remastered at
+0.6) darkens the city where walls meet the ground and each other (ambient
+occlusion), from the distance the game gives every vertex.
+
+`--bloom STRENGTH[:THRESHOLD]` (0..2, threshold 0..0.95; `GTA2_BLOOM`) sets
+the bloom over the preset's (Remastered: 0.5 over 0.75; `--bloom 0` turns it
+off). Only the city glows, not the HUD drawn over it, and menus have none.
+
+`--aa fxaa` (or F10's Anti-aliasing) smooths polygon edges with FXAA;
+`--aa smaa` uses SMAA 1x instead, on the city only, so the HUD keeps its
+pixels (a port of SMAA by Jorge Jimenez et al., MIT; the notice is in
+`src/macos/gta2_smaa.m`). `--lut FILE.cube[:strength]` grades the colour
+with a 3D LUT in the common .cube format. All of these, like the presets, act
+on the Metal presentation only.
+
+`--scaler lanczos|metalfx` (or F10's Resampling; `GTA2_SCALER`) resamples
+each frame on the GPU to the size it is shown at, instead of SDL's stretch.
+Lanczos works both ways; with `--res` above the window's size it is
+supersampling (for example `--res 5120x2880` in a 2560x1440 window renders at
+twice the size and filters it down). `metalfx` uses Apple's MetalFX spatial
+upscaler when the frame is smaller than the window (Lanczos when larger).
+Off (the default) keeps the original scaling; whole-pixel (`integer`) scaling
+is never resampled. Like the effects, Metal presentation only.
+
+`--gamma 0.5..3.0` sets the original GTA2 Manager display gamma for this run
+(rounded to tenths; 1.0 is the original, values above 1 brighten the picture).
+The game's `Vid_SetGamma` creates the ramp; the host stores it and applies it
+when presenting. This affects the game's window, without changing its assets,
+framebuffer, or the monitor's system gamma. With Metal it is applied on the GPU
+(below); frames that come from memory (software Direct3D, the readback mode)
+use a reused RGB888 CPU buffer before SDL scaling, and an identity ramp there
+uses the original pixels directly.
+
+### Presentation on the GPU
+
+With Direct3D on Metal, GTA2's frames stay on the GPU. A flip copies the new
+front into a ring texture; the presenter fills its SDL texture from it through
+SDL's own Metal encoder (`src/macos/gta2_present_hle.m`), with a shader that
+rounds each channel to the surface's format (RGB565) and applies the gamma
+table exactly as the CPU path does (`gta2_metal_present.m`, checked bit for bit
+by `tests/gta2_metal_present_test.m`). Scaling, the bars, crt, the F10 menu
+and pacing are the presenter's as before. The presenter shows each flip's own frame,
+waiting for its copy on the GPU when it is not yet done (the memory path shows
+the frame before, a tick later). It needs SDL rendering with Metal on
+the same device; otherwise frames come through memory as before.
+
+GTA2 keeps its back buffer locked between frames (`gbh_EndScene` locks it
+again through `Vid_GetSurface`, `gbh_BeginScene` unlocks it). Each such lock
+used to read the whole frame back from the GPU and wait for it, and the
+unlock sent it all back up. A lock of pixels the GPU has newer now guards
+their pages instead (`PROT_NONE`): the first access by anything brings them
+down in the fault handler and goes ahead, so the game sees what it always
+did, and a lock nothing touches costs nothing. In the city nothing touches it.
+
+For comparisons: `GTA2_PRESENT_READBACK=1` packs each frame to memory and
+presents it from there; `GTA2_EAGER_LOCKS=1` reads back at every lock, as
+before. `HLE_METALSTATS=1` logs, every 5 s, flips on the GPU or through
+memory, uploads, downloads (and how many waited), texture loads, bytes through
+memory, waits for the GPU and guarded locks; `HLE_PRESENTTRACE=1` logs frames
+shown. The audit runner sets both and accepts `--present readback` and
+`--eager-locks`. `GTA_SHOTS` without `GTA2_CAPTURE_PRESENTED` records the
+guest's memory and so keeps frames in memory; with it, a capture re-draws the
+presented frame into a texture and reads that back, only at capture time.
+
+The GTA2 gamma tests cover every RGB565 value against SDL, padded and unaligned
+input, palettes, arbitrary per-channel ramps, identity restoration, the guest
+stdcall ABI, COM identity/lifetime and the presentation/recording boundary:
+
+```sh
+rtk proxy cmake -S . -B build-macos -DGTA2_BUILD_TESTS=ON
+rtk proxy cmake --build build-macos --target gta2 gta2_gamma_test gta2_gamma_hle_test gta2_diagnostics_test gta2_metal_present_test -j 6
+rtk proxy ctest --test-dir build-macos --output-on-failure
+```
+
+For a bounded graphical check with local game files:
+
+```sh
+rtk proxy python3 tools/audit_gta2_macos.py --renderer metal --gamma 1.4 --capture
+rtk proxy python3 tools/audit_gta2_macos.py --renderer software --gamma 1.4 --capture
+```
+
+Run these sequentially. `--capture` samples the image after gamma, at its
+render resolution, into the ignored `work/gta2-audit` directory and adds CPU
+cost; leave it off for performance sampling. `GTA_SHOTS` alone still records
+the original framebuffer; `GTA2_CAPTURE_PRESENTED=1` moves those samples to
+the point after gamma. These captures precede window scaling and host menus.
+`GTA2_GAMMA_TRACE=1` logs the game's Get/SetGammaRamp calls.
+
+The runner executes an independent clone of the installed game and a copy of
+the host in each session directory. It compares the source player-file hashes
+before and after the run. Existing profiles and saves in the source installation
+are not the test fixtures. Internal symlinks are rejected. On filesystems
+without APFS clone support, it makes a full copy instead; allow disk space for it.
+
+Two bounded scenarios check actual state observations, in addition to logs:
+
+```sh
+rtk proxy python3 tools/audit_gta2_macos.py --renderer metal --scenario classic-controls --capture
+rtk proxy python3 tools/audit_gta2_macos.py --renderer metal --scenario temple-save-load --capture
+```
+
+`window-modes` drives the window from the key script (`host-fullscreen`,
+`host-windowed`, `host-size=WxH`, GTA2 only) and requires each state as asked:
+full screen covering the display below a notch, the window back, the sizes,
+the presentation still on the GPU and frames still shown.
+
+`replay-walk` drives the city by the world tick instead of the clock
+(`GTA2_TICK_KEYS`, `GTA2_TICK_SHOTS`), so two runs of a build repeat each
+other exactly; compare two sessions with
+`python3 tools/compare_gta2_replay.py SESSION_A SESSION_B`.
+
+`classic-controls` checks movement, attack input, F6 pause/resume with a frozen
+world tick, the quit prompt, and two gameplay/menu cycles. Traffic is variable:
+a vehicle key press alone does not prove driving. `temple-save-load` clears
+only the private clone's status saves and enters the original MUCHCASH name
+code to afford the church fee. It requires a nonempty new `.svg` file, two
+world entries, and the original cash sequence 500000 → 450000 → 950000 (the
+name code grants money again on load). This validates the original status-save
+mechanism, not a snapshot of every world object or interrupted-write safety.
+Scripts use elapsed wall time and may fail if loading misses their input window;
+inspect `state.jsonl` and `run.log` before interpreting a failure.
+
+To check persistence in a new process, use the private game directory printed
+by a successful `temple-save-load` run, including one produced by software:
+
+```sh
+rtk proxy python3 tools/audit_gta2_macos.py --renderer metal --scenario temple-reload --game work/gta2-audit/SESSION/game --capture
+```
+
+Replace `SESSION` with the actual directory name. `temple-reload` requires an
+existing nonempty status save, the expected initial 950000 cash from the
+MUCHCASH fixture, and unchanged status-save hashes. It rejects starting a new
+area with 500000. The experimental `classic-driving` scenario has not passed route validation.
+It requires at least a quarter block of horizontal motion of the same occupied car
+between nearby samples while forward input is observed, followed by an on-foot state. Current routes have been blocked by the church walls/fence; random traffic
+can also cause this wall-time script to miss a car and fail. A key press by itself
+is insufficient. Captured runs are functional checks, not performance results.
+
+The runner defaults to `GTA2_SCRIPTED_INPUT_ONLY=1`: this test process ignores
+physical keyboard, mouse and controller input, leaves the pointer unconfined,
+and still handles window events. Use `--live-input` to permit manual input.
+Ordinary launches keep their regular input handling. `GTA2_STATE_LOG=path`
+optionally records checked, read-only samples of this specific PE's state once
+per second; these samples are diagnostics, not deterministic replay. CTest also
+checks that inaccessible pointers are recorded safely and guest memory stays
+unchanged, the literal CRT array callbacks have declarations in the generated lift, and the scenario observations reject insufficient evidence.
 
 Intro (Bink, with sound), menu, and the city: walking, traffic, HUD, the
 radio and the game's sounds through the Miles mixer. The radio stations and
