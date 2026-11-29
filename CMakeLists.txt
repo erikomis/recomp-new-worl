@@ -114,9 +114,23 @@ if(APPLE)
     list(FILTER DMAVIDEO_RECOMP_SOURCES EXCLUDE REGEX "recomp_part\\.c$|recomp_dispatch\\.c$|/[.]_[^/]*$")
     list(FILTER D3DDLL_RECOMP_SOURCES EXCLUDE REGEX "recomp_part\\.c$|recomp_dispatch\\.c$|/[.]_[^/]*$")
     if(GTA2_RECOMP_SOURCES)
+        include(cmake/Gta2Hle.cmake)
         add_executable(gta2
             src/macos/gta2_main.c
             src/macos/gta2_dispatch.c
+            src/macos/gta2_diagnostics.c
+            src/macos/gta2_gamma.c
+            src/macos/gta2_gamma_hle.c
+            src/macos/gta2_metal_present.m
+            src/macos/gta2_present_hle.m
+            src/macos/gta2_smaa.m
+            src/macos/gta2_smaa_tex.c
+            src/macos/gta2_widescreen.c
+            src/macos/gta2_replay.c
+            src/macos/gta2_fps.c
+            src/macos/gta2_saves.c
+            src/macos/gta2_hd.c
+            src/macos/gta2_lighting.c
             src/macos/gta_keys.c
             src/macos/gta_hooks.c
             src/macos/gta_menu.c
@@ -124,8 +138,8 @@ if(APPLE)
             src/macos/gta_mss.c
             src/macos/gta_net.c
             src/macos/gta_pad.c
-            ${HLE}/d3d_metal.m
-            ${HLE_SOURCES}
+            ${GTA2_HLE_METAL}
+            ${GTA2_HLE_SOURCES}
             ${GTA2_RECOMP_SOURCES}
             ${DMAVIDEO_RECOMP_SOURCES}
             ${D3DDLL_RECOMP_SOURCES})
@@ -138,19 +152,73 @@ if(APPLE)
         set_source_files_properties(${GTA2_RECOMP_SOURCES} PROPERTIES
             COMPILE_OPTIONS "-O2;-w;-fno-strict-aliasing;-fwrapv")
         target_compile_options(gta2 PRIVATE -fno-strict-aliasing -fwrapv)
+        set_source_files_properties(src/macos/gta2_gamma.c PROPERTIES COMPILE_OPTIONS "-O2")
         if(WITH_FFMPEG)
             target_compile_definitions(gta2 PRIVATE HLE_WITH_FFMPEG)
             target_link_libraries(gta2 PRIVATE PkgConfig::FFMPEG)
         endif()
         target_link_libraries(gta2 PRIVATE PkgConfig::SDL2 PkgConfig::SDL2_TTF pthread m
-            "-framework Metal" "-framework Foundation")
+            "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework AppKit" "-framework Foundation")
         # Direct3D on the GPU (win32hle's d3d_metal.m): GTA2 at 1080p and
         # above is past what the software rasteriser fills at 30 a second.
-        # The file manages its own memory (no ARC).
-        set_source_files_properties(${HLE}/d3d_metal.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
+        # Its build-local copy keeps flips on the GPU (gta2_present_hle.m).
+        # These files manage their own memory (no ARC).
+        set_source_files_properties(${GTA2_HLE_METAL} src/macos/gta2_metal_present.m
+            src/macos/gta2_present_hle.m src/macos/gta2_smaa.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
         set_target_properties(gta2 PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
             OUTPUT_NAME gta2)
+
+        option(GTA2_BUILD_TESTS "Build GTA2 display/guest-ABI regression tests" OFF)
+        if(GTA2_BUILD_TESTS)
+            enable_testing()
+            add_executable(gta2_gamma_test tests/gta2_gamma_test.c src/macos/gta2_gamma.c)
+            target_include_directories(gta2_gamma_test PRIVATE src/macos)
+            target_link_libraries(gta2_gamma_test PRIVATE PkgConfig::SDL2)
+            add_test(NAME gta2_gamma_pixels COMMAND gta2_gamma_test)
+
+            add_executable(gta2_gamma_hle_test tests/gta2_gamma_hle_test.c
+                src/macos/gta2_gamma.c src/macos/gta2_gamma_hle.c ${GTA2_HLE_SOURCES})
+            target_include_directories(gta2_gamma_hle_test PRIVATE src/macos ${HLE})
+            target_compile_definitions(gta2_gamma_hle_test PRIVATE
+                RECOMP_RETADDR=0u RECOMP_MEM_BASE=0x100000000000ull RECOMP_LOCAL_REGS)
+            target_compile_options(gta2_gamma_hle_test PRIVATE -fno-strict-aliasing -fwrapv)
+            target_link_libraries(gta2_gamma_hle_test PRIVATE PkgConfig::SDL2 PkgConfig::SDL2_TTF pthread m)
+            add_test(NAME gta2_gamma_guest_abi COMMAND gta2_gamma_hle_test)
+            set_tests_properties(gta2_gamma_guest_abi PROPERTIES
+                ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+            add_executable(gta2_diagnostics_test tests/gta2_diagnostics_test.c src/macos/gta2_diagnostics.c)
+            target_include_directories(gta2_diagnostics_test PRIVATE src/macos ${HLE})
+            target_compile_definitions(gta2_diagnostics_test PRIVATE RECOMP_MEM_BASE=0x100000000000ull)
+            add_test(NAME gta2_diagnostics_readonly COMMAND gta2_diagnostics_test)
+            # The direct presentation shader against the CPU readback path, on the GPU.
+            add_executable(gta2_metal_present_test tests/gta2_metal_present_test.m
+                src/macos/gta2_metal_present.m src/macos/gta2_smaa.m src/macos/gta2_smaa_tex.c src/macos/gta2_gamma.c)
+            target_include_directories(gta2_metal_present_test PRIVATE src/macos)
+            set_source_files_properties(tests/gta2_metal_present_test.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
+            target_link_libraries(gta2_metal_present_test PRIVATE "-framework Metal" "-framework MetalFX" "-framework Foundation")
+            add_test(NAME gta2_metal_present_pixels COMMAND gta2_metal_present_test)
+            set_tests_properties(gta2_metal_present_pixels PROPERTIES SKIP_RETURN_CODE 77)
+            # SMAA's lookup textures; against SMAA's published headers when
+            # GTA2_SMAA_REF names the folder holding AreaTex.h and SearchTex.h.
+            add_executable(gta2_smaa_tex_test tests/gta2_smaa_tex_test.c src/macos/gta2_smaa_tex.c)
+            target_include_directories(gta2_smaa_tex_test PRIVATE src/macos)
+            add_test(NAME gta2_smaa_textures COMMAND gta2_smaa_tex_test)
+            find_package(Python3 COMPONENTS Interpreter REQUIRED)
+            add_test(NAME gta2_array_callbacks COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/tools/check_gta2_array_callbacks.py")
+            add_test(NAME gta2_array_callback_checker COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/tools/test_gta2_array_callbacks.py")
+            add_test(NAME gta2_audit_observations COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/tools/test_gta2_audit_observations.py")
+            add_executable(gta2_fps_angle_test tests/gta2_fps_angle_test.c)
+            target_include_directories(gta2_fps_angle_test PRIVATE src/macos)
+            add_test(NAME gta2_fps_angle COMMAND gta2_fps_angle_test)
+            add_test(NAME gta2_hd_pack COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/tools/test_gta2_hd_pack.py")
+            add_test(NAME gta2_replay_compare COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/tools/test_gta2_replay_compare.py")
+        endif()
     endif()
     return()
 endif()

@@ -3,14 +3,12 @@
  *
  * The same shape as src/macos/main.c (GTA1's): the lifted C on pcrecomp's
  * runtime/win32hle, a 64-bit arm64 program, the guest's 4 GB one block of the
- * host's memory. GTA2's own imports are what GTA1's bring-up already crossed:
- * Kernel32/User32/Gdi32/Advapi32 win32hle answers, Miles through gta_mss.c
- * (GTA2's 52 overlap GTA1's 38; the 3D-sample family is stubbed permissive
- * until the game is heard to want it), Bink through win32hle's bink.c on
- * ffmpeg -- GTA2's cutscenes are Bink, and those can play -- DirectPlay
- * through gta_net.c (GTA2 imports ordinals 1 and 5; 5 answers as the
- * enumeration 2 does), and DirectInput8, which win32hle does not have yet:
- * one export, answered with an error so the game takes its Win32 input path.
+ * host's memory. win32hle answers Kernel32/User32/Gdi32/Advapi32 and
+ * DirectInput. Miles uses gta_mss.c and the shared SDL mixer, including its
+ * software positional provider; Bink uses win32hle's FFmpeg player.
+ * DirectPlay goes through gta_net.c. dmavideo.dll and d3ddll.dll are lifted
+ * beside the EXE; Direct3D uses Metal or the reference software rasterizer.
+ * gta2_gamma_hle.c implements the primary surface's display gamma.
  *
  * The lift is a separate one (src/recomp/gen_gta2), made without GTA1's
  * patch_gen: those patches are by GTA1 address and would land in GTA2's
@@ -31,10 +29,15 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <limits.h>
+#include <math.h>
 #include <SDL2/SDL.h>
 
 #include "win32hle.h"
 #include "gta_keys.h"
+#include "gta2_gamma.h"
+#include "gta2_diagnostics.h"
+#include "gta2_metal_present.h"
+#include "gta2_hle_extensions.h"
 #include "../remaster/remaster.h"   /* g_rm: the menu's settings */
 #include "pe_loader.h"
 #include "host.h"
@@ -48,6 +51,9 @@ extern const win32hle_shim gta_net_shims[];
 
 static int g_headless, g_fullscreen = -1;   /* -1: as the settings say */
 static int g_res_w, g_res_h;                 /* --res */
+static int g_gamma_setting;                 /* --gamma, Manager units (10 = 1.0) */
+static int g_capture_presented;
+static int g_scripted_input_only;
 void gta_menu_start_gta2(void);
 int  hle_d3d_metal_enable(void);   /* win32hle's d3d_metal.m */
 void gta_pad_profile_gta2(void);
@@ -56,51 +62,6 @@ void gta_pad_pump(void);
 static int g_autotap;                        /* --autotap S: press Enter after S seconds (bring-up: the input past the intro) */
 static unsigned g_watchdog_s;
 extern int win32hle_trace;
-
-/* ---- IDirectDrawGammaControl on a surface (Vid_SetGamma) ---------------
- * dmavideo.dll sets the display's gamma through DirectDraw's
- * {69C11C3E-...}: GetGammaControl answers an identity ramp, SetGammaControl
- * accepts whatever it is given (a "gamma" the presenter does not apply yet)
- * -- a game darkening its screen for a fade at least gets an answer, as on
- * Windows. Served through win32hle's hle_dd_surface_qi_hook. */
-static const uint8_t IID_IDirectDrawGammaControl[16] = {   /* {69C11C3E-B46B-11D1-AD7A-00C04FC29B4E} */
-    0x3E, 0x1C, 0xC1, 0x69, 0x6B, 0xB4, 0xD1, 0x11, 0xAD, 0x7A, 0x00, 0xC0, 0x4F, 0xC2, 0x9B, 0x4E };
-static void gamma_QueryInterface(void) {                   /* (this, iid, &out): we are what was asked */
-    if (A32(2)) MEM32(A32(2)) = A32(0);
-    MEM32(A32(0) + 4)++;
-    RET(0, 3);
-}
-static void gamma_AddRef(void)  { MEM32(A32(0) + 4)++; RET(1, 1); }
-static void gamma_Release(void) { uint32_t n = MEM32(A32(0) + 4) ? --MEM32(A32(0) + 4) : 0; RET(n, 1); }
-/* dmavideo.dll calls these with three on the stack -- (this, flags, &ramp)
- * -- as its own Vid_* layer hands them down; read the ramp from the third
- * slot and pop what it pushed, or the caller's stack desynchronises and the
- * uninitialised ramp is read as pointers. */
-static void gamma_GetGammaControl(void) {                  /* (this, ?, &DDGAMMARAMP) */
-    uint32_t r = A32(2);
-    if (r) {                                               /* no header: the ramp is the whole struct */
-        for (int c = 0; c < 3; c++)
-            for (int i = 0; i < 256; i++)
-                MEM16(r + (c * 256 + i) * 2) = (uint16_t)(i << 8);
-    }
-    RET(0 /* DD_OK */, 3);
-}
-static void gamma_SetGammaControl(void) { RET(0 /* DD_OK */, 3); }
-static const win32hle_shim g_gamma_vt[] = {
-    { "IDirectDrawGammaControl::QueryInterface", gamma_QueryInterface },
-    { "IDirectDrawGammaControl::AddRef",         gamma_AddRef },
-    { "IDirectDrawGammaControl::Release",        gamma_Release },
-    { "IDirectDrawGammaControl::GetGammaControl", gamma_GetGammaControl },
-    { "IDirectDrawGammaControl::SetGammaControl", gamma_SetGammaControl },
-    { 0, 0 }
-};
-static uint32_t surface_qi_hook(uint32_t surface, const uint8_t *iid) {
-    if (memcmp(iid, IID_IDirectDrawGammaControl, 16)) return 0;
-    {   static uint32_t vt;
-        if (!vt) vt = hle_com_vtable(g_gamma_vt);
-        return hle_com_new(vt, 8);
-    }
-}
 
 /* ---- GTA2's own answers ----------------------------------------------- */
 
@@ -305,6 +266,8 @@ static void gta2_registry_seed(void) {
      * --res, else the menu's (gta2-macos.ini), else 1920x1080. */
     hle_reg_set_dword(0x80000002u, "SOFTWARE\\DMA Design Ltd\\GTA2\\Screen", "full_width", (uint32_t)g_rm.res_w);
     hle_reg_set_dword(0x80000002u, "SOFTWARE\\DMA Design Ltd\\GTA2\\Screen", "full_height", (uint32_t)g_rm.res_h);
+    if (g_gamma_setting)
+        hle_reg_set_dword(0x80000002u, "SOFTWARE\\DMA Design Ltd\\GTA2\\Screen", "gamma", (uint32_t)g_gamma_setting);
     /* "3D Sound", the GTA2 Manager's box: the world's sounds through Miles'
      * DirectSound3D provider (gta_mss.c's, in software) -- positioned,
      * fading with distance -- rather than the thinner stereo fallback. */
@@ -340,6 +303,47 @@ void recomp_trace_enter(uint32_t va) {
     if (s_calltrace) { fprintf(s_calltrace, "%u %08X\n", (unsigned)(uintptr_t)pthread_self() & 0xffffu, va); }
 }
 
+/* gbh's screen table (d3ddll's MakeScreenTable: a row pointer per screen
+ * line) lives here, relocated by tools/patch_gen_gta2.py: its own room in
+ * d3ddll ends at 1710 lines, where the lights table begins. A line each up to
+ * GTA2_MAX_RES; --res and the menu's size are held to that. */
+#define GTA2_MAX_RES 8192
+uint32_t g_gta2_screen_table;
+extern int g_gta2_ws;                    /* gta2_widescreen.c */
+extern int g_gta2_fps;                   /* gta2_fps.c */
+static const char *g_hd_pack;            /* --hd-pack: a compiled HD pack (gta2_hd.c) */
+static int g_preset_arg = -1;            /* --preset; else GTA2_PRESET, else F10's Picture */
+static int g_aa_arg = -1;                /* --aa; else F10's Anti-aliasing */
+static const char *g_lut_arg;            /* --lut FILE.cube[:strength] or GTA2_LUT */
+static const char *g_bloom_arg;          /* --bloom STRENGTH[:THRESHOLD] or GTA2_BLOOM */
+static int g_scaler_arg = -1;            /* --scaler off|lanczos|metalfx or GTA2_SCALER; else F10's Resampling */
+extern int gta_menu_gta2_scaler(void);
+extern void gta_menu_gta2_set_scaler(int mode);
+static double g_ui_arg = 0;              /* --ui-scale 0.5..1.5 or GTA2_UI_SCALE */
+extern void gta2_ui_scale_set(double u);
+static double g_view_arg = 0;            /* --view 1.0..1.5 or GTA2_VIEW; else F10's View */
+extern void gta2_view_set(double v);
+extern int gta_menu_gta2_view(void);
+extern void gta_menu_gta2_set_view(int pct);
+static const char *g_ao_arg;             /* --ao STRENGTH[:RADIUS] or GTA2_AO; else the picture preset's */
+static int g_shadows_arg = -1;           /* --shadows soft|original or GTA2_SHADOWS; else the picture preset's */
+static int g_lighting_arg = -1;          /* --lighting vertex|pixel or GTA2_LIGHTING; else the picture preset's */
+extern int gta_menu_gta2_aa(void);
+extern void gta_menu_gta2_set_aa(int on);
+extern int gta_menu_gta2_picture(void);
+extern void gta_menu_gta2_set_picture(int p);
+int gta2_hd_start(const char *dir);
+void gta2_hd_report(void);
+void gta2_lighting_report(void);
+int gta2_hd_texture(struct surf *s, int *w, int *h, const uint32_t **argb, const uint8_t **keyed);
+void gta2_hd_forget(struct surf *s);
+int gta2_widescreen_start(void);
+void gta2_tile_report(void);
+void gta2_ws_selftest_report(void);
+int gta2_replay_start(void);
+int gta2_replay_shot_due(uint32_t *tick);
+void gta2_replay_write_shot(uint32_t tick, const uint8_t *px, int w, int h, int pitch, int bpp);
+
 /* ---- faults and the watchdog ------------------------------------------ */
 
 static void report(const char *why) {
@@ -368,6 +372,9 @@ static void report(const char *why) {
 static void on_fault(int sig, siginfo_t *si, void *uc) {
     static volatile int once;
     (void)uc;
+    /* A locked surface's guarded pixels (d3d_metal.m's lazy locks): brought
+     * down from the GPU, and the access goes ahead. */
+    if ((sig == SIGBUS || sig == SIGSEGV) && hle_metal_fault(si->si_addr)) return;
     if (__sync_lock_test_and_set(&once, 1)) _exit(3);
     char why[96];
     snprintf(why, sizeof why, "fault: signal %d, address %p", sig, si->si_addr);
@@ -397,6 +404,25 @@ static uint32_t checksum(const uint8_t *px, int w, int h, int pitch, int bpp) {
     return sum;
 }
 
+/* Optional validation capture at the presentation boundary, after gamma.
+ * The normal GTA_SHOTS path remains the unmodified guest framebuffer. */
+static void capture_presented(const uint8_t *px, int w, int h, int pitch, int bpp) {
+    static uint32_t next;
+    static long frame;
+    uint32_t tick;
+    if (bpp != 8 && gta2_replay_shot_due(&tick)) gta2_replay_write_shot(tick, px, w, h, pitch, bpp);   /* GTA2_TICK_SHOTS */
+    uint32_t now = hle_ticks_ms();
+    if ((int32_t)(now - next) < 0) return;
+    next = now + 3333;
+    const uint32_t *pal = NULL;
+    if (bpp == 8) {
+        const uint8_t *raw;
+        int rw, rh, rp, rb;
+        hle_dd_frame(&raw, &rw, &rh, &rp, &rb, &pal, NULL);
+    }
+    gta_shoot(px, w, h, pitch, bpp, pal, frame++);
+}
+
 #define QUIT_GRACE_S 3
 static void *quit_grace(void *arg) {
     (void)arg;
@@ -416,6 +442,77 @@ static int quit_watch(void *ud, SDL_Event *e) {
     return 1;
 }
 
+static uint16_t diagnostic_host_keys(void) {
+    static const unsigned keys[12] = {0x26,0x28,0x25,0x27,0xA2,0x0D,0x20,0x5A,0x58,0x09,0xA4,0xA1};
+    uint16_t mask = 0;
+    for (int i = 0; i < 12; i++) if (hle_input_vk(keys[i]) & 0x80) mask |= 1u << i;
+    return mask;
+}
+
+/* Audit mode only: scripted keys enter through the HLE API, while SDL input
+ * from a physical keyboard/mouse must not mix with a reproducibility run.
+ * Window close/focus/resize events still work. Normal play never installs it. */
+static int scripted_input_filter(void *unused, SDL_Event *event) {
+    (void)unused;
+    switch (event->type) {
+    case SDL_KEYDOWN: case SDL_KEYUP: case SDL_TEXTINPUT: case SDL_TEXTEDITING:
+    case SDL_MOUSEMOTION: case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEWHEEL:
+        return 0;
+    default: return 1;
+    }
+}
+
+/* Window tests (a key script's host-fullscreen, host-windowed,
+ * host-size=WxH): the script's thread asks, the video thread does it in the
+ * pump, and the window's state is logged a moment later (macOS animates
+ * full screen into its own Space). Logged at start too, once it exists. */
+static volatile int g_win_req, g_win_req_w, g_win_req_h;
+static uint32_t g_win_report_at;
+static const char *g_win_why = "start";
+static void host_command(const char *cmd) {
+    int w, h;
+    if (!strcasecmp(cmd, "fullscreen")) g_win_req = 1;
+    else if (!strcasecmp(cmd, "windowed")) g_win_req = 2;
+    else if (sscanf(cmd, "size=%dx%d", &w, &h) == 2 && w >= 320 && h >= 240) g_win_req_w = w, g_win_req_h = h, g_win_req = 3;
+    else fprintf(stderr, "[window] no host command '%s'\n", cmd);
+}
+static void window_report(const char *why) {
+    SDL_Window *win = hle_screen_sdl_window();
+    SDL_Renderer *ren = win ? SDL_GetRenderer(win) : NULL;
+    if (!win || !ren) return;
+    int ww = 0, wh = 0, pw = 0, ph = 0, d = SDL_GetWindowDisplayIndex(win);
+    SDL_GetWindowSize(win, &ww, &wh);
+    SDL_GetRendererOutputSize(ren, &pw, &ph);
+    SDL_DisplayMode dm = { 0 };
+    SDL_GetCurrentDisplayMode(d, &dm);
+    uint32_t f = SDL_GetWindowFlags(win);
+    SDL_Rect use = { 0 };
+    SDL_GetDisplayUsableBounds(d, &use);
+    fprintf(stderr, "[window] %s: %s, %dx%d points, %dx%d pixels, display %d %dx%d at %d Hz, %s presentation; "
+            "usable %dx%d, top inset %d\n", why,
+            (f & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP ? "fullscreen" : "windowed",
+            ww, wh, pw, ph, d, dm.w, dm.h, dm.refresh_rate, gta2_present_direct() ? "direct" : "memory",
+            use.w, use.h, gta2_display_top_inset());
+}
+static void window_pump(uint32_t now) {
+    int req = g_win_req;
+    if (req) {
+        g_win_req = 0;
+        SDL_Window *win = hle_screen_sdl_window();
+        if (req == 1) hle_screen_fullscreen(1), g_win_why = "host-fullscreen";
+        else if (req == 2) hle_screen_fullscreen(0), g_win_why = "host-windowed";
+        else if (win) {
+            if ((SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP)
+                hle_screen_fullscreen(0);                /* a size is for a window */
+            SDL_SetWindowSize(win, g_win_req_w, g_win_req_h);
+            g_win_why = "host-size";
+        }
+        g_win_report_at = now + 2500;
+        if (!g_win_report_at) g_win_report_at = 1;
+    }
+    if (g_win_report_at && (int32_t)(now - g_win_report_at) >= 0) { g_win_report_at = 0; window_report(g_win_why); }
+}
+
 static void frame_pump(void) {
     static int watching;
     if (!watching && SDL_WasInit(SDL_INIT_EVENTS)) { SDL_AddEventWatch(quit_watch, NULL); watching = 1; }
@@ -424,13 +521,28 @@ static void frame_pump(void) {
     const uint32_t *pal;
     int w, h, pitch, bpp;
     hle_screen_pump();
-    gta_pad_pump();                      /* the game does not poll SDL: the pad is read here */
+    if (!g_scripted_input_only) gta_pad_pump();
     uint32_t now = hle_ticks_ms();
+    static int reported;
+    if (!reported && hle_screen_sdl_window()) reported = 1, g_win_report_at = now + 1000;
+    window_pump(now);
+    gta2_present_preset(gta_menu_gta2_picture());   /* F10's Picture, at once (no-op unless it changed) */
+    gta2_present_aa(gta_menu_gta2_aa());
+    gta2_present_scaler(gta_menu_gta2_scaler());
+    gta2_view_set(gta_menu_gta2_view() / 100.0);      /* F10's View, at once */
+    static uint32_t tiles_at;
+    if ((int32_t)(now - tiles_at) >= 0) tiles_at = now + 10000, gta2_tile_report(), gta2_ws_selftest_report(), gta2_hd_report(), gta2_lighting_report(),
+                                                    gta2_present_scale_report();
+    gta2_diagnostics_pump(now);
     if ((int32_t)(now - next) < 0 || !hle_dd_frame(&px, &w, &h, &pitch, &bpp, &pal, NULL)) return;
     next = now + 3333;
-    fprintf(stderr, "[host] frame %ld checksum %08X (%dx%dx%d)\n",
-            g_shown, checksum(px, w, h, pitch, bpp), w, h, bpp);
-    gta_shoot(px, w, h, pitch, bpp, pal, g_shown++);
+    if (gta2_present_direct())                       /* memory holds no picture to sum */
+        fprintf(stderr, "[host] frame %ld on the GPU (%dx%dx%d)\n", g_shown, w, h, bpp);
+    else
+        fprintf(stderr, "[host] frame %ld checksum %08X (%dx%dx%d)\n",
+                g_shown, checksum(px, w, h, pitch, bpp), w, h, bpp);
+    if (!g_capture_presented) gta_shoot(px, w, h, pitch, bpp, pal, g_shown);
+    g_shown++;
 }
 
 /* ---- main -------------------------------------------------------------- */
@@ -460,17 +572,70 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--mute")) hle_dsound_set_master(0.0f);
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = argv[++i];
         else if (!strcmp(argv[i], "--res") && i + 1 < argc) {
-            if (sscanf(argv[++i], "%dx%d", &g_res_w, &g_res_h) != 2 || g_res_w < 640 || g_res_h < 480) {
-                fprintf(stderr, "--res WxH, at least 640x480 (the original)\n");
+            if (sscanf(argv[++i], "%dx%d", &g_res_w, &g_res_h) != 2 || g_res_w < 640 || g_res_h < 480 ||
+                g_res_w > GTA2_MAX_RES || g_res_h > GTA2_MAX_RES) {
+                fprintf(stderr, "--res WxH, from 640x480 (the original) to %dx%d\n", GTA2_MAX_RES, GTA2_MAX_RES);
                 return 1;
             }
+        }
+        else if (!strcmp(argv[i], "--widescreen")) g_gta2_ws = 1;   /* Hor+ (gta2_widescreen.c) */
+        else if (!strcmp(argv[i], "--ui-scale") && i + 1 < argc) {   /* the HUD's size: 0.5 .. 1.5 of the original's */
+            char *end;
+            g_ui_arg = strtod(argv[++i], &end);
+            if (*end || !(g_ui_arg >= 0.5 && g_ui_arg <= 1.5)) { fprintf(stderr, "--ui-scale 0.5 .. 1.5 (1.0 the original)\n"); return 1; }
+        }
+        else if (!strcmp(argv[i], "--view") && i + 1 < argc) {   /* the camera further back: 1.0 (original) .. 1.5 */
+            char *end;
+            g_view_arg = strtod(argv[++i], &end);
+            if (*end || !(g_view_arg >= 1.0 && g_view_arg <= 1.5)) { fprintf(stderr, "--view 1.0 (the original) .. 1.5\n"); return 1; }
+        }
+        else if (!strcmp(argv[i], "--hd-pack") && i + 1 < argc) g_hd_pack = argv[++i];   /* gta2_hd.c */
+        else if (!strcmp(argv[i], "--aa") && i + 1 < argc) {        /* off, fxaa or smaa */
+            const char *v = argv[++i];
+            g_aa_arg = !strcmp(v, "off") ? 0 : !strcmp(v, "fxaa") ? 1 : !strcmp(v, "smaa") ? 2 : -1;
+            if (g_aa_arg < 0) { fprintf(stderr, "--aa off, fxaa or smaa\n"); return 1; }
+        }
+        else if (!strcmp(argv[i], "--lut") && i + 1 < argc) g_lut_arg = argv[++i];   /* FILE.cube[:strength] */
+        else if (!strcmp(argv[i], "--bloom") && i + 1 < argc) g_bloom_arg = argv[++i];   /* 0..2[:0..1] */
+        else if (!strcmp(argv[i], "--scaler") && i + 1 < argc) {   /* the frame resampled to the shown size */
+            g_scaler_arg = gta2_present_scaler_of(argv[++i]);
+            if (g_scaler_arg < 0) { fprintf(stderr, "--scaler off, lanczos or metalfx\n"); return 1; }
+        }
+        else if (!strcmp(argv[i], "--ao") && i + 1 < argc) g_ao_arg = argv[++i];   /* 0..1[:0.25..3] */
+        else if (!strcmp(argv[i], "--shadows") && i + 1 < argc) {   /* sprites' shadows: soft edge or the original */
+            const char *v = argv[++i];
+            if (strcmp(v, "soft") && strcmp(v, "original")) { fprintf(stderr, "--shadows soft or original\n"); return 1; }
+            g_shadows_arg = !strcmp(v, "soft");
+        }
+        else if (!strcmp(argv[i], "--lighting") && i + 1 < argc) {   /* d3ddll's lights at corners or per pixel */
+            const char *v = argv[++i];
+            if (strcmp(v, "vertex") && strcmp(v, "pixel")) { fprintf(stderr, "--lighting vertex or pixel\n"); return 1; }
+            g_lighting_arg = !strcmp(v, "pixel");
+        }
+        else if (!strcmp(argv[i], "--preset") && i + 1 < argc) {   /* picture: classic, enhanced, remastered */
+            g_preset_arg = gta2_present_preset_of(argv[++i]);
+            if (g_preset_arg < 0) { fprintf(stderr, "--preset classic, enhanced or remastered\n"); return 1; }
+        }
+        else if (!strcmp(argv[i], "--fps") && i + 1 < argc) {      /* 60/120 interpolated (gta2_fps.c) */
+            g_gta2_fps = atoi(argv[++i]);
+            if (g_gta2_fps != 30 && g_gta2_fps != 60 && g_gta2_fps != 120) { fprintf(stderr, "--fps 30, 60 or 120\n"); return 1; }
+        }
+        else if (!strcmp(argv[i], "--gamma") && i + 1 < argc) {
+            char *end;
+            errno = 0;
+            double value = strtod(argv[++i], &end);
+            if (end == argv[i] || *end || errno || !isfinite(value) || value < 0.5 || value > 3.0) {
+                fprintf(stderr, "--gamma 0.5..3.0 (1.0 is original; rounded to tenths)\n");
+                return 1;
+            }
+            g_gamma_setting = (int)lround(value * 10.0);
         }
         else if (!strcmp(argv[i], "--game") && i + 1 < argc) game = argv[++i];
         else if (!strcmp(argv[i], "--watchdog") && i + 1 < argc) g_watchdog_s = (unsigned)strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--autotap") && i + 1 < argc) g_autotap = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace")) win32hle_trace = 1;
         else {
-            printf("usage: gta2 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer] [--res WxH]\n"
+            printf("usage: gta2 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer] [--res WxH] [--widescreen] [--view 1.0..1.5] [--ui-scale 0.5..1.5] [--fps 30|60|120] [--hd-pack DIR] [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--lut FILE.cube[:0..1]] [--bloom 0..2[:0..1]] [--lighting vertex|pixel] [--shadows soft|original] [--ao 0..1[:blocks]] [--scaler off|lanczos|metalfx] [--gamma 0.5..3.0]\n"
                    "            [--game DIR] [--mute] [--watchdog S] [--trace]\n"
                    "\n"
                    "--game DIR is the game's install folder (default ./gta2-game/extracted).\n");
@@ -494,7 +659,7 @@ int main(int argc, char **argv) {
 
     signal(SIGPIPE, SIG_IGN);
     {
-        static uint8_t alt[1 << 16];
+        static uint8_t alt[1 << 20];           /* a lazy lock's fault draws on Metal from here */
         stack_t ss = { .ss_sp = alt, .ss_size = sizeof alt };
         sigaltstack(&ss, NULL);
         struct sigaction sa;
@@ -548,26 +713,137 @@ int main(int argc, char **argv) {
     g_rm.res_w = 1920, g_rm.res_h = 1080;   /* the default, as GTA1's here */
     gta_menu_start_gta2();               /* gta2-macos.ini's settings, and F10 */
     if (g_res_w) g_rm.res_w = g_res_w, g_rm.res_h = g_res_h;   /* --res wins, this run */
+    if (g_rm.res_w > GTA2_MAX_RES || g_rm.res_h > GTA2_MAX_RES || g_rm.res_w < 640 || g_rm.res_h < 480)
+        g_rm.res_w = 1920, g_rm.res_h = 1080;
+    hle_dd_extra_mode_w = g_rm.res_w, hle_dd_extra_mode_h = g_rm.res_h;   /* offered even if not a usual size */
+    void *rows = hle_alloc(GTA2_MAX_RES * 4);
+    if (!rows) { fprintf(stderr, "no guest memory for gbh's screen table\n"); return 1; }
+    g_gta2_screen_table = hle_va(rows);
+    extern int gta_menu_gta2_widescreen(void);
+    if (getenv("GTA2_WIDESCREEN") || gta_menu_gta2_widescreen()) g_gta2_ws = 1;   /* also F10's Widescreen */
+    if (gta2_widescreen_start() != 0) { fprintf(stderr, "no guest memory for the widescreen bounds\n"); return 1; }
+    if (gta2_replay_start() != 0) return 1;
+    if (!g_hd_pack) g_hd_pack = getenv("GTA2_HD_PACK");
+    if (g_hd_pack) {
+        if (gta2_hd_start(g_hd_pack) != 0) return 1;
+        hle_metal_texture_hook = gta2_hd_texture;
+        hle_metal_free_hook = gta2_hd_forget;
+    }
     fprintf(stderr, "[host] GTA2 at %dx%d (--res, or F10's Resolution for the next start)\n", g_rm.res_w, g_rm.res_h);
     gta2_registry_seed();                /* the Manager's settings: renderer, 3D sound, resolution */
     /* Direct3D on the GPU (win32hle's d3d_metal.m) unless GTA2_SOFTWARE_D3D:
      * at 1080p the software rasteriser fills ~18 frames a second, not 30.
      * Without a Metal device it falls back to software by itself. */
+    {   extern int gta_menu_gta2_fps(void);   /* F10's Frame rate, unless --fps said */
+        static int from_cli = -1;
+        if (from_cli < 0) from_cli = g_gta2_fps != 30;
+        if (!from_cli && gta_menu_gta2_fps() > 30) g_gta2_fps = gta_menu_gta2_fps(); }
+    if (getenv("GTA2_FPS")) {
+        int f = atoi(getenv("GTA2_FPS"));
+        if (f == 60 || f == 120) g_gta2_fps = f;
+    }
+    if (g_gta2_fps > 30) {               /* the presenter paces flips to this rate, not its default 60 */
+        char v[8];
+        snprintf(v, sizeof v, "%d", g_gta2_fps);
+        setenv("HLE_MAX_FPS", v, 1);
+        fprintf(stderr, "[fps] %d frames a second, the logic at 30: extra frames blended between ticks\n", g_gta2_fps);
+        /* A frame is 16 or 8 ms here: the presenter shows the newest frame
+         * that is ready rather than waiting for the GPU (at 30 it waits, for
+         * the frame of the tick itself). */
+        hle_metal_wait_latest = 0;
+    }
     if (!getenv("GTA2_SOFTWARE_D3D")) hle_d3d_metal_enable();
+    /* Locks guard GPU-held pixels instead of reading them back at once
+     * (d3d_metal.m); GTA2_EAGER_LOCKS reads them back, for comparisons. */
+    hle_metal_lazy_locks = !getenv("GTA2_EAGER_LOCKS");
+    if (!hle_metal_lazy_locks) fprintf(stderr, "[host] locks read the GPU's pixels back at once (GTA2_EAGER_LOCKS)\n");
     if (scale && !hle_screen_scale(scale))
         fprintf(stderr, "[host] no scaling \"%s\": sharp, smooth, crt, nearest or integer\n", scale);
     int full = g_fullscreen > 0 || (g_fullscreen < 0 && g_rm.fullscreen);
     if (hle_screen_open("Grand Theft Auto 2", full, g_headless) != 0) return 1;
+    g_scripted_input_only = getenv("GTA2_SCRIPTED_INPUT_ONLY") != NULL;
+    if (g_scripted_input_only) {
+        SDL_SetEventFilter(scripted_input_filter, NULL);
+        hle_screen_confine(0);
+        fprintf(stderr, "[host] audit input: GTA_KEYS only; physical input ignored in this process\n");
+    }
     hle_set_pump_hook(frame_pump);
     gta_pad_profile_gta2();              /* a controller on GTA2's keys */
-    gta_pad_start();
-    hle_dd_surface_qi_hook = surface_qi_hook;   /* dmavideo's gamma on the primary */
+    if (!g_scripted_input_only) gta_pad_start();
+    gta2_gamma_start();                 /* display ramp; never changes guest pixels */
+    if (g_preset_arg < 0 && getenv("GTA2_PRESET")) g_preset_arg = gta2_present_preset_of(getenv("GTA2_PRESET"));
+    if (g_preset_arg >= 0) gta_menu_gta2_set_picture(g_preset_arg);   /* this run's (the pump applies it), and F10 shows it */
+    if (g_aa_arg >= 0) gta_menu_gta2_set_aa(g_aa_arg);
+    if (!g_ui_arg && getenv("GTA2_UI_SCALE")) g_ui_arg = atof(getenv("GTA2_UI_SCALE"));
+    if (g_ui_arg) {
+        if (!(g_ui_arg >= 0.5 && g_ui_arg <= 1.5)) { fprintf(stderr, "GTA2_UI_SCALE 0.5 .. 1.5\n"); return 1; }
+        gta2_ui_scale_set(g_ui_arg);
+        fprintf(stderr, "[hud] scale %.2f of the original's, kept at the screen's edges\n", g_ui_arg);
+    }
+    if (!g_view_arg && getenv("GTA2_VIEW")) g_view_arg = atof(getenv("GTA2_VIEW"));
+    if (g_view_arg) {                    /* this run's (the pump applies it); F10 checks it when it is one of its steps */
+        if (!(g_view_arg >= 1.0 && g_view_arg <= 1.5)) { fprintf(stderr, "GTA2_VIEW 1.0 .. 1.5\n"); return 1; }
+        gta_menu_gta2_set_view((int)(g_view_arg * 100 + 0.5));
+        fprintf(stderr, "[view] the camera %.2fx further back: more of the city counts as on screen\n", g_view_arg);
+    }
+    if (gta2_diagnostics_start(diagnostic_host_keys) != 0) return 1;
+    g_capture_presented = getenv("GTA2_CAPTURE_PRESENTED") != NULL || getenv("GTA2_TICK_SHOTS") != NULL;
+    if (g_capture_presented) hle_screen_frame_hook = capture_presented;
+    /* Frames stay on the GPU (gta2_present_hle.m), except for GTA_SHOTS of
+     * the guest's own framebuffer, which reads them from memory. */
+    if (getenv("GTA_SHOTS") && !g_capture_presented)
+        fprintf(stderr, "[present] GTA_SHOTS records memory's frames: frames through memory\n");
+    else if (gta2_present_start(g_capture_presented ? capture_presented : NULL, 3333) != 0)
+        fprintf(stderr, "[present] frames through memory\n");
+    if (!g_lut_arg) g_lut_arg = getenv("GTA2_LUT");
+    if (g_lut_arg) {                     /* FILE.cube, or FILE.cube:0.5 for half strength */
+        char path[1024];
+        snprintf(path, sizeof path, "%s", g_lut_arg);
+        float strength = 1;
+        char *colon = strrchr(path, ':');
+        if (colon && colon > path + 1) { strength = (float)atof(colon + 1); *colon = 0; }
+        if (gta2_present_load_lut(path, strength) != 0) return 1;
+    }
+    if (g_lighting_arg < 0 && getenv("GTA2_LIGHTING")) g_lighting_arg = !strcmp(getenv("GTA2_LIGHTING"), "pixel");
+    if (g_lighting_arg >= 0) gta2_present_lighting(g_lighting_arg);
+    if (g_shadows_arg < 0 && getenv("GTA2_SHADOWS")) g_shadows_arg = !strcmp(getenv("GTA2_SHADOWS"), "soft");
+    if (g_shadows_arg >= 0) gta2_present_shadows(g_shadows_arg);
+    if (!g_ao_arg) g_ao_arg = getenv("GTA2_AO");
+    if (g_ao_arg) {                      /* strength, or strength:radius in blocks */
+        char *end;
+        double s = strtod(g_ao_arg, &end), r = -1;
+        if (*end == ':') r = strtod(end + 1, &end);
+        if (end == g_ao_arg || *end || !isfinite(s) || s < 0 || s > 1 || (r != -1 && (!isfinite(r) || r < 0.25 || r > 3))) {
+            fprintf(stderr, "--ao 0..1 (0 off), or 0..1:0.25..3 with the radius in blocks\n");
+            return 1;
+        }
+        gta2_present_ao((float)s, (float)r);
+    }
+    if (g_scaler_arg < 0 && getenv("GTA2_SCALER")) {
+        g_scaler_arg = gta2_present_scaler_of(getenv("GTA2_SCALER"));
+        if (g_scaler_arg < 0) { fprintf(stderr, "GTA2_SCALER off, lanczos or metalfx\n"); return 1; }
+    }
+    if (g_scaler_arg >= 0) gta_menu_gta2_set_scaler(g_scaler_arg);   /* this run's (the pump applies it), and F10 shows it */
+    if (gta_menu_gta2_scaler() && !gta2_present_direct())
+        fprintf(stderr, "[present] scaler: needs frames on the GPU (Metal Direct3D, direct presentation): SDL scales them\n");
+    if (!g_bloom_arg) g_bloom_arg = getenv("GTA2_BLOOM");
+    if (g_bloom_arg) {                   /* strength, or strength:threshold */
+        char *end;
+        double s = strtod(g_bloom_arg, &end), t = -1;
+        if (*end == ':') t = strtod(end + 1, &end);
+        if (end == g_bloom_arg || *end || !isfinite(s) || s < 0 || s > 2 || (t != -1 && (!isfinite(t) || t < 0 || t > 1))) {
+            fprintf(stderr, "--bloom 0..2 (0 off), or 0..2:0..1 with the threshold\n");
+            return 1;
+        }
+        gta2_present_bloom((float)s, (float)t);
+    }
 
     if (g_watchdog_s) {
         pthread_t t;
         pthread_create(&t, NULL, watchdog, NULL);
         pthread_detach(t);
     }
+    gta_keys_host_hook = host_command;   /* host-fullscreen, host-windowed, host-size=WxH */
     gta_keys_start(g_autotap);
     printf("  entering 0x%08X\n\n", entry_va);
     fflush(stdout);

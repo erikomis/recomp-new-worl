@@ -23,7 +23,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -40,9 +40,38 @@ static int k_views[] = { 100, 90, 75, 60, 45 };
 
 static char g_ini[PATH_MAX];
 static int g_muted;
+static int g_wide;                      /* GTA2: Hor+ widescreen, for the next start */
 static int g_gta2;                     /* GTA2's menu: its own ini, no remaster view */
+int gta_menu_gta2_widescreen(void) { return g_gta2 && g_wide; }
+static int g_fps = 30;                  /* GTA2: frames a second, for the next start */
+static const int k_fps[3] = { 30, 60, 120 };
+int gta_menu_gta2_fps(void) { return g_gta2 ? g_fps : 30; }
+static int g_pic;                       /* GTA2: picture preset, at once */
+static const char *const k_pic[3] = { "Classic", "Enhanced", "Remastered" };
+int gta_menu_gta2_picture(void) { return g_gta2 ? g_pic : 0; }
+void gta_menu_gta2_set_picture(int p) { if (p >= 0 && p < 3) g_pic = p; }
+static int g_aa;                        /* GTA2: anti-aliasing, at once: 0 off, 1 FXAA, 2 SMAA */
+static const char *const k_aa[] = { "off", "fxaa", "smaa" };
+static const char *const k_aa_label[] = { "Off", "FXAA", "SMAA 1x" };
+static hle_menu_item_t g_aam[3];
+int gta_menu_gta2_aa(void) { return g_gta2 ? g_aa : 0; }
+void gta_menu_gta2_set_aa(int mode) { if (mode >= 0 && mode < 3) g_aa = mode; }
 
-static hle_menu_item_t g_main[7], g_scale[SCALE_COUNT], g_res[NRES], g_view[5], g_sound[2];
+static hle_menu_item_t g_sclm[3];
+static int g_scl;                       /* GTA2: the frame resampled to the shown size (gta2_present_scaler) */
+static const char *const k_scl[] = { "off", "lanczos", "metalfx" };
+static const char *const k_scl_label[] = { "Off (the scaling above)", "Lanczos", "MetalFX (when enlarging)" };
+int gta_menu_gta2_scaler(void) { return g_gta2 ? g_scl : 0; }
+void gta_menu_gta2_set_scaler(int m) { if (m >= 0 && m < 3) g_scl = m; }
+/* GTA2: the camera further back (gta2_widescreen.c's --view), at once. */
+static const int k_gview[] = { 100, 115, 130, 150 };
+static int g_gview = 100;
+static hle_menu_item_t g_gviewm[4];
+static char g_gview_label[4][32];
+int gta_menu_gta2_view(void) { return g_gta2 ? g_gview : 100; }
+void gta_menu_gta2_set_view(int pct) { if (pct >= 100 && pct <= 150) g_gview = pct; }   /* --view too: any step */
+static hle_menu_item_t g_main[14], g_scale[SCALE_COUNT], g_res[NRES], g_view[5], g_sound[2], g_fpsm[3], g_picm[3];
+static char g_fps_label[3][24];
 static char g_res_label[NRES][40], g_view_label[5][24];
 
 /* ---- the ini (gta-macos.ini beside the program) ------------------------ */
@@ -116,6 +145,12 @@ static void save_all(void) {
         ini_set("game", "view", v);
     }
     ini_set("sound", "mute", g_muted ? "1" : "0");
+    if (g_gta2) ini_set("game", "widescreen", g_wide ? "1" : "0");
+    if (g_gta2) { snprintf(v, sizeof v, "%d", g_gview); ini_set("game", "camera", v); }
+    if (g_gta2) { snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v); }
+    if (g_gta2) ini_set("present", "picture", k_pic[g_pic]);
+    if (g_gta2) ini_set("present", "aa", k_aa[g_aa]);
+    if (g_gta2) ini_set("present", "scaler", k_scl[g_scl]);
 }
 
 /* ---- the menu ----------------------------------------------------------- */
@@ -136,6 +171,12 @@ static void menu_chosen(int id) {
         g_rm.res_h = k_res[id - ID_RES].h;
     }
     else if (id >= ID_VIEW && id < ID_VIEW + 5) g_rm.view = k_views[id - ID_VIEW];
+    else if (id == ID_WIDE) g_wide = !g_wide;
+    else if (id >= ID_GVIEW && id < ID_GVIEW + 4) g_gview = k_gview[id - ID_GVIEW];
+    else if (id >= ID_FPS && id < ID_FPS + 3) g_fps = k_fps[id - ID_FPS];
+    else if (id >= ID_PIC && id < ID_PIC + 3) g_pic = id - ID_PIC;
+    else if (id >= ID_AA && id < ID_AA + 3) g_aa = id - ID_AA;
+    else if (id >= ID_SCL && id < ID_SCL + 3) g_scl = id - ID_SCL;
     else if (id == ID_SOUND) {
         g_muted = !g_muted;
         mixer_set_master_volume(g_muted ? 0 : 127);
@@ -178,6 +219,34 @@ static void menu_open(void) {
     g_main[n].label = "View"; g_main[n].hint = "zoom";
     g_main[n].sub = g_view, g_main[n].nsub = 5, g_main[n].id = 0, n++;
     }
+    if (g_gta2) {   /* more world at the sides, past 4:3; it widens what the game counts as on screen */
+        g_main[n].label = "Widescreen (Hor+)"; g_main[n].hint = "next start";
+        g_main[n].id = ID_WIDE, g_main[n].checked = g_wide, n++;
+        for (int k = 0; k < 4; k++) {   /* more of the city around the player; like Widescreen, more counts as on screen */
+            snprintf(g_gview_label[k], sizeof g_gview_label[k], k ? "%d%%" : "%d%% (original)", k_gview[k]);
+            g_gviewm[k].label = g_gview_label[k], g_gviewm[k].id = ID_GVIEW + k, g_gviewm[k].checked = g_gview == k_gview[k];
+        }
+        g_main[n].label = "View"; g_main[n].hint = "camera distance";
+        g_main[n].sub = g_gviewm, g_main[n].nsub = 4, g_main[n].id = 0, n++;
+        for (int k = 0; k < 3; k++) {   /* above 30, frames blended between the 30 Hz ticks */
+            snprintf(g_fps_label[k], sizeof g_fps_label[k], k ? "%d (blended)" : "%d (original)", k_fps[k]);
+            g_fpsm[k].label = g_fps_label[k], g_fpsm[k].id = ID_FPS + k, g_fpsm[k].checked = g_fps == k_fps[k];
+        }
+        g_main[n].label = "Frame rate"; g_main[n].hint = "next start";
+        g_main[n].sub = g_fpsm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+        for (int k = 0; k < 3; k++)   /* Classic: the original picture; the others add effects */
+            g_picm[k].label = k_pic[k], g_picm[k].id = ID_PIC + k, g_picm[k].checked = g_pic == k;
+        g_main[n].label = "Picture"; g_main[n].hint = NULL;
+        g_main[n].sub = g_picm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+        for (int k = 0; k < 3; k++)
+            g_aam[k].label = k_aa_label[k], g_aam[k].id = ID_AA + k, g_aam[k].checked = g_aa == k;
+        g_main[n].label = "Anti-aliasing"; g_main[n].hint = NULL;
+        g_main[n].sub = g_aam, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+        for (int k = 0; k < 3; k++)   /* on the GPU, to the size shown: supersampling's downsample, or MetalFX */
+            g_sclm[k].label = k_scl_label[k], g_sclm[k].id = ID_SCL + k, g_sclm[k].checked = g_scl == k;
+        g_main[n].label = "Resampling"; g_main[n].hint = NULL;
+        g_main[n].sub = g_sclm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+    }
     g_sound[0].label = "On",  g_sound[0].id = ID_SOUND, g_sound[0].checked = !g_muted;
     g_sound[1].label = "Muted", g_sound[1].id = ID_SOUND, g_sound[1].checked = g_muted;
     g_main[n].label = "Sound"; g_main[n].hint = NULL;
@@ -216,6 +285,19 @@ void gta_menu_start(void) {
         if (!g_gta2 && ini_get("game", "view", v, sizeof v)) {
             int z = atoi(v);
             if (z >= 25 && z <= 100) g_rm.view = z;
+        }
+        if (g_gta2 && ini_get("game", "widescreen", v, sizeof v)) g_wide = !strcmp(v, "1");
+        if (g_gta2 && ini_get("game", "camera", v, sizeof v)) gta_menu_gta2_set_view(atoi(v));
+        if (g_gta2 && ini_get("present", "fxaa", v, sizeof v)) g_aa = !strcmp(v, "1");   /* the older key */
+        if (g_gta2 && ini_get("present", "aa", v, sizeof v))
+            for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_aa[k])) g_aa = k;
+        if (g_gta2 && ini_get("present", "scaler", v, sizeof v))
+            for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_scl[k])) g_scl = k;
+        if (g_gta2 && ini_get("present", "picture", v, sizeof v))
+            for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_pic[k])) g_pic = k;
+        if (g_gta2 && ini_get("game", "fps", v, sizeof v)) {
+            int f = atoi(v);
+            if (f == 30 || f == 60 || f == 120) g_fps = f;
         }
         if (ini_get("sound", "mute", v, sizeof v) && !strcmp(v, "1")) {
             g_muted = 1;
