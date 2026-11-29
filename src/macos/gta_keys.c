@@ -45,26 +45,57 @@ void gta_shoot(const uint8_t *px, int w, int h, int pitch, int bpp, const uint32
 
 static void tap(int vk, int scan, const char *name, double hold) {
     fprintf(stderr, "[host] autotap: %s\n", name);
+    /* The script is a native thread. Input updates the shared keyboard and
+     * DirectInput queues, so it must hold the runtime's machine lock just
+     * as the SDL pump and controller do. Never keep it across the hold. */
+    mach_enter();
     hle_input_key(1, vk, scan);
-    hle_block_begin();
+    mach_leave();
     if (hold < 0.15) hold = 0.15;
     struct timespec ts = { (time_t)hold, (long)((hold - (double)(time_t)hold) * 1e9) };
     nanosleep(&ts, NULL);
-    hle_block_end();
+    mach_enter();
     hle_input_key(0, vk, scan);
+    mach_leave();
 }
 
 /* GTA_KEYS="15:enter,17.5:down,19:enter,30:up*3": a key script for bring-up
  * runs, the time in seconds from launch, *S to hold the key S seconds. Names:
  * enter esc space up down left right tab ctrl shift backspace lctrl lalt rshift,
  * or a letter or
- * digit. --autotap S is GTA_KEYS="S:enter". */
+ * digit. --autotap S is GTA_KEYS="S:enter". "host-..." items go to the host's
+ * gta_keys_host_hook, when it has one (GTA2's window tests), not the game. */
 static int g_autotap;
+void (*gta_keys_host_hook)(const char *command);
+/* A key script's name to its virtual key and scan code: 1 if known. */
+int gta_keys_lookup(const char *name, int *vk_out, int *scan_out) {
+    static const struct { const char *name; int vk, scan; } keys[] = {
+        { "enter", 0x0D, 0x1C }, { "esc", 0x1B, 0x01 }, { "space", 0x20, 0x39 }, { "tab", 0x09, 0x0F },
+        { "up", 0x26, 0x48 }, { "down", 0x28, 0x50 }, { "left", 0x25, 0x4B }, { "right", 0x27, 0x4D },
+        { "ctrl", 0x11, 0x1D }, { "shift", 0x10, 0x2A }, { "backspace", 0x08, 0x0E },
+        { "f6", 0x75, 0x40 }, { "delete", 0x2E, 0x53 },
+        { "lctrl", 0xA2, 0x1D }, { "lalt", 0xA4, 0x38 }, { "rshift", 0xA1, 0x36 },
+    };
+    static const char row_scan[] = "1234567890QWERTYUIOPASDFGHJKLZXCVBNM";
+    static const int row_code[] = { 2,3,4,5,6,7,8,9,10,11, 16,17,18,19,20,21,22,23,24,25, 30,31,32,33,34,35,36,37,38, 44,45,46,47,48,49,50 };
+    int vk = 0, scan = 0;
+    for (size_t k = 0; k < sizeof keys / sizeof keys[0]; k++)
+        if (!strcasecmp(name, keys[k].name)) vk = keys[k].vk, scan = keys[k].scan;
+    if (!vk && name[0] && !name[1]) {
+        const char *at_row = strchr(row_scan, toupper((unsigned char)name[0]));
+        if (at_row) vk = toupper((unsigned char)name[0]), scan = row_code[at_row - row_scan];
+    }
+    if (!vk) return 0;
+    *vk_out = vk, *scan_out = scan;
+    return 1;
+}
+
 static void *autotap_thread(void *arg) {
     static const struct { const char *name; int vk, scan; } keys[] = {
         { "enter", 0x0D, 0x1C }, { "esc", 0x1B, 0x01 }, { "space", 0x20, 0x39 }, { "tab", 0x09, 0x0F },
         { "up", 0x26, 0x48 }, { "down", 0x28, 0x50 }, { "left", 0x25, 0x4B }, { "right", 0x27, 0x4D },
         { "ctrl", 0x11, 0x1D }, { "shift", 0x10, 0x2A }, { "backspace", 0x08, 0x0E },
+        { "f6", 0x75, 0x40 }, { "delete", 0x2E, 0x53 },
         { "lctrl", 0xA2, 0x1D }, { "lalt", 0xA4, 0x38 }, { "rshift", 0xA1, 0x36 },
     };
     static const char row_scan[] = "1234567890QWERTYUIOPASDFGHJKLZXCVBNM";
@@ -91,12 +122,14 @@ static void *autotap_thread(void *arg) {
             const char *at_row = strchr(row_scan, toupper((unsigned char)name[0]));
             if (at_row) vk = toupper((unsigned char)name[0]), scan = row_code[at_row - row_scan];
         }
-        if (!vk) { fprintf(stderr, "[host] autotap: no key '%s'\n", name); continue; }
+        int host = !vk && gta_keys_host_hook && !strncasecmp(name, "host-", 5);
+        if (!vk && !host) { fprintf(stderr, "[host] autotap: no key '%s'\n", name); continue; }
         struct timespec now;
         clock_gettime(CLOCK_MONOTONIC, &now);
         double wait = at - ((double)(now.tv_sec - t0.tv_sec) + (double)(now.tv_nsec - t0.tv_nsec) / 1e9);
         if (wait > 0) { struct timespec w = { (time_t)wait, (long)((wait - (double)(time_t)wait) * 1e9) }; nanosleep(&w, NULL); }
-        tap(vk, scan, name, hold);
+        if (host) gta_keys_host_hook(name + 5);
+        else tap(vk, scan, name, hold);
     }
     free(copy);
     return NULL;
