@@ -226,8 +226,8 @@ resultados posteriores estão separados nas seções de evidências e correçõe
 | Backend Vid e GBH próprio | Ausente | Implementada parcialmente | Referência ainda tem exports sem implementação completa |
 | Buffers e cache de pipelines GPU | Implementada, mas não validada | Implementada, mas não validada | Implementações localizadas, sem stress de lifetime |
 | Batching mantendo ordem | Implementada, mas não validada | Implementada, mas não validada | Estado consecutivo; sem prova de todas as transparências |
-| Sprites, tiles e edifícios | Implementada parcialmente | Implementada, mas não validada | Inspeção de frames iniciais, sem replay idêntico |
-| Veículos, pedestres e partículas | Implementada, mas não validada | Implementada, mas não validada | Necessário cenário específico e cobertura de oclusão |
+| Sprites, tiles e edifícios | Implementada e validada | Implementada, mas não validada | Metal × software no mesmo tick, em `classic-driving` (ver "Metal × software na cena de direção"): toda diferença é de um degrau de 565, nenhum objeto faltando ou fora de ordem |
+| Veículos, pedestres e partículas | Implementada e validada (veículos e pedestres); partículas sem cena | Implementada, mas não validada | Trânsito, pedestres e o carro do jogador em `classic-driving`, Metal × software no mesmo tick; explosão e partículas ainda sem cena reproduzível |
 | Blending, depth e color key | Implementada, mas não validada | Implementada, mas não validada | Shader/estados existem; depth original deve ser respeitado |
 | Luzes e sombras originais | Implementada e validada (opcional: por pixel, sombras suaves) | Implementada, mas não validada | Luz do `d3ddll` conferida canal a canal; sombras de sprites identificadas (preto, alpha 0xA0) e suavizáveis; originais idênticas quando desligadas |
 | Entrega direta GPU ao drawable | Implementada e validada | Implementada, mas não validada | Quadro copiado entre texturas na GPU e desenhado no frame Metal do SDL; shader bit-exato; sem o quadro de atraso do caminho antigo (uma espera curta por quadro); 0 MB/s pela memória na cidade |
@@ -1991,6 +1991,41 @@ do mundo, como o `replay-walk`.
 | Duas execuções, Metal | aprovadas (`vehicle_motion`, `vehicle_exit_after_driving`); 1.275 ticks em comum, 0 diferentes; capturas idênticas |
 | Remastered com SMAA contra Classic | aprovada; 1.275 ticks, 0 diferentes |
 
+
+## Metal × software na cena de direção
+
+O renderer por software é a referência que a Fase 1 manda manter. Com o
+`classic-driving` por tick, as duas saídas foram comparadas no mesmo tick em
+cinco capturas: trânsito, pedestres, o jogador andando até o carro, dirigindo
+e saindo dele.
+
+- **Lógica:** 1.223 ticks em comum, 0 diferentes.
+- **Imagem:** de 11,2 % a 12,3 % dos pixels diferem, sempre por um único
+  degrau do formato de 16 bits. No quadro alargado para 8 bits, isso dá 8 ou
+  9 níveis no vermelho e no azul e 4 ou 5 no verde, e nada além disso.
+- **A causa está no caminho das cores.** O software desenha direto na
+  superfície 565 e arredonda a cada desenho e a cada mistura. O Metal desenha
+  em 8 bits por canal e só arredonda para 565 ao apresentar. A fórmula de
+  arredondamento é a mesma (`x·(2^b−1) + 0,5`). O que muda é o arredondamento
+  intermediário, e por isso as diferenças ficam espalhadas pelo mundo. O HUD
+  é idêntico.
+- **Exceção:** em 5 quadros de 1280×720, um único canal passa de um degrau.
+  É um pixel na borda diagonal de um polígono, que cada renderer atribui a um
+  lado.
+
+| Captura (tick) | Pixels diferentes | Canais acima de um degrau |
+|---|---|---|
+| 700 | 12,22 % | 1 (borda) |
+| 760 | 12,25 % | 0 |
+| 800 | 11,25 % | 0 |
+| 840 | 11,80 % | 0 |
+| 880 | 12,12 % | 0 |
+
+Um objeto faltando, fora de ordem ou com a transparência errada daria
+diferenças grandes, e não há nenhuma. Ficar bit a bit igual ao software
+exigiria misturar as cores no shader, lendo o destino a cada desenho, só
+para replicar o arredondamento intermediário. Seria uma mudança no centro do
+renderer por uma diferença invisível, e não foi feita.
 ## Roadmap com critérios de passagem
 
 | Ordem | Trabalho | Critério para concluir |
