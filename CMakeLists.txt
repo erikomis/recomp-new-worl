@@ -121,6 +121,7 @@ if(APPLE)
             src/macos/gta2_diagnostics.c
             src/macos/gta2_gamma.c
             src/macos/gta2_gamma_hle.c
+            src/macos/gta2_cube.c
             src/macos/gta2_metal_present.m
             src/macos/gta2_present_hle.m
             src/macos/gta2_smaa.m
