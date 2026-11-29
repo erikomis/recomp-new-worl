@@ -1942,6 +1942,26 @@ cena reproduzível. O que se apurou ao tentar:
 Caminho que sobra: com o carro de `classic-driving`, incendiá-lo batendo, ou
 achar uma arma no mapa.
 
+Tentativa de incendiar o carro batendo, com o roteiro por tick do
+`classic-driving` e um despejo temporário da estrutura do carro (desfeito):
+
+- **O dano aparece num só campo.** De toda a estrutura (0x300 bytes, a cada
+  tick), só o byte em +0x75 cresce nas batidas, de 0 a 34 em cerca de 3.000
+  ticks de colisões curtas. Não se sabe a partir de quanto o carro pega fogo.
+- **A rota longa dá batidas fortes.** Da avenida (x=169) o carro segue reto
+  para o sul por uns 20 blocos, atravessa o canteiro e a via transversal e
+  chega à parede do prédio em y=157. Na primeira batida o campo foi a 5.
+- **A polícia encerra a tentativa.** As batidas pegam o trânsito da via
+  transversal. Com nível de procurado 1, a polícia tirou o jogador do carro no
+  tick 1170, quando o campo estava em 10. O jogador reapareceu preso em
+  (233, 187).
+- **Em colisões curtas o carro escapa.** Indo e voltando junto à parede, ele
+  escorrega para o beco em x=164–165.
+
+Fica em aberto. Para uma cena de explosão seria preciso bater sem tocar no
+trânsito (num beco sem carros) ou achar uma arma. A cena serve só para
+conferir efeitos visuais e não é requisito.
+
 ## Direção por tick
 
 O `classic-driving` era por relógio e nunca chegou a dirigir. Agora é por tick
