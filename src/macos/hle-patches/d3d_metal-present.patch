@@ -300,7 +300,15 @@
  
  /* ---- records ---- */
  static grec_t *rec(surf_t *s) {
-@@ -279,6 +460,7 @@
+@@ -219,6 +400,7 @@
+ static void rec_free(grec_t *r) {
+     [r->pending release];
+     [r->color release], [r->depth release], [r->tex release], [r->key release], [r->xfer release];
++    [r->dist release];                                   /* GTA2 build: the ambient occlusion's distances */
+     free(r);
+ }
+ static void add_dirty(grec_t *r) {
+@@ -279,6 +461,7 @@
              free(back);
          }];
      }
@@ -308,7 +316,7 @@
      [g_cb commit];
      [g_last release];
      g_last = g_cb, g_cb = nil;
-@@ -335,29 +517,39 @@
+@@ -335,29 +518,39 @@
          ensure_xfer(r);
          memcpy(r->xfer.contents, r->s->px, (size_t)r->s->pitch * (size_t)r->s->h);
          dispatch(g_unpack, r->color, r->xfer, &k);
@@ -359,7 +367,7 @@
      }
      return r;
  }
-@@ -383,6 +575,19 @@
+@@ -383,6 +576,19 @@
      pd.colorAttachments[0].texture = r->color;
      pd.colorAttachments[0].loadAction = MTLLoadActionLoad;
      pd.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -379,7 +387,7 @@
      if (z) {
          grec_t *zr = zbuffer(z);
          pd.depthAttachment.texture = zr->depth;
-@@ -416,8 +621,23 @@
+@@ -416,8 +622,23 @@
      default: return MTLBlendFactorOne;
      }
  }
@@ -403,7 +411,7 @@
      d.vertexFunction = g_vs, d.fragmentFunction = fs;
      d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
      d.colorAttachments[0].writeMask = !write ? MTLColorWriteMaskNone
-@@ -440,16 +660,27 @@
+@@ -440,16 +661,27 @@
  static id<MTLRenderPipelineState> pipe_for(const rstate_t *st) {
      int depth = st->target->zbuf != NULL, alpha = has_alpha(st->target);
      int blend = st->blend, src = blend ? st->srcblend : 0, dst = blend ? st->dstblend : 0;
@@ -433,7 +441,7 @@
  static id<MTLDepthStencilState> make_ds(int enabled, int write, int func) {
      static const MTLCompareFunction f[9] = { MTLCompareFunctionAlways, MTLCompareFunctionNever, MTLCompareFunctionLess,
          MTLCompareFunctionEqual, MTLCompareFunctionLessEqual, MTLCompareFunctionGreater, MTLCompareFunctionNotEqual,
-@@ -485,7 +716,16 @@
+@@ -485,7 +717,16 @@
      o->dif[0] = col->r, o->dif[1] = col->g, o->dif[2] = col->b, o->dif[3] = col->a;
      o->spec[0] = col->sr, o->spec[1] = col->sg, o->spec[2] = col->sb, o->spec[3] = v->fog;
      o->uv[0] = v->u, o->uv[1] = v->v;
@@ -450,7 +458,7 @@
  
  static void flush_batch(void) {
      if (g_bkind < 0 || !g_bcount) { g_bkind = -1; return; }
-@@ -506,13 +746,16 @@
+@@ -506,13 +747,16 @@
      gu_t u;
      memset(&u, 0, sizeof u);
      grec_t *tr = st->tex ? texture(st->tex) : NULL;
@@ -468,7 +476,7 @@
      [g_enc setFragmentTexture:tr ? tr->tex : g_blank atIndex:0];
      [g_enc setFragmentTexture:tr ? tr->key : g_blank_key atIndex:1];
      [g_enc setVertexBuffer:g_vb offset:0 atIndex:0];
-@@ -542,6 +785,29 @@
+@@ -542,6 +786,29 @@
      @autoreleasepool {
          gv_t *o = batch(st, 0, 3);
          put(&o[0], a, a), put(&o[1], b, st->flat ? a : b), put(&o[2], c, st->flat ? a : c);
@@ -498,7 +506,7 @@
      }
  }
  static void m_line(const rstate_t *st, const rvert_t *a, const rvert_t *b) {
-@@ -567,7 +833,7 @@
+@@ -567,7 +834,7 @@
          if ((flags & 2) && !depth && !colour) return;
          begin_pass(t, colour && l == 0 && tp == 0 && r == t->w && b == t->h);
          int alpha = has_alpha(t);
@@ -507,11 +515,10 @@
          [g_enc setRenderPipelineState:p];
          [g_enc setDepthStencilState:g_ds[depth && (flags & 2)][depth && (flags & 2)][8]];
          MTLScissorRect sr = { (NSUInteger)l, (NSUInteger)tp, (NSUInteger)(r - l), (NSUInteger)(b - tp) };
-@@ -600,13 +866,60 @@
-     ensure_xfer(r);
+@@ -601,12 +868,59 @@
      dispatch(g_pack, r->color, r->xfer, &k);
      r->pending = [cb() retain], r->pending_epoch = r->epoch;
-+}
+ }
 +/* ---- GTA2 build: lazy locks ----
 + * GTA2 keeps its back buffer locked between frames: gbh_BeginScene unlocks
 + * it, gbh_EndScene locks it again (Vid_FreeSurface, Vid_GetSurface). A lock
@@ -535,7 +542,7 @@
 +    if (px - *lo > 16) return 0;                         /* more than its header shares the first page */
 +    *hi = (px + n + pg - 1) & ~(pg - 1);
 +    return 1;
- }
++}
 +static void unguard(grec_t *r) {
 +    if (!r->guard_lo) return;
 +    mprotect((void *)r->guard_lo, r->guard_hi - r->guard_lo, PROT_READ | PROT_WRITE);
@@ -569,7 +576,7 @@
      r->gen = r->s->gen, r->stale = 0;
  }
  /* One surface's pixels into memory, now: DirectDraw is about to touch it. */
-@@ -614,17 +927,54 @@
+@@ -614,17 +928,54 @@
      @autoreleasepool {
          if (g_bkind >= 0 && (g_bst.tex == s || g_bst.target == s)) flush_batch();
          grec_t *r = (grec_t *)s->gpu;
@@ -624,7 +631,7 @@
  /* Every surface the GPU holds newer pixels of, into memory. */
  static void m_sync(void) {
      @autoreleasepool {
-@@ -636,6 +986,7 @@
+@@ -636,6 +987,7 @@
                  finish_download(g_dirty[i--]);           /* it may have left the list */
              }
          for (int i = 0; i < g_ndirty; i++) start_download(g_dirty[i]);
@@ -632,7 +639,7 @@
          commit(1);
          while (g_ndirty) {
              grec_t *r = g_dirty[0];
-@@ -651,19 +1002,149 @@
+@@ -651,19 +1003,149 @@
   * waits for the GPU. With none on its way (the first flip, or one after a
   * flip of pixels from memory), the flip waits for its own. The front stays newer on the GPU than in memory until
   * DirectDraw touches it. */
@@ -784,7 +791,7 @@
      if (busy) return NULL;
      busy = 1;
      for (int i = 0; i < g_ndirty; i++) {
-@@ -680,29 +1161,71 @@
+@@ -680,29 +1162,71 @@
      /* The game has stopped flipping: its last frame, once it is down. */
      if (g_coming >= 0 && g_coming != g_show && hle_ticks_ms() - g_flip_ms > 100 &&
          g_ring_cb[g_coming].status >= MTLCommandBufferStatusCompleted) g_show = g_coming;
@@ -864,7 +871,7 @@
      if (g_show < 0 || g_show_s != r->s) {               /* nothing to show yet (memory's pixels are older): this one, now */
          [g_ring_cb[i] waitUntilCompleted];
          g_show = i, g_show_s = r->s, g_coming = -1;
-@@ -721,6 +1244,13 @@
+@@ -721,6 +1245,13 @@
  
  /* ---- DirectDraw's side ---- */
  static void m_free(surf_t *s) {
@@ -878,7 +885,7 @@
      @autoreleasepool { flush_batch(); }                  /* a batch may draw with it */
      if (s == g_show_s) show_none();
      grec_t *r = (grec_t *)s->gpu;
-@@ -745,8 +1275,11 @@
+@@ -745,8 +1276,11 @@
       * (gen + 1) after this. */
      if (b) b->s = front, b->gen = front->gen + 1, b->stale = !b_ok && !b->dirty;
      if (f) f->s = back, f->gen = back->gen, f->stale = !f_ok && !f->dirty;
@@ -891,7 +898,7 @@
  }
  /* A blit on the GPU, when either end has newer pixels there: the
   * destination becomes the GPU's. Not for a surface onto itself, nor
-@@ -768,7 +1301,8 @@
+@@ -768,7 +1302,8 @@
          /* An empty destination is no pass at all: nothing changes. */
          if ((dl > d->w || dt > d->h || dr < 0 || db < 0)) return 1;
          begin_pass(d, 0);
@@ -901,7 +908,7 @@
          [g_enc setDepthStencilState:g_ds[0][0][8]];
          int l = dl < 0 ? 0 : dl, t = dt < 0 ? 0 : dt, r = dr > d->w ? d->w : dr, b = db > d->h ? d->h : db;
          if (l >= r || t >= b) return 1;
-@@ -796,6 +1330,36 @@
+@@ -796,6 +1331,36 @@
      return 1;
  }
  
@@ -938,7 +945,7 @@
  static const d3d_gpu_t g_metal = { "metal", m_triangle, m_line, m_clear, m_end_scene, m_sync };
  
  int hle_d3d_metal_enable(void) {
-@@ -812,6 +1376,8 @@
+@@ -812,6 +1377,8 @@
          g_vs = [lib newFunctionWithName:@"vs"], g_fs = [lib newFunctionWithName:@"fs"];
          g_fs_clear = [lib newFunctionWithName:@"fs_clear"];
          g_fs_blit = [lib newFunctionWithName:@"fs_blit"];
@@ -947,7 +954,7 @@
          id<MTLFunction> pk = [lib newFunctionWithName:@"pack"], up = [lib newFunctionWithName:@"unpack"];
          g_pack = [g_dev newComputePipelineStateWithFunction:pk error:&err];
          g_unpack = [g_dev newComputePipelineStateWithFunction:up error:&err];
-@@ -826,6 +1392,7 @@
+@@ -826,6 +1393,7 @@
              for (int w = 0; w < 2; w++)
                  for (int f = 0; f < 9; f++) g_ds[e][w][f] = make_ds(e, w, f);
          g_pipes = [[NSMutableDictionary alloc] init];
@@ -955,7 +962,7 @@
          g_blank = new_tex(MTLPixelFormatBGRA8Unorm, 1, 1, MTLTextureUsageShaderRead, MTLStorageModeShared);
          g_blank_key = new_tex(MTLPixelFormatR8Uint, 1, 1, MTLTextureUsageShaderRead, MTLStorageModeShared);
          uint32_t white = 0xFFFFFFFFu;
-@@ -837,6 +1404,9 @@
+@@ -837,6 +1405,9 @@
          hle_dd_sync_hook = m_touch;
          hle_dd_blit_hook = m_blit;
          hle_dd_frame_hook = m_frame;
