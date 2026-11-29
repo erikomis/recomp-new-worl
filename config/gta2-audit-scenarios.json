@@ -1,0 +1,73 @@
+{
+  "classic-controls": {
+    "description": "Walking, attack input, pause/resume and two gameplay/menu cycles. Driving is observed when it happens, not guaranteed by traffic timing.",
+    "seconds": 115,
+    "res": "640x480",
+    "keys": "4:enter,9:enter,14:enter,22:down*3,28:right*0.3,30:up*4,36:ctrl*2,40:enter,44:up*5,52:enter,58:f6,62:f6,70:esc,72:enter,80:enter,90:up*2,100:esc,102:enter",
+    "required": [
+      "movement",
+      "attack_input",
+      "pause_resume",
+      "two_gameplay_episodes",
+      "quit_prompt"
+    ]
+  },
+  "temple-save-load": {
+    "description": "Private fixture: enter the game's MUCHCASH name code, pay for a church save, return to the menu and load it. The original name code grants another 500000 on load.",
+    "seconds": 95,
+    "res": "640x480",
+    "keys": "10:enter,16:enter,18:up,20:up,22:enter,24:backspace,24.3:backspace,24.6:backspace,24.9:backspace,25.2:backspace,25.5:backspace,25.8:backspace,26.1:backspace,28:m,28.3:u,28.6:c,28.9:h,29.2:c,29.5:a,29.8:s,30.1:h,32:enter,35:down,37:down,39:enter,47:up*2,57:esc,59:enter,67:enter,77:esc,79:enter",
+    "reset_private_status_saves": true,
+    "required": [
+      "two_gameplay_episodes",
+      "new_status_save",
+      "cash_save_load_sequence"
+    ]
+  },
+  "temple-reload": {
+    "description": "Load the existing MUCHCASH church fixture in a fresh process. Needs --game from a completed temple-save-load session; requires initial cash 950000 and unchanged status-save hashes.",
+    "seconds": 60,
+    "res": "640x480",
+    "keys": "10:enter,16:enter,20:up,22:up,24:enter,45:esc,47:enter",
+    "requires_status_save": true,
+    "required": [
+      "loaded_status_fixture",
+      "quit_prompt"
+    ]
+  },
+  "classic-driving": {
+    "description": "EXPERIMENTAL route, not validated: attempts to leave the church garden and enter traffic. Pass requires same-car horizontal motion under forward input followed by an on-foot state; failed navigation must remain a failure.",
+    "seconds": 135,
+    "res": "640x480",
+    "keys": "10:enter,16:enter,22:enter,30:down*3,36:right*0.25,38:up*2,42:left*0.25,44:up*10,57:right*0.25,59:up*5,66:enter,80:up*6,89:left*0.25,92:up*5,102:enter,110:up*3,120:esc,122:enter",
+    "required": [
+      "vehicle_motion",
+      "vehicle_exit_after_driving"
+    ]
+  },
+  "window-modes": {
+    "description": "Window tests in the city: full screen (macOS's own Space), back to a window, two window sizes that fit the display (macOS clamps a window to its usable area), full screen again and back. Each change must be reported in the expected state, presentation must stay on the GPU, and frames must still be shown at the end. Retina pixels are recorded per state.",
+    "seconds": 75,
+    "res": "1920x1080",
+    "keys": "4:enter,9:enter,14:enter,28:up*2,32:host-fullscreen,38:host-windowed,44:host-size=1280x720,49:host-size=800x600,54:host-fullscreen,60:host-windowed",
+    "required": [
+      "movement",
+      "window_fullscreen",
+      "window_restored",
+      "window_resized",
+      "window_direct_throughout",
+      "window_frames_after"
+    ]
+  },
+  "replay-walk": {
+    "description": "Deterministic replay: the frontend by clock, then walking, turning and attacking by world tick, with captures at fixed ticks. Two sessions of it compare tick by tick (tools/compare_gta2_replay.py): the same build must match exactly; another renderer or option shows what it changes.",
+    "seconds": 45,
+    "res": "1920x1080",
+    "keys": "4:enter,9:enter,14:enter",
+    "tick_keys": "40:up*60,110:right*8,125:up*40,170:ctrl*10,190:left*12,210:up*50",
+    "tick_shots": "30,100,160,230,280",
+    "required": [
+      "movement"
+    ]
+  }
+}
