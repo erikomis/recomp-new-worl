@@ -43,6 +43,8 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] Camera distance (`--view 1.0..1.5`, F10's View, at once): the game's own zoom, further back; 1.0 identical; like widescreen it widens what counts as on screen
 - [x] Independent HUD scale (`--ui-scale 0.5..1.5`): kept at the screen's edges; larger only as far as the layout fits; 1.0 identical
 - [x] HD pack coverage: remapped sprites (people, the player) now get HD inside the city (their registrations came before the district's style was recognised); every texture drawn in the city has a pack identity except the ones the game redraws; particles are ordinary sprites
+- [x] Anisotropic filtering (`--aniso 2..16`, opt-in): taps along a pixel's longer extent in the texture; off = identical
+- [x] Optional modern lettering (`tools/gta2_font_pack.py`, pack profile font-restyle-v1): the game's fonts drawn anew with a macOS font, in each glyph's cell, baseline and colours, accents included
 - [ ] MetalFX temporal (needs motion vectors and depth the engine does not give)
 - [ ] Validate missions, physical gamepad input, extended stability and visual parity
 

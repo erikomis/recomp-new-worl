@@ -237,7 +237,7 @@ resultados posteriores estão separados nas seções de evidências e correçõe
 | 720p, 1440p e 4K | Implementada e validada | Implementada, mas não validada | Smoke de 45 s em cada, Metal direto: p50 33,0 ms, p99 ≤ 46 ms; 4K exigiu realocar a tabela de linhas do d3ddll (abaixo) |
 | 5K e resolução personalizada irrestrita | Implementada e validada | Implementada parcialmente | O tamanho de `--res` (até 8192x8192) é oferecido na enumeração; 5120x2880 criou o dispositivo e passou com captura |
 | Widescreen 16:9 correto | Implementada e validada (opcional) | Implementada parcialmente | `--widescreen` / F10: Hor+ com a altura de mundo do 4:3, HUD ancorado; desligado = original. Muda de propósito a área "visível" que a lógica usa |
-| Ultrawide 21:9 e 32:9 validado | Implementada parcialmente | Implementada parcialmente | 2560x1080 (21:9) com Hor+ validado em smoke e captura; pico de 170 blocos por camada (limite 1500); 32:9 não testado |
+| Ultrawide 21:9 e 32:9 validado | Implementada e validada | Implementada parcialmente | 2560x1080 (21:9) e 5120x1440 (32:9) com Hor+: sem faixas sem blocos, HUD nas bordas reais (inclusive o pager embaixo), pico de 260 blocos por camada (limite 1500); jogador idêntico em 779 ticks, `rand` diverge (mais geração), como esperado |
 | Retina e janela redimensionável | Implementada e validada | Implementada, mas não validada | `window-modes`: 2x pixels por ponto em cada estado, janela 1280x720 e 800x600, apresentação direta mantida. Troca de monitor não testada (um display) |
 | Borderless e windowed | Implementada e validada | Implementada, mas não validada | Fullscreen do macOS (Space própria, abaixo do notch) e volta à janela, duas vezes; ~600 ms de intervalo na animação |
 | Fullscreen exclusivo | Ausente | Implementada, mas não validada | Não aplicável como no Windows: o macOS usa Spaces; trocar o modo do display não foi adotado |
@@ -246,7 +246,7 @@ resultados posteriores estão separados nas seções de evidências e correçõe
 | 60 e 120 FPS interpolados | Implementada e validada (opcional) | Implementada, mas não validada | `--fps`/F10; lógica idêntica por tick; câmera, posições e rotação interpoladas |
 | Controle de VSync e telemetria | Implementada parcialmente | Implementada, mas não validada | Local tem VSYNC SDL e diagnóstico por cena, sem percentis |
 | FXAA, SMAA, CAS e Lanczos integrados | Implementada e validada (opcional) | Implementada parcialmente | FXAA e nitidez estilo CAS testados contra CPU; Lanczos (supersampling) testado contra CPU e no jogo; SMAA 1x (porte MIT do iryoku/smaa, texturas idênticas às publicadas) só no mundo, HUD intacto |
-| Anisotropia 16x | Ausente | Ausente | Local faz sampling manual; referência usa nearest/linear |
+| Anisotropia 16x | Implementada e validada (opcional) | Ausente | `--aniso` 2..16 no shader, sem mipmaps; desligada, idêntico; só muda onde a textura é comprimida |
 | MetalFX espacial e temporal | Implementada parcialmente | Ausente | Espacial (`--scaler metalfx`) validado ao ampliar; temporal depende de vetores de movimento e profundidade que o motor não fornece |
 | Mods por pasta sem alterar originais | Implementada parcialmente | Implementada, mas não validada | Referência resolve diretórios de mods antes dos originais |
 | Substituição HD por ID estável | Implementada e validada (tiles, sprites, fontes, deltas) | Ausente | Pack v1 por ID e hashes; identidade do jogo (PALX do estilo e índices de cada imagem); pack de identidade idêntico pixel a pixel com amostragem pontual. Deltas na paleta padrão e nos remaps exportados, conferidos contra os originais; buffers de trabalho originais |
@@ -1810,6 +1810,70 @@ do menu. O runner passou a aceitar até 1.800 s (antes, 300).
   não registrou aviso térmico. Para 4K com todos os efeitos por muito
   tempo, 60 FPS ou o preset Enhanced dão folga.
 
+## Filtragem anisotrópica (Fase 2)
+
+`--aniso N` (2 a 16; também `GTA2_ANISO`). Opcional e desligada em todos os
+presets.
+
+O `d3d_metal` amostra as texturas no shader, por vizinho mais próximo ou
+bilinear com colour key, sem mipmaps. Por isso a anisotropia é feita ali.
+Quando um pixel cobre mais de um texel ao longo de um eixo da textura
+(derivadas de uv), tiram-se até N amostras bilineares espalhadas ao longo
+do eixo maior, e a média vira a cor. O colour key é tratado como no caso
+bilinear. No eixo menor continua uma amostra só, porque não há mipmap. Onde
+a textura está ampliada, que é o caso comum em alta resolução, sai uma
+amostra só, com a mesma aritmética de antes.
+
+| Verificação (`replay-walk`, 1080p) | Resultado |
+|---|---|
+| Desligada × referência | 5 de 5 quadros idênticos; 830 ticks iguais |
+| `--aniso 16` | 0,05–1,2% dos pixels mudam, só nas faces de parede vistas quase de lado (a borda dos degraus); as diagonais serrilhadas dessas faces ficam limpas; ticks iguais |
+| 4K, 120 FPS, Remastered + 16 | 107–120 exibidos/s, p99 8,9 ms, numa máquina já aquecida por sessões longas seguidas, em que até 8 amostras oscilaram (105–114) |
+
+Por isso a anisotropia não entrou nos presets: o Remastered mantém os
+120 FPS em 4K que já tinha comprovado. O custo isolado ainda precisa ser
+medido com a máquina fria.
+
+## Memória: um vazamento nas transições, corrigido
+
+Com a suspeita de vazamento por trás das travadas, foram feitas duas medidas.
+
+- **10 min de jogo em movimento:** o jogador andando em quadrados e dando
+  socos, para o jogo criar e descartar pedestres e texturas. Remastered,
+  SMAA e pack HD com remaps de pedestre, 1080p, sob `caffeinate`. O uso
+  total ficou entre 743 e 753 MB do 1º ao 10º minuto, sem tendência. O pack
+  fez 211 leituras e manteve 208 composições, sem passar do limite. Nenhuma
+  lacuna acima de 100 ms. No jogo contínuo não há vazamento.
+- **Revisão do código novo:** o `d3d_metal.m` criava, por alvo de desenho, a
+  textura de distância da oclusão ambiente (`r->dist`), mas `rec_free` não a
+  liberava. Com a AO ligada, cada alvo recriado deixava para trás uma textura
+  do tamanho da tela (8 MB em 1080p, 33 MB em 4K). O jogo recria alvos ao
+  trocar entre menu e cidade e ao mudar de resolução. Agora ela é liberada
+  junto com as outras.
+
+| `classic-controls` em 4K, Remastered (dois ciclos menu ↔ cidade) | Antes | Depois |
+|---|---|---|
+| Cidade, 1º ciclo | 1.019 MB | 1.020 MB |
+| Cidade, 2º ciclo | 1.074 MB | 1.006–1.011 MB |
+| No fim, já no menu | 719 MB | 588 MB |
+
+Os demais pontos de alocação do trabalho novo liberam o que criam e foram
+revistos um a um: texturas por entrada do anel (bloom, redimensionador),
+buffers do SMAA e da AO, MetalFX, imagens do pack (com limite LRU) e
+capturas. As travadas de até 1 s das sessões longas vinham da gestão de
+energia da tela (ver "Sessão longa").
+
+## Primeira execução depois de mudar shaders
+
+O `d3d_metal`, o apresentador e o SMAA compilam os shaders a partir do
+código-fonte ao abrir. Na primeira execução depois de um build que mudou um
+shader, o primeiro quadro levou 8,5 s em vez dos 3,5 s de sempre, porque o
+Metal compila e guarda no cache do sistema. Duas sessões de teste ficaram
+presas no menu por isso: o roteiro do menu é por relógio e passou antes da
+hora. Para quem joga, é uma espera de uns 5 s a mais na primeira abertura
+depois de uma atualização. Pré-compilar os shaders no build (`xcrun metal`,
+um `.metallib`) eliminaria isso. Ainda não foi feito.
+
 ## Pendência: um cenário fixo com tiros, explosão e faróis
 
 Falta para ver partículas, explosões, faróis, bloom e sombras de carros numa
@@ -2603,3 +2667,39 @@ instalados; nenhuma dependência foi instalada. A entrega define o contrato
 em documentação e JSON ilustrativo, sem alegar validação por JSON Schema.
 A confirmação visual do hook, do lifetime e dos caminhos mutáveis fica para
 a futura integração; não se declara esse comportamento validado em jogo.
+
+## Pack HD: lettering local (`font-restyle-v1`)
+
+O perfil opcional `font-restyle-v1` permite redesenhar somente glifos de
+fonte. Ele conserva a identidade do STY, célula, baseline, largura lógica,
+paleta e escala, mas permite alpha próprio para a letra nova. Tiles, sprites
+e deltas continuam obrigados à cobertura original. O índice compilado marca
+o glifo; o runtime usa o alpha novo apenas para uma fonte sem composição ou
+mutação. Falta de identidade mantém o original.
+
+`tools/gta2_font_pack.py` usa CoreText para gerar um pack local a partir de
+uma fonte instalada no macOS. Para cada glifo ASCII imprimível, mede a altura
+de `H`, centraliza a letra na célula do jogo, limita sua largura, e reproduz
+o preenchimento e contorno/sombra inferidos dos glifos de origem. A fonte do
+sistema e os PNGs gerados não são incluídos no repositório. Os acentuados
+(glifos 95–143: À … Ü ß à … ü Ñ ñ ¿ ¡, na ordem lida dos próprios glifos)
+também são redesenhados; só o glifo 94, vazio, fica de fora.
+
+Verificação: o pack `wil` local gerou e compilou **4.700 imagens** (7.150 depois dos
+acentuados: 5 fontes, padrão e 9 remaps, 143 letras cada). Nos
+smokes de 45 s, inclusive `--res 5120x1440 --widescreen`, o host reconheceu
+o estilo, atrelou 34 slots a imagens do pack e registrou 12.009 usos HD, sem
+recusa por índice ou identidade. Essa rota não mostra todos os glifos; ela
+valida carregamento e uso efetivo, não paridade visual do alfabeto inteiro.
+
+`tools/test_gta2_hd_pack.py` agora cobre a fronteira do perfil: cobertura nova
+em fonte é recusada no perfil exato e aceita/marcada no perfil de lettering.
+`tools/test_gta2_font_pack.py` cobre o mapa glifo → letra e a leitura do
+estilo (sombra, contorno, simples) em glifos sintéticos.
+
+Em jogo: a faixa "TRAINING MISSION" (fonte com contorno) e as mensagens do
+pager, inclusive o texto colorido por remap (o azul da fala e o dourado de
+"$50,000"), saem na letra nova, com posição e espaçamento do original. Os
+números do HUD (dinheiro, multiplicador) não mudam: são as tiras de dígitos
+que o jogo redesenha, não texto de fonte.
+Os **10 testes** passam. O alvo `gta2` também recompilou em `build-codex`.

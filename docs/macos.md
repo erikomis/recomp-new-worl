@@ -188,6 +188,14 @@ recolouring's (remap) when the pack has that remap's deltas (exported with
 are kept in memory up to 256 MB (`GTA2_HD_BUDGET_MB`, 0 for no limit); past
 that the least recently used are let go and read again when needed.
 
+For local modern lettering, `tools/gta2_font_pack.py --manifest ASSETS
+--style wil --out PACK` builds a `font-restyle-v1` pack from a macOS font
+(default: `HelveticaNeue-Bold`). Compile it with the same command above. It
+keeps each game's glyph cell, baseline and palette style, but may change the
+glyph's coverage; this profile is deliberately only for `font` entries.
+The font remains local to the Mac that generated the pack and is not added to
+the repository.
+
 `--preset classic|enhanced|remastered` (or F10's Picture, at once) adds
 picture effects to the Metal presentation: Classic is the original picture
 exactly; Enhanced sharpens lightly and adds a little contrast and vibrance;
@@ -210,6 +218,23 @@ the game counts as on screen (people and traffic appear further out); at 4K,
 `--ui-scale 0.5..1.5` (`GTA2_UI_SCALE`) sizes the HUD on its own, kept at the
 screen's edges; it grows only as far as it still fits the width (with
 `--widescreen` on 16:9, up to about 1.33).
+
+`--aniso 2..16` (`GTA2_ANISO`) smooths walls seen almost edge-on
+(anisotropic filtering); off by default, in every preset.
+
+Modern lettering (optional): draw GTA2's fonts anew with a font installed on
+this Mac, as an HD pack only for your machine:
+
+```sh
+python3 tools/gta2_assets.py gta2-game/extracted/data/wil.sty --output work/fonts/assets \
+    $(for v in 0 1 2 3 4 5 6 7 8; do printf -- '--remap font:%s ' $v; done)
+python3 tools/gta2_font_pack.py --manifest work/fonts/assets --style wil --out work/fonts/pack
+python3 tools/gta2_hd_pack.py compile work/fonts/pack --manifest work/fonts/assets --out work/fonts/compiled
+build-macos/bin/gta2 --run --hd-pack work/fonts/compiled
+```
+
+`--font` picks another installed font (a PostScript name, such as
+`AvenirNext-Bold`); the cells, baselines and colours stay the game's.
 
 `--ao STRENGTH[:RADIUS]` (0..1, radius in blocks; `GTA2_AO`; in Remastered at
 0.6) darkens the city where walls meet the ground and each other (ambient
