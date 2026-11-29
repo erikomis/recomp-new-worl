@@ -540,7 +540,7 @@ carro nesse cenário. Quatro rotas exploratórias adicionais também não entrar
 validação de direção exige movimento horizontal de pelo menos 1/4 de bloco
 do mesmo veículo ocupado, entre samples próximos com input de aceleração,
 e depois estado a pé. Jitter e movimento apenas vertical não contam.
-O cenário continua explicitamente experimental, sem aprovação de direção.
+O cenário era experimental nesta fase. Depois passou a ser por tick e foi aprovado (ver "Direção por tick").
 Direção, missões, perseguições, todos os distritos, input
 físico e gamepad continuam pendentes de validação específica.
 
@@ -565,8 +565,8 @@ visual com Windows ou com a referência.
 ## Fase 1: apresentação direta e locks preguiçosos
 
 Direção: o usuário confirmou manualmente a entrada no carro após a sessão
-anterior. O cenário automatizado `classic-driving` continua experimental e
-não aprovado; a confirmação manual não está registrada em `state.jsonl`.
+anterior. O cenário automatizado `classic-driving` era experimental nesta
+fase. Depois passou a ser por tick e foi aprovado (ver "Direção por tick").
 
 Contadores novos (`HLE_METALSTATS=1`, ativados pelo runner) mostraram que o
 pack do flip nunca executava no GTA2. Em cada quadro, o back buffer chegava
@@ -1290,8 +1290,8 @@ composto em cena.
 - **O espelhamento no bloco HD** não foi verificado na imagem. Com packs de
   identidade e de cor sólida, o bloco é uniforme. A posição de cada pixel
   espelhado foi verificada pelo teste contra os originais.
-- O roteiro `classic-driving` é por tempo e varia entre execuções, então não
-  há comparação de quadros com carros. A garantia de aparência vem da
+- O roteiro `classic-driving` era por tempo e variava entre execuções, então não
+  houve comparação de quadros com carros (hoje ele é por tick). A garantia de aparência vem da
   verificação contra os originais, que roda em cada upload.
 
 ## Pack HD: memória (Fase 3)
@@ -1894,12 +1894,28 @@ energia da tela (ver "Sessão longa").
 
 O `d3d_metal`, o apresentador e o SMAA compilam os shaders a partir do
 código-fonte ao abrir. Na primeira execução depois de um build que mudou um
-shader, o primeiro quadro levou 8,5 s em vez dos 3,5 s de sempre, porque o
-Metal compila e guarda no cache do sistema. Duas sessões de teste ficaram
-presas no menu por isso: o roteiro do menu é por relógio e passou antes da
-hora. Para quem joga, é uma espera de uns 5 s a mais na primeira abertura
-depois de uma atualização. Pré-compilar os shaders no build (`xcrun metal`,
-um `.metallib`) eliminaria isso. Ainda não foi feito.
+shader, o Metal compila de novo e guarda no cache do sistema. Duas sessões de
+teste ficaram presas no menu numa dessas aberturas, porque o roteiro do menu é
+por relógio e passou antes da hora.
+
+Medido depois, forçando a compilação a frio com um comentário único no código
+dos shaders (instrumentação temporária, desfeita):
+
+| Biblioteca | A frio | No cache |
+|---|---|---|
+| `d3d_metal` | 751 ms | 5 ms |
+| apresentador | 421 ms | 0 ms |
+| SMAA | 269 ms | 0 ms |
+| 16 pipelines do `d3d_metal` | 3 ms | 1 ms |
+
+São cerca de 1,4 s, uma vez por atualização. O maior intervalo da abertura foi
+4,2 s a frio contra 1,9 s no cache. Os 8,5 s observados antes somavam também
+a primeira abertura de um binário recém-ligado.
+
+Pré-compilar (`xcrun metal`, um `.metallib`) exigiria baixar o Metal
+Toolchain do Xcode, cerca de 1 GB, que não vem instalado aqui. Para ganhar
+1,4 s uma vez por atualização, isso seria uma dependência desnecessária, e
+fica fora.
 
 ## Pendência: um cenário fixo com tiros, explosão e faróis
 
@@ -1920,12 +1936,40 @@ cena reproduzível. O que se apurou ao tentar:
   - `0x5EAD83`, `0x5EAD8E`, `0x5EAD65`: bônus via `sub_004A5780`;
   - nenhuma dá todas as armas; as armas vêm dos dados salvos.
 - **Nenhum carro perto do início.** O objeto vermelho junto ao jogador é a
-  cabine telefônica das missões, dentro do jardim cercado da igreja.
-  Nenhuma execução registrada do `classic-driving` chegou a dirigir
-  (`vehicle_samples` 0 em todas).
+  cabine telefônica das missões, dentro do jardim cercado da igreja. A
+  saída do jardim e um carro foram achados depois (ver "Direção por tick").
 
-Caminhos possíveis: achar por tick a saída do jardim e um carro (para
-incendiá-lo batendo), ou uma arma no mapa. Os dois exigem exploração.
+Caminho que sobra: com o carro de `classic-driving`, incendiá-lo batendo, ou
+achar uma arma no mapa.
+
+## Direção por tick
+
+O `classic-driving` era por relógio e nunca chegou a dirigir. Agora é por tick
+do mundo, como o `replay-walk`.
+
+- **A rota sai do mapa, não de tentativa.** Um leitor do `wil.gmp` (o mapa do
+  treino), usado só na análise, dá por bloco o tipo de chão (rua, calçada,
+  grama) e as faces com o bit de parede. Uma busca em largura a partir de
+  (159, 139), na camada 2, chega à avenida em (168, 136).
+  - O caminho é: leste até x=163, norte até y=136, leste até a rua.
+  - O bloco (164, 137) é uma parede diagonal (rampa 45, paredes ao sul e a
+    leste). Quem sobe colado em x=164 para nela, então a rota sobe pelo meio
+    da célula, em x≈163,5.
+- **Direções do jogador:** 720 = norte, 360 = leste, 0 = sul. Virar à direita
+  diminui o ângulo. Oito ticks de virada dão ≈348 unidades, perto de um
+  quarto de volta. A pé, o jogador anda 1/16 de bloco por tick, e a metade
+  disso quando desliza junto a uma parede.
+- **O carro:** parado na faixa, o jogador faz o trânsito parar. A partir do
+  tick 660, um carro vermelho fica parado cerca de 2 blocos ao norte.
+  - **Tick 680:** o Enter leva o jogador até a porta.
+  - **Tick 750:** ele entra no carro.
+  - **Ticks 770–830:** com a aceleração, o carro anda 6,6 blocos para o sul.
+  - **Tick 850:** o Enter o tira do carro, e ele fica a pé ao lado.
+
+| `classic-driving` | Resultado |
+|---|---|
+| Duas execuções, Metal | aprovadas (`vehicle_motion`, `vehicle_exit_after_driving`); 1.275 ticks em comum, 0 diferentes; capturas idênticas |
+| Remastered com SMAA contra Classic | aprovada; 1.275 ticks, 0 diferentes |
 
 ## Roadmap com critérios de passagem
 

@@ -14,7 +14,7 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] Save at the church and load the original status save, with Metal and software
 - [x] Isolate graphical audits in private game/host copies and check source player hashes
 - [x] Run six CTest checks and a 30-second GTA1 city regression smoke
-- [ ] Verify driving with observed vehicle motion and an exit back to walking (entering a car confirmed manually; the scripted scenario is still experimental)
+- [x] Verify driving with observed vehicle motion and an exit back to walking (`classic-driving`, by world tick: out of the church garden by a route read off the map, into a stopped car, six blocks south, out again; identical tick for tick in two runs and with Remastered on)
 - [x] Verify the church status save after starting a fresh host process (software save → Metal load)
 - [x] Metal shows each flip's own frame (it showed the previous one: a tick of latency)
 - [x] Remove the GPU readback/CPU pack/SDL upload from normal Metal presentation: frames drawn from the GPU into SDL's Metal frame, lazy locks; colour fills on the GPU; 0 bytes through memory and 0 GPU waits in the city and the menu
@@ -162,10 +162,6 @@ through Miles' Redbook calls (`AIL_redbook_open`, `_set_volume`), which the
 shim answers as "no CD tracks". The rip used here carries no audio tracks, so
 there is nothing to play; with a disc image's tracks as files, Redbook could be
 served from them the way GTA1's WAV streams are.
-
-**DirectDraw surfaces are never freed.** The shim's surface table and its
-scratch memory are bump-allocated: fine for one game and back to the menu, not
-for many. A freelist when it matters.
 
 **Miles timers** fire only when the callback is the plain counter GTA1 uses
 (`mov eax,[g] / inc eax / mov [g],eax / ret`); any other is reported and does
