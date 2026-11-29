@@ -1863,6 +1863,33 @@ buffers do SMAA e da AO, MetalFX, imagens do pack (com limite LRU) e
 capturas. As travadas de até 1 s das sessões longas vinham da gestão de
 energia da tela (ver "Sessão longa").
 
+### Segunda varredura
+
+- **`leaks` do macOS no processo vivo:** `classic-controls`, Remastered,
+  SMAA, aos 60 s e aos 105 s. 418 blocos e 19,5 KB nas duas vezes, sem
+  crescer. São três ciclos de `NSXPCConnection` do LinkServices (os App
+  Intents que o AppKit abre sozinho) e, com `MallocStackLogging`, duas strings
+  de 32 bytes do `recomp_pe_bind`, feitas uma vez ao abrir. Nada do código do
+  GTA2 nem dos efeitos.
+- **Trocas de janela em ciclo:** com `host-size` (1280x720, 1920x1080,
+  1600x900, 2560x1440), `host-fullscreen` e `host-windowed`, uma a cada 3 s,
+  Remastered e SMAA ligados.
+  - Com Lanczos, 60 trocas: a memória acompanha o tamanho, entre 819 e
+    993 MB. Os vales ficam em 819–833 MB do primeiro ciclo ao último, e o
+    final estável em 911 MB.
+  - Com MetalFX, 48 trocas, com o escalonador refeito a cada tamanho: vales
+    em 830–835 MB e final estável em 915 MB.
+  - Nos dois casos não há acúmulo.
+- **Ajustes da revisão:**
+  - Desligar o SMAA (F10) soltava só a cópia intermediária. As texturas de
+    bordas e pesos ficavam presas, cerca de 44 MB a 5120x1440. Agora saem
+    junto (`gta2_smaa_release`) e voltam na próxima vez que o SMAA for
+    ligado.
+  - No leitor de WAV compartilhado com o GTA 1, um arquivo com dois blocos
+    `data` perdia o primeiro buffer. Os arquivos dos jogos não têm isso.
+    Continua valendo o último bloco, agora sem perder o anterior. As músicas
+    do GTA 1 e do GTA2 carregam como antes.
+
 ## Primeira execução depois de mudar shaders
 
 O `d3d_metal`, o apresentador e o SMAA compilam os shaders a partir do
