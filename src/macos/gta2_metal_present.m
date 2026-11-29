@@ -537,7 +537,7 @@ static uint64_t g_smaa_frames;
 int gta2_metal_present_smaa(int on) {
     if (on && (!g_dev || gta2_smaa_init(g_dev) != 0)) on = 0;
     g_smaa = on != 0;
-    if (!g_smaa) [g_aa_copy release], g_aa_copy = nil;
+    if (!g_smaa) [g_aa_copy release], g_aa_copy = nil, gta2_smaa_release();   /* frame-sized: let go */
     return g_smaa;
 }
 int gta2_metal_present_smaa_on(void) { return g_smaa; }

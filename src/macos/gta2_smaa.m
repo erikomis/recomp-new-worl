@@ -419,3 +419,7 @@ int gta2_smaa_encode(void *cmdbuf, void *color, void *out) {
     }
     return 0;
 }
+void gta2_smaa_release(void) {
+    [g_edges release], [g_weights release];
+    g_edges = g_weights = nil;
+}
