@@ -10,7 +10,7 @@
     "name": "Grand Theft Auto",
     "files": ["GTAINSTALLER.zip|data1.cab|WINO/Grand Theft Auto.exe"]
   },
-  "sources": [{ "repo": "sp00nznet/pcrecomp", "ref": "gta", "dir": "pcrecomp" }],
+  "sources": [{ "repo": "sp00nznet/pcrecomp", "ref": "1f2ec771184a0efee103cdc60a69d6eed1f970c1", "dir": "pcrecomp" }],
   "setup": {
     "windows": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools\\setup.ps1", "-Yes", "-Game", "{game}"],
     "darwin": ["bash", "setup.sh", "--yes", "--game-dir", "{game}"]

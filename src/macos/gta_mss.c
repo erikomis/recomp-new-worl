@@ -456,7 +456,6 @@ static void mss_AIL_open_stream(void) {
         if (!g_streams[i].active) {
             const char *filename = ASTR(1);       /* (dig, filename, stream_mem) */
             memset(&g_streams[i], 0, sizeof(MSS_Stream));
-            g_streams[i].active = 1;
             g_streams[i].status = SMP_STOPPED;
             g_streams[i].volume = 127;
             g_streams[i].pan = 64;
@@ -480,8 +479,19 @@ static void mss_AIL_open_stream(void) {
                                             nbytes, rate, bits, chans, 0);
                 }
                 fprintf(stderr, "[mss] stream %s '%s' (%u bytes, %d Hz %d-bit %dch)\n",
-                        g_streams[i].pcm ? "loaded" : "FAILED", filename, nbytes, rate, bits, chans);
+                        g_streams[i].pcm && g_streams[i].voice >= 0 ? "loaded" : "FAILED",
+                        filename, nbytes, rate, bits, chans);
             }
+            /* Miles SDK, AIL_open_stream: NULL if the open failed. Do not
+             * publish a silent handle or consume a slot on a failed open.
+             * The preloading shim also needs a mixer voice to play it. */
+            if (!g_streams[i].pcm || g_streams[i].voice < 0) {
+                mixer_free_wav(g_streams[i].pcm);
+                memset(&g_streams[i], 0, sizeof g_streams[i]);
+                g_streams[i].voice = -1;
+                RET(0, 3);
+            }
+            g_streams[i].active = 1;
             RET((uint32_t)(i + 1), 3);
         }
     }

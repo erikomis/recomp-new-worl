@@ -60,6 +60,7 @@ setup.log
 
 # macOS host: build output, runtime overlay and the user's own game material
 build-macos/
+build-codex/
 macos-overlay/
 repack-extracted/
 GTA2INSTALLER/
