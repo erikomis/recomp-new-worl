@@ -46,6 +46,8 @@ int gta_menu_gta2_widescreen(void) { return g_gta2 && g_wide; }
 static int g_fps = 30;                  /* GTA2: frames a second, for the next start */
 static const int k_fps[3] = { 30, 60, 120 };
 int gta_menu_gta2_fps(void) { return g_gta2 ? g_fps : 30; }
+int gta_menu_fps(void) { return g_fps; }                     /* GTA1: at once (gta1_fps.c) */
+void gta_menu_set_fps(int f) { if (f == 30 || f == 60 || f == 120) g_fps = f; }
 static int g_pic;                       /* picture preset, at once (GTA1: gta1_present.m) */
 static const char *const k_pic[3] = { "Classic", "Enhanced", "Remastered" };
 int gta_menu_gta2_picture(void) { return g_gta2 ? g_pic : 0; }
@@ -150,7 +152,7 @@ static void save_all(void) {
     ini_set("sound", "mute", g_muted ? "1" : "0");
     if (g_gta2) ini_set("game", "widescreen", g_wide ? "1" : "0");
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_gview); ini_set("game", "camera", v); }
-    if (g_gta2) { snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v); }
+    snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v);
     ini_set("present", "picture", k_pic[g_pic]);
     ini_set("present", "aa", k_aa[g_aa]);
     ini_set("present", "scaler", k_scl[g_scl]);
@@ -235,6 +237,12 @@ static void menu_open(void) {
         g_sclm[k].label = k_scl_label[k], g_sclm[k].id = ID_SCL + k, g_sclm[k].checked = g_scl == k;
     g_main[n].label = "Resampling"; g_main[n].hint = NULL;
     g_main[n].sub = g_sclm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+    for (int k = 0; k < 3; k++) {   /* GTA1: frames drawn between its 23.3 steps (gta1_fps.c), at once */
+        snprintf(g_fps_label[k], sizeof g_fps_label[k], k ? "%d (blended)" : "%d (original)", k ? k_fps[k] : 23);
+        g_fpsm[k].label = g_fps_label[k], g_fpsm[k].id = ID_FPS + k, g_fpsm[k].checked = g_fps == k_fps[k];
+    }
+    g_main[n].label = "Frame rate"; g_main[n].hint = NULL;
+    g_main[n].sub = g_fpsm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
     }
     if (g_gta2) {   /* more world at the sides, past 4:3; it widens what the game counts as on screen */
         g_main[n].label = "Widescreen (Hor+)"; g_main[n].hint = "next start";
@@ -312,7 +320,7 @@ void gta_menu_start(void) {
             for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_scl[k])) g_scl = k;
         if (ini_get("present", "picture", v, sizeof v))
             for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_pic[k])) g_pic = k;
-        if (g_gta2 && ini_get("game", "fps", v, sizeof v)) {
+        if (ini_get("game", "fps", v, sizeof v)) {
             int f = atoi(v);
             if (f == 30 || f == 60 || f == 120) g_fps = f;
         }

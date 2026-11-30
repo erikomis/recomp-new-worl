@@ -81,6 +81,7 @@ if(APPLE)
         src/macos/gta_net.c
         src/macos/gta_pad.c
         src/macos/gta_smack.c
+        src/macos/gta1_fps.c
         src/macos/gta1_present.m
         src/macos/gta1_replay.c
         src/macos/gta2_cube.c

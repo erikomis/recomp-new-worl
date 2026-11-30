@@ -66,6 +66,11 @@ static int g_world_w, g_world_h, g_world_new;
 static id<MTLTexture> g_wsrc[RING_MAX], g_wt[RING_MAX], g_comp[RING_MAX];   /* city 565, city widened (processed), composed */
 static id<MTLRenderPipelineState> g_pipe_widen, g_pipe_compose;
 static float g_bloom_set = -1;
+/* 60/120 FPS (gta1_fps.c): frames drawn into the drawing page, shown from there. */
+static int g_need;
+static const uint8_t *g_ov_px;
+static int g_ov_pitch;
+static unsigned g_ov_seq;
 static uint64_t g_split, g_unsplit;
 
 static int g_preset, g_aa, g_scaler, g_lut, g_force, g_check, g_force_split;
@@ -89,7 +94,10 @@ int gta1_present_scaler_of(const char *name) {
 }
 
 static float bloom_now(void) { return g_bloom_set >= 0 ? g_bloom_set : k_presets[g_preset].bloom[0]; }
-static int wanted(void) { return g_force || g_preset > 0 || g_aa || g_scaler || g_lut || bloom_now() > 0; }
+static int wanted(void) { return g_force || g_need || g_preset > 0 || g_aa || g_scaler || g_lut || bloom_now() > 0; }
+int gta1_present_on(void) { return g_on; }
+void gta1_present_need(int on) { g_need = on != 0; }
+void gta1_present_override(const uint8_t *px, int pitch) { g_ov_px = px, g_ov_pitch = pitch; }
 /* The world alone wanted: SMAA or bloom (or GTA1_PRESENT_SPLIT, for tests). */
 static int world_effects(void) { return g_on && g_pipe_compose && (g_aa == 2 || bloom_now() > 0 || g_force_split); }
 int gta1_present_world_wanted(void) { return world_effects(); }
@@ -351,6 +359,8 @@ static int gpu_hook(void *encoder, int w, int h) {
         unsigned seq = 0;
         if (!hle_dd_frame(&px, &fw, &fh, &pitch, &bpp, &pal, &seq) || fw != w || fh != h) return 0;
         if (bpp != 16 && bpp != 8) return 0;
+        if (g_ov_px && bpp == 16) px = g_ov_px, pitch = g_ov_pitch, seq = 0x80000000u | ++g_ov_seq;   /* a frame of gta1_fps.c */
+        g_ov_px = NULL;
         @autoreleasepool {
             /* A new frame, or the 8-bit front end (a palette fade changes no pixel). */
             if (g_cur < 0 || seq != g_cur_seq || bpp == 8 || w != g_cur_w || h != g_cur_h || bpp != g_cur_bpp) {

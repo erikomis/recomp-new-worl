@@ -25,6 +25,13 @@ void gta1_present_report(void);
  * until the next call) with the page they were drawn in. */
 int gta1_present_world_wanted(void);
 void gta1_present_world_taken(const uint16_t *px, int w, int h, const void *page);
+/* 60/120 FPS (gta1_fps.c): whether the presenter is up; that it must take
+ * every frame (the frames between the game's are only on the GPU path); and
+ * the pixels of the next frame presented, the drawing page's (RGB565 at the
+ * frame's size), instead of the page shown. */
+int gta1_present_on(void);
+void gta1_present_need(int on);
+void gta1_present_override(const uint8_t *px, int pitch);
 /* Bloom over the world: strength 0..2 (0 off), -1 for the preset's. */
 void gta1_present_bloom(float strength);
 

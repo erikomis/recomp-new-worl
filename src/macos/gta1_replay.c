@@ -146,6 +146,12 @@ void gta1_replay_frame(void) {
     if (g_log) {
         fprintf(g_log, "%u", f);
         if (have) fprintf(g_log, " frame %08X %dx%dx%d", checksum(px, w, h, pitch, bpp), w, h, bpp);
+        {   /* GTA1_TICK_WATCH=VA,WORDS: those words too, before rand (finding the game's state, tests) */
+            static uint32_t wva, wn; static int wset;
+            if (!wset) { const char *v = getenv("GTA1_TICK_WATCH"); const char *c = v ? strchr(v, ',') : NULL;
+                         wset = 1; if (c) wva = (uint32_t)strtoul(v, NULL, 16), wn = (uint32_t)strtoul(c + 1, NULL, 10); }
+            for (uint32_t i = 0; i < wn; i++) fprintf(g_log, " %X", MEM32(wva + 4 * i));
+        }
         fprintf(g_log, " rand %08X\n", MEM32(RAND_VA));
         fflush(g_log);
     }

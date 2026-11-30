@@ -241,9 +241,12 @@ void gta1_world_drawn(void) {
 
 /* F10's Picture, Anti-aliasing and Resampling (gta_menu.c), at once:
  * applied when they change. */
-extern int gta_menu_picture(void), gta_menu_aa(void), gta_menu_scaler(void);
+extern int gta_menu_picture(void), gta_menu_aa(void), gta_menu_scaler(void), gta_menu_fps(void);
+extern void gta1_fps_set(int fps);
+extern void gta1_fps_start(void);
 static void picture_from_menu(void) {
-    static int pic = -1, aa = -1, scl = -1;
+    static int pic = -1, aa = -1, scl = -1, fps = -1;
+    if (gta_menu_fps() != fps) gta1_fps_set(fps = gta_menu_fps());
     if (gta_menu_picture() != pic) gta1_present_preset(pic = gta_menu_picture());
     if (gta_menu_aa() != aa) gta1_present_aa(aa = gta_menu_aa());
     if (gta_menu_scaler() != scl) scl = gta1_present_scaler(gta_menu_scaler());
@@ -301,7 +304,7 @@ int main(int argc, char **argv) {
     char game_buf[PATH_MAX];
     const char *game = "game";
     const char *scale = NULL, *lut = NULL;
-    int run = 0, preset = -1, aa = -1, scaler = -1;
+    int run = 0, preset = -1, aa = -1, scaler = -1, fps = -1;
     float lut_strength = 1.0f, bloom = -1;
     setvbuf(stderr, NULL, _IONBF, 0);
 
@@ -346,12 +349,17 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--lut") && i + 1 < argc) lut = argv[++i];
         else if (!strcmp(argv[i], "--lut-strength") && i + 1 < argc) lut_strength = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--bloom") && i + 1 < argc) bloom = (float)atof(argv[++i]);
+        else if (!strcmp(argv[i], "--fps") && i + 1 < argc) {
+            fps = atoi(argv[++i]);
+            if (fps != 30 && fps != 60 && fps != 120) { fprintf(stderr, "--fps 30|60|120\n"); return 1; }
+        }
         else {
             printf("usage: gta1 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer]\n"
                    "            [--res WxH] [--view 25..100] [--classic] [--pacing frame|even|all] [--game DIR]\n"
                    "            [--join ADDR[:PORT]] [--port N] [--mute] [--watchdog S] [--trace]\n"
                    "            [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--bloom 0..2]\n"
                    "            [--scaler off|lanczos|metalfx] [--lut FILE.cube] [--lut-strength 0..1]\n"
+                   "            [--fps 30|60|120]\n"
                    "\n"
                    "--game DIR is the game's install root: the folder holding WINO and GTADATA\n"
                    "            (default ./game). Controls: arrows move, Enter the car, Ctrl attack,\n"
@@ -484,6 +492,8 @@ int main(int argc, char **argv) {
         if (preset >= 0) gta_menu_gta2_set_picture(preset);
         if (aa >= 0) gta_menu_gta2_set_aa(aa);
         if (scaler >= 0) gta_menu_gta2_set_scaler(scaler);
+        extern void gta_menu_set_fps(int);
+        if (fps > 0) gta_menu_set_fps(fps == 30 ? 30 : fps);
     }
     if (g_fullscreen > 0) g_rm.fullscreen = 1;   /* the command line wins over the ini */
     if (hle_screen_open("Grand Theft Auto", g_rm.fullscreen, g_headless) != 0) return 1;
@@ -492,6 +502,7 @@ int main(int argc, char **argv) {
     /* Picture effects on the GPU (gta1_present.m): taken only while one is on. */
     picture_from_menu();                  /* the choices first: the presenter starts with them */
     if (bloom >= 0) gta1_present_bloom(bloom);
+    gta1_fps_start();                     /* 60/120: frames between the city's steps (gta1_fps.c) */
     if (!g_headless && gta1_present_start() == 0) {
         if (lut) gta1_present_lut(lut, lut_strength);
         atexit(gta1_present_report);

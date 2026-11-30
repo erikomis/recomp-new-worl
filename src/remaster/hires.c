@@ -137,3 +137,8 @@ void gta1_world_drawn(void) {}
 /* And at the top of the CRT's clock(), for the macOS host's replays: 0 here,
  * the original clock() runs. */
 int gta1_clock(uint32_t *ms) { (void)ms; return 0; }
+
+/* And around the city's draw and each object it draws, for the macOS host's
+ * 60/120 FPS (src/macos/gta1_fps.c): nothing here. */
+void gta1_fps_draw(int end) { (void)end; }
+void gta1_fps_object(uint32_t pos) { (void)pos; }

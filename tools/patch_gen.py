@@ -43,9 +43,20 @@ HOOKS = {   # function -> the line put at its top (GTA1 addresses)
     # (src/macos/gta1_replay.c) makes it follow the frames; otherwise, and on
     # the Windows host, the original runs.
     'sub_0049CCB8': 'extern int gta1_clock(uint32_t *); if (gta1_clock(&g_eax)) { g_esp += 4; return; }',
+    # each object the city draws (sub_0047C050, sub_0047C030's callback; its
+    # argument holds x, y, z and the angle): the macOS host's 60/120 FPS
+    # records its position, or blends it for a frame drawn between two of
+    # the game's (src/macos/gta1_fps.c).
+    'sub_0047C050': 'extern void gta1_fps_object(uint32_t); gta1_fps_object(MEM32(g_esp + 4));',
 }
 
 LINES = {   # instruction address -> its replacement
+    # The city's own draw in the frame loop (sub_004148A0), marked for the
+    # macOS host's 60/120 FPS: the positions it draws are recorded there.
+    '0x0041499E': '{ extern void gta1_fps_draw(int); gta1_fps_draw(0); RECOMP_CALL(sub_00430D40); gta1_fps_draw(1); }',
+    # And the object attached to it (+0x50, the same layout), before
+    # sub_0047C050 reads it.
+    '0x0047C05F': 'esi = MEM32(edi + 0x50); { extern void gta1_fps_object(uint32_t); gta1_fps_object(esi); }',
     # The mode table keeps modes up to 1600 wide, 4:3 or 16:10: up to 3840
     # wide, any shape.
     '0x0041541E': 'if ((int32_t)ecx > 3840) goto L_004154B2;',
