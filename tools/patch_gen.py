@@ -33,6 +33,11 @@ HOOKS = {   # function -> the line put at its top (GTA1 addresses)
     # host sleeps through it and presents the finished frame on its boundary
     # (src/macos/gta_hooks.c); the Windows host answers 0, the loop runs as is.
     'sub_0047DC80': 'extern int gta_frame_wait(void); if (gta_frame_wait()) { g_esp += 4; return; }',
+    # sub_00430D40 draws a frame: the city (sub_004389F0), then the HUD over
+    # it here (the score, the arrow, the pager). The macOS host may copy the
+    # city out first, for picture effects on the world alone (src/macos/main.c);
+    # the Windows host's hook does nothing.
+    'sub_00483390': 'extern void gta1_world_drawn(void); gta1_world_drawn();',
 }
 
 LINES = {   # instruction address -> its replacement

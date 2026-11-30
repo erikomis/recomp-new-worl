@@ -129,3 +129,7 @@ uint32_t hires_view_width(uint32_t v) {
  * macOS host, which sleeps through it and presents on its boundary
  * (src/macos/gta_hooks.c). This host keeps the original loop. */
 int gta_frame_wait(void) { return 0; }
+
+/* tools/patch_gen.py also calls this before the HUD is drawn over the city
+ * (sub_00483390), for the macOS host's world-only picture effects. */
+void gta1_world_drawn(void) {}
