@@ -48,6 +48,10 @@ HOOKS = {   # function -> the line put at its top (GTA1 addresses)
     # records its position, or blends it for a frame drawn between two of
     # the game's (src/macos/gta1_fps.c).
     'sub_0047C050': 'extern void gta1_fps_object(uint32_t); gta1_fps_object(MEM32(g_esp + 4));',
+    # the 16-bit block-face fill: the macOS host's model of it, checked here
+    # against the original under GTA1_RASTER_CHECK (src/macos/gta1_raster.c);
+    # otherwise, and on the Windows host, the original alone runs.
+    'sub_0049B328': 'extern int gta1_raster_face(void); if (gta1_raster_face()) { g_esp += 4; return; }',
 }
 
 LINES = {   # instruction address -> its replacement

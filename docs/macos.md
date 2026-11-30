@@ -173,9 +173,26 @@ over.
   (`sub_00499FD2`). The polygon record is at `[0x78E8C0]`, its vertex count at
   `+6` and its vertices (x, y as words) from `+0x10`.
 
-Still to map before a GPU renderer can match the software one: the fill
-modes' colour lookup (8-bit index and shade to RGB565), transparency, and
-the walls' flag bits.
+- **Faces at 16 bits, modelled exactly:** `sub_00497035`'s flags `0xC000`,
+  `0x8000` and `0x4000` turn the tile (with `0x400000` mirroring u and
+  `0x200000` swapping the vertex order). `[0x504CB8]` picks the fill: 32 bits
+  a pixel, `sub_0049A78C`, else `sub_0049B328`.
+  - **The fill:** the edges are 16.16 accumulators from half a pixel, and the
+    texture is affine. v steps by a reciprocal of the rows (`0x788100`), and u
+    by the span's (through `ror` and `adc`, with their carries).
+  - **The colour:** the texel at `(v << 8) | u` in the tile's 64 KB page. Its
+    colour is the 16-bit word at the shade table `[0x78C10C]` with the texel
+    as the second byte, so the table's low byte is the face's shade. Flag
+    `0x80` leaves texel 0 out.
+  - **The model:** `src/macos/gta1_raster.c` is that fill, instruction for
+    instruction. `GTA1_RASTER_CHECK=1` runs it beside the original at the top
+    of `sub_0049B328` and compares every pixel the fill could touch: 10000
+    faces and 13.7 million pixels in the city at 720p, none different. This is
+    what a GPU renderer has to reproduce.
+
+Still to map before a GPU renderer can match the software one: the walls'
+fill (`sub_00497332` -> `sub_0049B778`) and the sprites' (`sub_00496CF0`'s
+five span modes).
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling and Frame rate
