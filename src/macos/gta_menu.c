@@ -182,7 +182,7 @@ static void menu_chosen(int id) {
     else if (id >= ID_SCL && id < ID_SCL + 3) g_scl = id - ID_SCL;
     else if (id == ID_SOUND) {
         g_muted = !g_muted;
-        mixer_set_master_volume(g_muted ? 0 : 127);
+        mixer_mute(g_muted);
     }
     save_all();
     if (id == 0) return;                              /* a grayed item */
@@ -318,7 +318,7 @@ void gta_menu_start(void) {
         }
         if (ini_get("sound", "mute", v, sizeof v) && !strcmp(v, "1")) {
             g_muted = 1;
-            mixer_set_master_volume(0);
+            mixer_mute(1);
         }
     } else g_ini[0] = 0;
     hle_screen_key_hook = menu_key;

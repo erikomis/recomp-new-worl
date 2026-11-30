@@ -33,6 +33,7 @@
 #include <SDL2/SDL.h>
 
 #include "win32hle.h"
+#include "gta_mixer.h"
 #include "gta_keys.h"
 #include "gta2_gamma.h"
 #include "gta2_diagnostics.h"
@@ -570,7 +571,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--run")) run = 1;
         else if (!strcmp(argv[i], "--headless")) { g_headless = 1; g_msg_no = 1; }
         else if (!strcmp(argv[i], "--fullscreen")) g_fullscreen = 1;
-        else if (!strcmp(argv[i], "--mute")) hle_dsound_set_master(0.0f);
+        else if (!strcmp(argv[i], "--mute")) hle_dsound_set_master(0.0f), mixer_mute(1);
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) scale = argv[++i];
         else if (!strcmp(argv[i], "--res") && i + 1 < argc) {
             if (sscanf(argv[++i], "%dx%d", &g_res_w, &g_res_h) != 2 || g_res_w < 640 || g_res_h < 480 ||

@@ -32,6 +32,7 @@
 #include <SDL2/SDL.h>
 
 #include "win32hle.h"
+#include "gta_mixer.h"
 #include "gta_keys.h"
 #include "pe_loader.h"
 #include "host.h"
@@ -313,7 +314,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--headless")) { g_headless = 1; g_msg_no = 1; }
         else if (!strcmp(argv[i], "--fullscreen")) g_fullscreen = 1;
         else if (!strcmp(argv[i], "--classic")) g_rm.classic = 1;
-        else if (!strcmp(argv[i], "--mute")) hle_dsound_set_master(0.0f);
+        else if (!strcmp(argv[i], "--mute")) hle_dsound_set_master(0.0f), mixer_mute(1);
         else if (!strcmp(argv[i], "--pacing") && i + 1 < argc) {
             const char *m = argv[++i];
             extern int gta_present_at_frame;

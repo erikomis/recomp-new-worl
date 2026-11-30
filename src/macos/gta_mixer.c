@@ -40,6 +40,7 @@ typedef struct {
 
 static Voice g_voice[MIXER_VOICES];
 static int   g_master = 127;
+static int   g_muted;                      /* the player's mute (--mute, F10): over the game's own volume */
 static volatile int g_running;   /* read by the audio thread */
 static int g_trace;
 static int g_mute;
@@ -136,8 +137,8 @@ static void mix_into(short *out, int frames) {
         if (!step) step = 1;
 
         /* Miles pan is 0..127 with 64 centre; keep it linear and cheap. */
-        gain_l = v->volume * (127 - v->pan) * g_master;
-        gain_r = v->volume * v->pan * g_master;
+        gain_l = v->volume * (127 - v->pan) * (g_muted ? 0 : g_master);
+        gain_r = v->volume * v->pan * (g_muted ? 0 : g_master);
 
         for (i = 0; i < frames; i++) {
             uint32_t f = (uint32_t)(v->pos >> FRAC_BITS);
@@ -414,6 +415,10 @@ void mixer_voice_seek(int v, uint32_t byte_pos) {
 void mixer_set_master_volume(int vol) {
     g_master = vol < 0 ? 0 : (vol > 127 ? 127 : vol);
 }
+/* The player's mute. The game sets the master volume itself (AIL calls), so
+ * a mute through that volume came undone; this one stays until turned off.
+ * The voices keep playing, silent: sounds end when they would. */
+void mixer_mute(int on) { g_muted = on != 0; }
 
 /* ===== WAV loading =====
  *

@@ -226,7 +226,8 @@ def main():
         env["GTA2_HD_PRELOAD"] = "1"
     if args.light_check:
         env["GTA2_LIGHT_CHECK"] = "1"
-    env.update(HLE_D3DFPS="1", HLE_PRESENTTRACE="1", HLE_METALSTATS="1", GTA_KEYS=args.keys,
+    env.update(GTA_AUDIO_MUTE="1",   # an audit session plays no sound on the machine running it
+               HLE_D3DFPS="1", HLE_PRESENTTRACE="1", HLE_METALSTATS="1", GTA_KEYS=args.keys,
                GTA2_STATE_LOG=str((output / "state.jsonl").resolve()))
     env["GTA2_TICK_LOG"] = str((output / "ticks.log").resolve())   # every tick's player, cash and rand state
     if args.tick_keys:

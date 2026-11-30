@@ -28,6 +28,7 @@ void mixer_voice_seek(int v, uint32_t byte_pos);
 uint32_t mixer_voice_position(int v);
 
 void mixer_set_master_volume(int vol);
+void mixer_mute(int on);                         /* the player's mute, over the game's volume */
 int  mixer_trace_enabled(void);
 
 void *mixer_load_wav(const char *path, uint32_t *bytes, int *rate, int *bits, int *channels);
