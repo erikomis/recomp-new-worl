@@ -79,23 +79,35 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--pacing frame` | how frames reach the screen: `frame` (the default) on the game's frame boundary, `even` at the flip, `all` every write |
 | `--game DIR` | the game's install root, the folder with `WINO` and `GTADATA` (default `./game`) |
 | `--preset enhanced` | the picture: `classic` (the original, the default), `enhanced` or `remastered` |
-| `--aa fxaa` | FXAA on the frame (`off` by default) |
+| `--aa smaa` | anti-aliasing: `fxaa` on the frame, `smaa` on the city alone with the HUD kept (`off` by default) |
+| `--bloom 0.5` | bloom from the city's bright parts, 0..2 (Remastered: 0.5) |
 | `--scaler lanczos` | the frame resampled on the GPU to the size it is shown at: `lanczos`, or `metalfx` when enlarging (`off`: the scaling above) |
 | `--lut FILE.cube`, `--lut-strength 0.8` | a 3D colour LUT over the picture |
 
 GTA1's picture effects (`src/macos/gta1_present.m`) are GTA2's presenter on
 the finished frame: the sharpen, contrast, saturation, vibrance and vignette
-of the presets, FXAA, the LUT and the scaler. GTA1 draws in software, so
-they take the whole frame, HUD included: no SMAA, bloom or lighting, which
-need the world apart from the HUD or the renderer's own data. With all of
-them off (Classic, the default) screen.c presents as it always has. With
+of the presets, FXAA, the LUT and the scaler, which take the whole frame. SMAA
+and bloom take the city alone. `sub_00430D40` draws a frame into the page the
+row table points at: the city (`sub_004389F0`), then the HUD over it
+(`sub_00483390`: the score, the arrow, the pager). Found by filling the page
+with a sentinel colour and watching each call paint over it. A hook at the top
+of `sub_00483390` (`tools/patch_gen.py`; the Windows host's does nothing)
+copies the city out while SMAA or bloom is on. When that page is the frame
+shown, the city is anti-aliased and its bright parts taken. The frame is then
+composed again: the frame's own pixel where it differs from the city (the
+HUD), the processed city elsewhere. Lighting and HD textures would need a GPU
+renderer for GTA1. With all of the effects off (Classic, the default)
+screen.c presents as it always has. With
 one on, each new frame is uploaded to a Metal texture (565 as B5G6R5, the
 8-bit front end through its palette) and drawn into SDL's target. In tests
 that path, forced with no effect (`GTA1_PRESENT_GPU=1`,
 `GTA1_PRESENT_CHECK=1`), drew 35 frames identical to screen.c's conversion:
-the 8-bit and 16-bit front end at 640x480 and the city at 1920x1080. With
-Remastered, FXAA and Lanczos the city ran at the same 22-24 frames a second
-as Classic, with the same worst gap (47-52 ms). `GTA1_PRESENT_SHOTS=DIR`
+the 8-bit and 16-bit front end at 640x480 and the city at 1920x1080. Composed
+from the city with no effect (`GTA1_PRESENT_SPLIT=1` as well), 24 city frames
+at 1920x1080 were identical too: each copy matched the page shown, and the HUD
+came back exactly. With Remastered (bloom 0.5) and SMAA, or Remastered with
+FXAA and Lanczos, the city ran at Classic's 22-24 frames a second and worst
+gap (about 50 ms), and the score and multipliers keep their hard pixels. `GTA1_PRESENT_SHOTS=DIR`
 writes the drawn frames as PPMs.
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
