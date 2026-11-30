@@ -133,8 +133,13 @@ static int map_by_hand(int i) {
     return SDL_GameControllerAddMapping(mapping) >= 0;
 }
 
+/* SDL's controller subsystem is brought up once. Bringing it up again on each
+ * look for a pad (the pump's, while none is there) leaked a hash table each
+ * time under SDL3's SDL2 compatibility layer (seen by leaks(1)). */
+static int g_sdl_pads = -1;                     /* -1 not tried, 0 failed, 1 up */
 static void pad_connect(void) {
-    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) < 0) return;
+    if (g_sdl_pads < 0) g_sdl_pads = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0;
+    if (!g_sdl_pads) return;
     for (int i = 0; i < SDL_NumJoysticks() && !g_pad; i++) {
         if (!SDL_IsGameController(i) && !map_by_hand(i)) continue;
         if (!SDL_IsGameController(i)) continue;
@@ -162,6 +167,10 @@ void gta_pad_pump(void) {
             g_pad = NULL;
             fprintf(stderr, "[pad] disconnected\n");
         }
+        static uint32_t last_look;                  /* a pad plugged in is found within a second */
+        uint32_t now = SDL_GetTicks();
+        if (now - last_look < 1000) return;
+        last_look = now;
         pad_connect();
         if (!g_pad) return;
     }
