@@ -158,8 +158,10 @@ uint32_t hires_view_width(uint32_t v) {
  * The front end does not come here (0x502F34 is the city's flag) and keeps
  * the presenter's own pacing. --pacing even or all turn this off. */
 int gta_present_at_frame = 1;
+void (*gta_frame_hook)(void);                    /* GTA1's host: the top of each city frame (gta1_replay.c) */
 int gta_frame_wait(void) {
     uint32_t n = MEM32(g_esp + 4);
+    if (gta_frame_hook) gta_frame_hook();        /* every city frame, the timer's first ones included */
     if (!MEM8(0x502F34) || !MEM32(0x775584)) return 0;   /* the original returns at once */
     hle_block_begin();                           /* the timer's thread runs guest code: let it */
     while (MEM32(0x775580) < n) {

@@ -510,6 +510,12 @@ int main(int argc, char **argv) {
         pthread_detach(t);
     }
     gta_keys_start(0);                    /* GTA_KEYS: a bring-up run's key script */
+    {   /* GTA1_TICK_KEYS / _LOG / _SHOTS: replay by city frame (gta1_replay.c) */
+        extern int gta1_replay_start(void);
+        extern void gta1_replay_frame(void);
+        extern void (*gta_frame_hook)(void);
+        if (gta1_replay_start() == 0) gta_frame_hook = gta1_replay_frame;
+    }
     printf("  entering 0x%08X\n\n", entry_va);
     fflush(stdout);
     uint32_t rc = hle_call_guest(entry_va, 0, NULL);

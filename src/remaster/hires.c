@@ -133,3 +133,7 @@ int gta_frame_wait(void) { return 0; }
 /* tools/patch_gen.py also calls this before the HUD is drawn over the city
  * (sub_00483390), for the macOS host's world-only picture effects. */
 void gta1_world_drawn(void) {}
+
+/* And at the top of the CRT's clock(), for the macOS host's replays: 0 here,
+ * the original clock() runs. */
+int gta1_clock(uint32_t *ms) { (void)ms; return 0; }

@@ -38,6 +38,11 @@ HOOKS = {   # function -> the line put at its top (GTA1 addresses)
     # city out first, for picture effects on the world alone (src/macos/main.c);
     # the Windows host's hook does nothing.
     'sub_00483390': 'extern void gta1_world_drawn(void); gta1_world_drawn();',
+    # the CRT's clock() (ms since start), which the city reads for its pager,
+    # messages and other timers: the macOS host's replay by city frame
+    # (src/macos/gta1_replay.c) makes it follow the frames; otherwise, and on
+    # the Windows host, the original runs.
+    'sub_0049CCB8': 'extern int gta1_clock(uint32_t *); if (gta1_clock(&g_eax)) { g_esp += 4; return; }',
 }
 
 LINES = {   # instruction address -> its replacement
