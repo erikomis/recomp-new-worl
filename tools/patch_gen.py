@@ -52,6 +52,7 @@ HOOKS = {   # function -> the line put at its top (GTA1 addresses)
     # against the original under GTA1_RASTER_CHECK (src/macos/gta1_raster.c);
     # otherwise, and on the Windows host, the original alone runs.
     'sub_0049B328': 'extern int gta1_raster_face(void); if (gta1_raster_face()) { g_esp += 4; return; }',
+    'sub_0049B778': 'extern int gta1_raster_wall(void); if (gta1_raster_wall()) { g_esp += 4; return; }',
 }
 
 LINES = {   # instruction address -> its replacement

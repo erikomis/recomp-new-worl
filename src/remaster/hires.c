@@ -143,3 +143,4 @@ int gta1_clock(uint32_t *ms) { (void)ms; return 0; }
 void gta1_fps_draw(int end) { (void)end; }
 void gta1_fps_object(uint32_t pos) { (void)pos; }
 int gta1_raster_face(void) { return 0; }
+int gta1_raster_wall(void) { return 0; }
