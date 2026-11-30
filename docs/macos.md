@@ -141,6 +141,42 @@ need the GPU presenter: they are shown from the drawing page.
 - **At 120:** the screen held it to 60 here, the Mac being on battery
   (presenting waited 11.9 ms a frame for the display). Drawing took 3.5 ms.
 
+### GTA1's renderer, mapped (the groundwork for drawing it on the GPU)
+
+What GTA1 draws, read off the lift and checked by outlining one city frame's
+primitives over the frame itself. Nothing below changes the game; it is what
+a GPU renderer for GTA1 (HD tiles and sprites, filtering, light) would take
+over.
+
+- **The frame:** `sub_00430D40` draws the city (`sub_004389F0`, layer by
+  layer), then the HUD over it (`sub_00483390`). Only nine functions under the
+  city write pixels (`sub_004994B9`..`sub_0049B778`, one per fill mode),
+  through the frame's row table.
+- **Block faces:** `sub_00497035(flags, tile, x0, x1, x2, x3, y0, y1)` draws a
+  trapezoid with horizontal parallel edges, `x0`-`x1` at `y0` and `x2`-`x3`
+  at `y1`. One block at 720p is 136 pixels square. `sub_00497332` takes the
+  same shape for the walls; its flags add the shading (`0x4000`, `0x8000`,
+  `0xC000`), and `0x200000` most likely marks the walls whose parallel edges
+  are vertical. A city frame at 720p drew some 140 of them.
+- **Sprites:** `sub_0049787C(flags, x0..x3, y0..y3, width, height)` draws a
+  rotated quad, used for cars, pedestrians and trees. The outlines fell exactly
+  on them.
+- **Free quads:** `sub_00497710(flags, tile, x0..x3, y0..y3, u0..u3,
+  v0..v3)`; `u3 < 0` makes it a triangle. None in that frame.
+- **Tiles:** `sub_00497DFC(tile, flags)` finds a tile's texels. Pages are
+  256x256 of 8-bit palette indices, 16 tiles of 64x64 each, at `[0x78C110]`
+  plus `(tile >> 4) << 16`, and the tile at `((tile & 3) * 64, ((tile >> 2) &
+  3) * 64)` in it. Shaded tiles go through a cache of converted copies
+  (`0x78C120`, an LRU list at `0x78C720`/`0x78C114`), the cache whose
+  bookkeeping the 60 FPS transaction leaves as the game's own draw left it.
+- **Polygons:** `sub_00496CF0` walks a polygon's edges from its top vertex
+  (`sub_00499FD2`). The polygon record is at `[0x78E8C0]`, its vertex count at
+  `+6` and its vertices (x, y as words) from `+0x10`.
+
+Still to map before a GPU renderer can match the software one: the fill
+modes' colour lookup (8-bit index and shade to RGB565), transparency, and
+the walls' flag bits.
+
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling and Frame rate
 take effect at once. The settings are remembered in `gta-macos.ini`
