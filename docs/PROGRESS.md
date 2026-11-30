@@ -46,6 +46,7 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] Anisotropic filtering (`--aniso 2..16`, opt-in): taps along a pixel's longer extent in the texture; off = identical
 - [x] Optional modern lettering (`tools/gta2_font_pack.py`, pack profile font-restyle-v1): the game's fonts drawn anew with a macOS font, in each glyph's cell, baseline and colours, accents included
 - [x] GTA1 on macOS: picture presets, FXAA, LUT and the GPU scaler on its finished frame (`--preset`, `--aa fxaa`, `--scaler`, `--lut`, F10), GTA2's presenter; off = screen.c's path; the GPU path with no effect identical to screen.c's conversion
+- [x] GTA1 on macOS: 60 and 120 FPS (`--fps`, F10), frames of the host's own between the city's 23.3 steps, camera and objects blended; each such frame a transaction on `.data`, checked to leave it as it was
 - [x] GTA1 on macOS: SMAA and bloom on the city alone (`--aa smaa`, `--bloom`, Remastered), the city copied before the HUD (`sub_00483390`) and the frame composed again with its HUD exact
 - [ ] MetalFX temporal (needs motion vectors and depth the engine does not give)
 - [ ] Validate missions, physical gamepad input, extended stability and visual parity

@@ -81,6 +81,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--preset enhanced` | the picture: `classic` (the original, the default), `enhanced` or `remastered` |
 | `--aa smaa` | anti-aliasing: `fxaa` on the frame, `smaa` on the city alone with the HUD kept (`off` by default) |
 | `--bloom 0.5` | bloom from the city's bright parts, 0..2 (Remastered: 0.5) |
+| `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
 | `--scaler lanczos` | the frame resampled on the GPU to the size it is shown at: `lanczos`, or `metalfx` when enlarging (`off`: the scaling above) |
 | `--lut FILE.cube`, `--lut-strength 0.8` | a 3D colour LUT over the picture |
 
@@ -110,9 +111,39 @@ FXAA and Lanczos, the city ran at Classic's 22-24 frames a second and worst
 gap (about 50 ms), and the score and multipliers keep their hard pixels. `GTA1_PRESENT_SHOTS=DIR`
 writes the drawn frames as PPMs.
 
+At `--fps 60` or `120` (`src/macos/gta1_fps.c`), the city's logic still runs
+its 23.3 steps a second, each with the game's own draw, exactly as before.
+While the frame limiter waits for the next step, frames of the host's own are
+drawn with the game's draw (`sub_00430D40`). They show the world between the
+last two steps, so the picture is a step behind the logic:
+
+- **The camera:** the player's view record, `0x74F160` + `0x1BC` per player
+  (height `+0x18`, position `+0x1C`/`+0x20`, 64 units a block).
+- **Each object as it is drawn:** the argument of `sub_0047C050` and the
+  object attached at `+0x50`, with x, y, z in 16.16 and the angle at `+0x18`,
+  1024 a turn.
+- **The positions** are those the game's own draw drew, blended. A jump of
+  four blocks or more is not blended.
+
+Each such frame is a transaction. `.data` (`0x4AB000`-`0x791000`, the
+globals and the object pools) is copied before it and put back after it, all
+but the 70 Hz timer's count, which another thread keeps. A test drew such a
+frame inside the game's own frame and then that frame again. 59 times out of
+59, the frame and every word of `.data` came out as they had without it.
+`GTA1_FPS_CHECK=1` compares `.data` after every frame of ours: no differences
+in any run, at 60 and 120, with and without Remastered and SMAA. These frames
+need the GPU presenter: they are shown from the drawing page.
+
+- **Measured at 60:** 720p, and 1080p with Remastered and SMAA, showed 59-60
+  frames a second over 22 steps.
+- **The drawing cost:** 3.0 ms at 720p, 6.8 ms at 1080p and about 28 ms at 4K
+  (the software rasteriser), so 4K cannot keep 60.
+- **At 120:** the screen held it to 60 here, the Mac being on battery
+  (presenting waited 11.9 ms a frame for the display). Drawing took 3.5 ms.
+
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
-fullscreen, F12 scaling; F10's Picture, Anti-aliasing and Resampling take
-effect at once. The settings are remembered in `gta-macos.ini`
+fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling and Frame rate
+take effect at once. The settings are remembered in `gta-macos.ini`
 beside the program. A controller maps to the game's keys: the stick and
 dpad steer, A is the vehicle, B attacks, X brakes, Y is special, the
 shoulders change weapon, Start is Esc.
