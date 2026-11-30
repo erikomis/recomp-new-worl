@@ -10,7 +10,7 @@
 int gta1_present_start(void);
 /* 0 Classic (the original picture), 1 Enhanced, 2 Remastered. */
 void gta1_present_preset(int preset);
-/* 0 off, 1 FXAA. */
+/* 0 off, 1 FXAA, 2 SMAA (on the world alone, the HUD kept). */
 void gta1_present_aa(int mode);
 /* 0 off (screen.c's scaling), 1 Lanczos, 2 MetalFX when enlarging. Returns the mode set. */
 int gta1_present_scaler(int mode);
@@ -19,5 +19,13 @@ int gta1_present_lut(const char *path, float strength);
 int gta1_present_preset_of(const char *name);    /* -1 if none */
 int gta1_present_scaler_of(const char *name);    /* -1 if none */
 void gta1_present_report(void);
+
+/* The world before the HUD (main.c, at the top of sub_00483390): whether it
+ * is wanted (SMAA or bloom on), and the city's pixels (RGB565, w x h, valid
+ * until the next call) with the page they were drawn in. */
+int gta1_present_world_wanted(void);
+void gta1_present_world_taken(const uint16_t *px, int w, int h, const void *page);
+/* Bloom over the world: strength 0..2 (0 off), -1 for the preset's. */
+void gta1_present_bloom(float strength);
 
 #endif

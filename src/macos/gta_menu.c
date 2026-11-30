@@ -51,12 +51,12 @@ static const char *const k_pic[3] = { "Classic", "Enhanced", "Remastered" };
 int gta_menu_gta2_picture(void) { return g_gta2 ? g_pic : 0; }
 int gta_menu_picture(void) { return g_pic; }
 void gta_menu_gta2_set_picture(int p) { if (p >= 0 && p < 3) g_pic = p; }
-static int g_aa;                        /* anti-aliasing, at once: 0 off, 1 FXAA, 2 SMAA (GTA2 only) */
+static int g_aa;                        /* anti-aliasing, at once: 0 off, 1 FXAA, 2 SMAA (on the world alone) */
 static const char *const k_aa[] = { "off", "fxaa", "smaa" };
 static const char *const k_aa_label[] = { "Off", "FXAA", "SMAA 1x" };
 static hle_menu_item_t g_aam[3];
 int gta_menu_gta2_aa(void) { return g_gta2 ? g_aa : 0; }
-int gta_menu_aa(void) { return g_gta2 || g_aa < 2 ? g_aa : 1; }   /* GTA1 has no world/HUD split for SMAA */
+int gta_menu_aa(void) { return g_aa; }
 void gta_menu_gta2_set_aa(int mode) { if (mode >= 0 && mode < 3) g_aa = mode; }
 
 static hle_menu_item_t g_sclm[3];
@@ -152,7 +152,7 @@ static void save_all(void) {
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_gview); ini_set("game", "camera", v); }
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v); }
     ini_set("present", "picture", k_pic[g_pic]);
-    ini_set("present", "aa", k_aa[gta_menu_aa()]);
+    ini_set("present", "aa", k_aa[g_aa]);
     ini_set("present", "scaler", k_scl[g_scl]);
 }
 
@@ -221,16 +221,16 @@ static void menu_open(void) {
     if (!g_gta2) {
     g_main[n].label = "View"; g_main[n].hint = "zoom";
     g_main[n].sub = g_view, g_main[n].nsub = 5, g_main[n].id = 0, n++;
-    /* GTA1's picture on the GPU (gta1_present.m): on the whole frame, HUD
-     * included, so FXAA only (SMAA and bloom want the world alone). */
+    /* GTA1's picture on the GPU (gta1_present.m): FXAA on the whole frame,
+     * SMAA on the world alone (the city kept before the HUD is drawn). */
     for (int k = 0; k < 3; k++)
         g_picm[k].label = k_pic[k], g_picm[k].id = ID_PIC + k, g_picm[k].checked = g_pic == k;
     g_main[n].label = "Picture"; g_main[n].hint = NULL;
     g_main[n].sub = g_picm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
-    for (int k = 0; k < 2; k++)
-        g_aam[k].label = k_aa_label[k], g_aam[k].id = ID_AA + k, g_aam[k].checked = gta_menu_aa() == k;
+    for (int k = 0; k < 3; k++)
+        g_aam[k].label = k_aa_label[k], g_aam[k].id = ID_AA + k, g_aam[k].checked = g_aa == k;
     g_main[n].label = "Anti-aliasing"; g_main[n].hint = NULL;
-    g_main[n].sub = g_aam, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+    g_main[n].sub = g_aam, g_main[n].nsub = 3, g_main[n].id = 0, n++;
     for (int k = 0; k < 3; k++)
         g_sclm[k].label = k_scl_label[k], g_sclm[k].id = ID_SCL + k, g_sclm[k].checked = g_scl == k;
     g_main[n].label = "Resampling"; g_main[n].hint = NULL;
@@ -307,7 +307,7 @@ void gta_menu_start(void) {
         if (g_gta2 && ini_get("game", "camera", v, sizeof v)) gta_menu_gta2_set_view(atoi(v));
         if (g_gta2 && ini_get("present", "fxaa", v, sizeof v)) g_aa = !strcmp(v, "1");   /* the older key */
         if (ini_get("present", "aa", v, sizeof v))
-            for (int k = 0; k < (g_gta2 ? 3 : 2); k++) if (!strcasecmp(v, k_aa[k])) g_aa = k;
+            for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_aa[k])) g_aa = k;
         if (ini_get("present", "scaler", v, sizeof v))
             for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_scl[k])) g_scl = k;
         if (ini_get("present", "picture", v, sizeof v))

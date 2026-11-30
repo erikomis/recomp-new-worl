@@ -213,6 +213,31 @@ static int quit_watch(void *ud, SDL_Event *e) {
     return 1;
 }
 
+/* ---- the world before the HUD -------------------------------------------
+ * sub_00430D40 draws a frame into the page the row table points at: the city
+ * (sub_004389F0), then the HUD over it (sub_00483390: the score, the arrow,
+ * the pager). tools/patch_gen.py calls here at the top of sub_00483390. While
+ * gta1_present.m wants the world alone (SMAA, bloom), the city is copied out
+ * before the HUD lands on it, with the page it is in. */
+extern uint32_t g_rows_va;
+void gta1_world_drawn(void) {
+    static uint16_t *buf;
+    static size_t n;
+    const uint8_t *px;
+    const uint32_t *pal;
+    int w, h, pitch, bpp;
+    if (!gta1_present_world_wanted()) return;
+    if (!hle_dd_frame(&px, &w, &h, &pitch, &bpp, &pal, NULL) || bpp != 16 || w <= 0 || h <= 0) return;
+    if (n < (size_t)w * h) {
+        free(buf);
+        n = (size_t)w * h;
+        if (!(buf = malloc(n * 2))) { n = 0; return; }
+    }
+    for (int y = 0; y < h; y++)
+        memcpy(buf + (size_t)y * w, &MEM8(MEM32(g_rows_va + 4u * (uint32_t)y)), (size_t)w * 2);
+    gta1_present_world_taken(buf, w, h, &MEM8(MEM32(g_rows_va)));
+}
+
 /* F10's Picture, Anti-aliasing and Resampling (gta_menu.c), at once:
  * applied when they change. */
 extern int gta_menu_picture(void), gta_menu_aa(void), gta_menu_scaler(void);
@@ -276,7 +301,7 @@ int main(int argc, char **argv) {
     const char *game = "game";
     const char *scale = NULL, *lut = NULL;
     int run = 0, preset = -1, aa = -1, scaler = -1;
-    float lut_strength = 1.0f;
+    float lut_strength = 1.0f, bloom = -1;
     setvbuf(stderr, NULL, _IONBF, 0);
 
     g_rm.res_w = 1920; g_rm.res_h = 1080;   /* the remaster's defaults; --classic for 640x480 */
@@ -311,19 +336,20 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--aa") && i + 1 < argc) {
             const char *m = argv[++i];
-            if (strcmp(m, "off") && strcmp(m, "fxaa")) { fprintf(stderr, "--aa off|fxaa\n"); return 1; }
-            aa = !strcmp(m, "fxaa");
+            if (strcmp(m, "off") && strcmp(m, "fxaa") && strcmp(m, "smaa")) { fprintf(stderr, "--aa off|fxaa|smaa\n"); return 1; }
+            aa = !strcmp(m, "fxaa") ? 1 : !strcmp(m, "smaa") ? 2 : 0;
         }
         else if (!strcmp(argv[i], "--scaler") && i + 1 < argc) {
             if ((scaler = gta1_present_scaler_of(argv[++i])) < 0) { fprintf(stderr, "--scaler off|lanczos|metalfx\n"); return 1; }
         }
         else if (!strcmp(argv[i], "--lut") && i + 1 < argc) lut = argv[++i];
         else if (!strcmp(argv[i], "--lut-strength") && i + 1 < argc) lut_strength = (float)atof(argv[++i]);
+        else if (!strcmp(argv[i], "--bloom") && i + 1 < argc) bloom = (float)atof(argv[++i]);
         else {
             printf("usage: gta1 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer]\n"
                    "            [--res WxH] [--view 25..100] [--classic] [--pacing frame|even|all] [--game DIR]\n"
                    "            [--join ADDR[:PORT]] [--port N] [--mute] [--watchdog S] [--trace]\n"
-                   "            [--preset classic|enhanced|remastered] [--aa off|fxaa]\n"
+                   "            [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--bloom 0..2]\n"
                    "            [--scaler off|lanczos|metalfx] [--lut FILE.cube] [--lut-strength 0..1]\n"
                    "\n"
                    "--game DIR is the game's install root: the folder holding WINO and GTADATA\n"
@@ -464,6 +490,7 @@ int main(int argc, char **argv) {
     if (!hle_screen_frame_hook) hle_screen_frame_hook = count_shown;
     /* Picture effects on the GPU (gta1_present.m): taken only while one is on. */
     picture_from_menu();                  /* the choices first: the presenter starts with them */
+    if (bloom >= 0) gta1_present_bloom(bloom);
     if (!g_headless && gta1_present_start() == 0) {
         if (lut) gta1_present_lut(lut, lut_strength);
         atexit(gta1_present_report);
