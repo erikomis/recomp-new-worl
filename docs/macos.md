@@ -82,7 +82,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--aa smaa` | anti-aliasing: `fxaa` on the frame, `smaa` on the city alone with the HUD kept (`off` by default) |
 | `--bloom 0.5` | bloom from the city's bright parts, 0..2 (Remastered: 0.5) |
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
-| `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (off: the original) |
+| `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (F10's City renderer; off: the original) |
 | `--scaler lanczos` | the frame resampled on the GPU to the size it is shown at: `lanczos`, or `metalfx` when enlarging (`off`: the scaling above) |
 | `--lut FILE.cube`, `--lut-strength 0.8` | a 3D colour LUT over the picture |
 
@@ -236,8 +236,9 @@ order the game draws them, as one instanced draw.
   - the sprites' pages, which are made up as the sprites are drawn: each
     polygon compares its page with the copy.
 
-**`--gpu-city`** (or `GTA1_GPU=1`), off by default, makes the GPU draw the
-city in place of the game's fills.
+**`--gpu-city`** (or `GTA1_GPU=1`, or F10's City renderer, remembered in
+the ini), off by default, makes the GPU draw the city in place of the game's
+fills. A change takes effect at the next city frame, never inside one.
 - **How:** each fill's spans are taken and the fill is skipped. Where the HUD
   goes over the city they are drawn into the frame itself. They are also
   drawn before any fill no model covers, so that fill keeps its order.
@@ -266,8 +267,8 @@ Next on the same ground: HD tiles and filtering. Those change what a fragment
 samples, not which pixels the game asks for.
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
-fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling and Frame rate
-take effect at once. The settings are remembered in `gta-macos.ini`
+fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate and City
+renderer take effect at once. The settings are remembered in `gta-macos.ini`
 beside the program. A controller maps to the game's keys: the stick and
 dpad steer, A is the vehicle, B attacks, X brakes, Y is special, the
 shoulders change weapon, Start is Esc.

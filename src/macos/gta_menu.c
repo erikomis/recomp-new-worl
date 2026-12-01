@@ -23,7 +23,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -68,6 +68,11 @@ static const char *const k_scl_label[] = { "Off (the scaling above)", "Lanczos",
 int gta_menu_gta2_scaler(void) { return g_gta2 ? g_scl : 0; }
 int gta_menu_scaler(void) { return g_scl; }
 void gta_menu_gta2_set_scaler(int m) { if (m >= 0 && m < 3) g_scl = m; }
+/* GTA1: the city drawn by the GPU in place of the game's fills (gta1_gpu.m), at once. */
+static int g_gpu_city;
+static hle_menu_item_t g_gpum[2];
+int gta_menu_gpu_city(void) { return g_gpu_city; }
+void gta_menu_set_gpu_city(int on) { g_gpu_city = on != 0; }
 /* GTA2: the camera further back (gta2_widescreen.c's --view), at once. */
 static const int k_gview[] = { 100, 115, 130, 150 };
 static int g_gview = 100;
@@ -156,6 +161,7 @@ static void save_all(void) {
     ini_set("present", "picture", k_pic[g_pic]);
     ini_set("present", "aa", k_aa[g_aa]);
     ini_set("present", "scaler", k_scl[g_scl]);
+    if (!g_gta2) ini_set("present", "city", g_gpu_city ? "gpu" : "software");
 }
 
 /* ---- the menu ----------------------------------------------------------- */
@@ -182,6 +188,7 @@ static void menu_chosen(int id) {
     else if (id >= ID_PIC && id < ID_PIC + 3) g_pic = id - ID_PIC;
     else if (id >= ID_AA && id < ID_AA + 3) g_aa = id - ID_AA;
     else if (id >= ID_SCL && id < ID_SCL + 3) g_scl = id - ID_SCL;
+    else if (id == ID_GPU || id == ID_GPU + 1) g_gpu_city = id - ID_GPU;
     else if (id == ID_SOUND) {
         g_muted = !g_muted;
         mixer_mute(g_muted);
@@ -243,6 +250,10 @@ static void menu_open(void) {
     }
     g_main[n].label = "Frame rate"; g_main[n].hint = NULL;
     g_main[n].sub = g_fpsm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+    g_gpum[0].label = "Software (original)", g_gpum[0].id = ID_GPU, g_gpum[0].checked = !g_gpu_city;
+    g_gpum[1].label = "GPU (the same picture, faster at 4K)", g_gpum[1].id = ID_GPU + 1, g_gpum[1].checked = g_gpu_city;
+    g_main[n].label = "City renderer"; g_main[n].hint = NULL;
+    g_main[n].sub = g_gpum, g_main[n].nsub = 2, g_main[n].id = 0, n++;
     }
     if (g_gta2) {   /* more world at the sides, past 4:3; it widens what the game counts as on screen */
         g_main[n].label = "Widescreen (Hor+)"; g_main[n].hint = "next start";
@@ -320,6 +331,7 @@ void gta_menu_start(void) {
             for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_scl[k])) g_scl = k;
         if (ini_get("present", "picture", v, sizeof v))
             for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_pic[k])) g_pic = k;
+        if (!g_gta2 && ini_get("present", "city", v, sizeof v)) g_gpu_city = !strcasecmp(v, "gpu");
         if (ini_get("game", "fps", v, sizeof v)) {
             int f = atoi(v);
             if (f == 30 || f == 60 || f == 120) g_fps = f;

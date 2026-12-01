@@ -115,7 +115,10 @@ static int mode(void) {
     if (g_mode < 0) g_mode = getenv("GTA1_GPU_CHECK") ? 1 : getenv("GTA1_GPU") ? 2 : 0;
     return g_mode;
 }
-void gta1_gpu_set(int on) { if (on) g_mode = 2; else if (g_mode == 2) g_mode = 0; }
+/* F10's City renderer and --gpu-city: taken at the next city frame's start,
+ * never inside one (a frame's fills all go one way). */
+static int g_mode_next = -1;
+void gta1_gpu_set(int on) { g_mode_next = on ? 2 : 0; }
 int gta1_gpu_wanted(void) { return mode() && !g_dead && g_in_city; }
 int gta1_gpu_checking(void) { return mode() == 1; }
 
@@ -256,6 +259,11 @@ static size_t rows_pitch(int h) {
 void gta1_gpu_city(void) {
     if (g_in_city) flush();                              /* a city draw left before the HUD: its spans go in */
     g_in_city = 0;
+    if (g_mode_next >= 0 && mode() != 1) {               /* (checking stays checking) */
+        if (g_mode != g_mode_next) fprintf(stderr, "[gpu] the city drawn by the %s\n", g_mode_next ? "GPU" : "game's own fills");
+        g_mode = g_mode_next;
+    }
+    g_mode_next = -1;
     static double last;
     double now = CACurrentMediaTime();
     if (now - last > 0.5) unwrap();
