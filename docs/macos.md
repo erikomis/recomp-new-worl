@@ -347,6 +347,14 @@ gradient to smooth:
 Blending light across faces would carry a wall's light onto its roof and the
 ground, as lighting the game does not have. So it is not done.
 
+**Better shadows, looked at.** GTA1's shadows are painted: the dark bands
+beside the buildings are darker variants of the ground's tiles, edge and all
+(the GPU's city matches the game's fills there too), and the cars and people
+have none. No fill blends a shadow (with blended polygons marked, a drive
+through the first city at 5120x1440 showed none), so there is no shadow to
+soften the way GTA2's sprites' shadows are. Adding shadows would be lighting
+the game does not have; it is not done.
+
 **Bloom on the city's lights, looked at.** The city is in daylight and the
 style marks no texel as a light. In the 72 groups, no texel keeps its
 brightness in the darker levels, as a lit window or a sign would. A key by
@@ -420,6 +428,14 @@ with `GTA1_GPU_CHECK=1` over 400 city frames at each of the last two, the
 GPU's city matched the game's fills in every pixel. With `--gpu-city` and
 `--fps 60`, 5120x1440 shows 60 frames a second and 5K 57.5 (7 ms drawn a
 frame).
+
+**Progress saves.** GTA1 keeps a player's progress in
+`GTADATA\PLAYER_A.DAT`. Writes under the game's drive land in the overlay
+(`macos-overlay/` beside the game folder), so the game folder stays as
+installed, and the overlay's copy is the one read from then on. Checked with
+`HLE_FILETRACE=1`: a game played and quit (the results screen, the high
+scores, the menu) opened the file for writing into the overlay, which then
+differed from the installed one; the next run opened the overlay's copy.
 
 **F10's Gamma** (`--gamma 0.5..3.0`). GTA1 has no gamma setting of its own.
 The presenter draws every frame through a display table per channel (the one
