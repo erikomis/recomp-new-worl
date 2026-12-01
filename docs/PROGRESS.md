@@ -61,6 +61,7 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] GTA1 on macOS: progress saves (`PLAYER_A.DAT`) written into the overlay after a game and read back by the next run; better shadows looked at and not done (painted in the tiles; no sprite shadows)
 - [x] GTA1 on macOS: anisotropic filtering and mipmaps looked at and not added: the city's textures are drawn at 1:1 or larger (0.04% of pixels minified at 1080p; 1.1% more than 2:1 at 720p zoomed out to 45%)
 - [ ] MetalFX temporal (needs motion vectors and depth the engine does not give)
+- [x] GTA1 on macOS: 40 minutes at 4K with every option on: no fault, leaks flat at 426 blocks, footprint flat, 58-60 FPS
 - [ ] Validate missions, physical gamepad input, extended stability and visual parity
 
 See [the macOS audit](gta2-remaster-audit.md) for measured scope, evidence,

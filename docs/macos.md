@@ -348,6 +348,13 @@ gradient to smooth:
 Blending light across faces would carry a wall's light onto its roof and the
 ground, as lighting the game does not have. So it is not done.
 
+**A 40-minute run with everything on.** 4K, `--gpu-city --fps 60 --preset
+remastered --aa smaa --hud auto --filter smooth`, driving round the first
+city by a key script: no fault; `leaks` every five minutes counted 426
+blocks (20 KB) each time, the count of a run with none of these, and the
+footprint stayed at 1066-1068 MB. The frame rate was 58-60 throughout but for
+the start and the moments `leaks` held the process to read it.
+
 **Anisotropic filtering and mipmaps, looked at.** They help only where a
 texture is drawn smaller than it is. Measured over each span's step in the
 texture (the GPU renderer's spans, a minute of driving each): at 1080p and
