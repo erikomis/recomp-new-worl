@@ -30,7 +30,9 @@
  * the top), else from its own centre (the arrow by the player), and kept on
  * the screen: one too wide or too tall for the scale (a message as long as
  * the screen is wide) is enlarged as far as it fits. Under where it was, the
- * city as it was drawn before it.
+ * city as it was drawn before it. Smooth (gta1_present_hud_smooth, F10's HUD
+ * filter) enlarges by Scale2x at 2, Scale3x at 3 and Scale2x twice at 4
+ * instead of whole pixels, what is not the HUD's being one more colour.
  *
  * Gamma (gta1_present_gamma, F10's Gamma): GTA1 has none of its own, so the
  * display table the presenter draws through (GTA2's gamma ramp) is made from
@@ -86,8 +88,8 @@ static id<MTLRenderPipelineState> g_pipe_widen, g_pipe_compose, g_pipe_hud;
 #define HUD_CELL 8
 #define HUD_MAX 64
 #define HUD_NEAR 32
-typedef struct { float ax, ay, dx, dy, s, pad[3]; int32_t x0, y0, x1, y1; } hud_rect_t;   /* anchor, shift, scale, the element (inclusive) */
-static int g_hud = 1;
+typedef struct { int32_t a2x, a2y, dx, dy, x0, y0, x1, y1, s, pad[3]; } hud_rect_t;   /* twice the anchor, shift, the element (inclusive), scale */
+static int g_hud = 1, g_hud_smooth;                  /* g_hud_smooth: Scale2x / Scale3x instead of whole pixels */
 static float g_gamma = 1;
 static uint8_t g_dtab[3][256];                       /* the display table: identity, or the gamma's */
 static int g_dtab_made;
@@ -149,6 +151,10 @@ static int hud_scale(int h) {
 void gta1_present_gamma(float gamma) {
     g_gamma = gamma >= 0.5f && gamma <= 3.0f ? gamma : 1;
     dtab();
+    apply();
+}
+void gta1_present_hud_smooth(int on) {
+    g_hud_smooth = on != 0;
     apply();
 }
 void gta1_present_hud(int scale) {
@@ -277,19 +283,75 @@ static const char *k_g1_src =
 /* The same with the HUD enlarged: each element's pixel at p is the one
  * (p - shift - anchor) / scale + anchor of the frame, if that is the
  * element's and differs from the city; the HUD past HUD_MAX elements as drawn. */
-"struct HudR { float2 a, d; float4 s; int4 r; };\n"
+"struct HudR { int4 g; int4 r; int4 s; };\n"   /* twice the anchor, shift; the element; scale */
+"#define NONE 0x10000u\n"
+"static uint hpx(texture2d<float, access::read> f, texture2d<float, access::read> w, int2 q) {\n"
+"    if (any(q < 0) || q.x >= int(f.get_width()) || q.y >= int(f.get_height())) return NONE;\n"
+"    uint3 fq = q565(f.read(uint2(q)).rgb);\n"
+"    if (all(fq == q565(w.read(uint2(q)).rgb))) return NONE;\n"   /* not the HUD's */
+"    return fq.x << 11 | fq.y << 5 | fq.z;\n"
+"}\n"
+/* Scale2x (EPX) and Scale3x (AdvanceMAME): the HUD's pixels, what is not the
+ * HUD's being one more colour, so its letters' diagonals are filled in. */
+"static uint scale2(texture2d<float, access::read> f, texture2d<float, access::read> w, int2 q, int2 k) {\n"
+"    uint P = hpx(f, w, q), A = hpx(f, w, q + int2(0, -1)), B = hpx(f, w, q + int2(1, 0));\n"
+"    uint C = hpx(f, w, q + int2(-1, 0)), D = hpx(f, w, q + int2(0, 1));\n"
+"    if (k.x == 0 && k.y == 0) return C == A && C != D && A != B ? A : P;\n"
+"    if (k.x == 1 && k.y == 0) return A == B && A != C && B != D ? B : P;\n"
+"    if (k.x == 0) return D == C && D != B && C != A ? C : P;\n"
+"    return B == D && B != A && D != C ? D : P;\n"
+"}\n"
+"static uint scale3(texture2d<float, access::read> f, texture2d<float, access::read> w, int2 q, int2 k) {\n"
+"    uint A = hpx(f, w, q + int2(-1, -1)), B = hpx(f, w, q + int2(0, -1)), C = hpx(f, w, q + int2(1, -1));\n"
+"    uint D = hpx(f, w, q + int2(-1, 0)), E = hpx(f, w, q), F = hpx(f, w, q + int2(1, 0));\n"
+"    uint G = hpx(f, w, q + int2(-1, 1)), H = hpx(f, w, q + int2(0, 1)), I = hpx(f, w, q + int2(1, 1));\n"
+"    if (B == H || D == F) return E;\n"
+"    switch (k.y * 3 + k.x) {\n"
+"    case 0: return D == B ? D : E;\n"
+"    case 1: return (D == B && E != C) || (B == F && E != A) ? B : E;\n"
+"    case 2: return B == F ? F : E;\n"
+"    case 3: return (D == B && E != G) || (D == H && E != A) ? D : E;\n"
+"    case 5: return (B == F && E != I) || (H == F && E != C) ? F : E;\n"
+"    case 6: return D == H ? D : E;\n"
+"    case 7: return (D == H && E != I) || (H == F && E != G) ? H : E;\n"
+"    case 8: return H == F ? F : E;\n"
+"    default: return E;\n"
+"    }\n"
+"}\n"
+/* Scale4x: Scale2x of Scale2x; a pixel of the doubled HUD is s2(L). */
+"static uint s2(texture2d<float, access::read> f, texture2d<float, access::read> w, int2 L) { return scale2(f, w, L >> 1, L & 1); }\n"
+"static uint scale4(texture2d<float, access::read> f, texture2d<float, access::read> w, int2 q, int2 k) {\n"
+"    int2 L = q * 2 + k / 2, m = k & 1;\n"
+"    uint P = s2(f, w, L), A = s2(f, w, L + int2(0, -1)), B = s2(f, w, L + int2(1, 0));\n"
+"    uint C = s2(f, w, L + int2(-1, 0)), D = s2(f, w, L + int2(0, 1));\n"
+"    if (m.x == 0 && m.y == 0) return C == A && C != D && A != B ? A : P;\n"
+"    if (m.x == 1 && m.y == 0) return A == B && A != C && B != D ? B : P;\n"
+"    if (m.x == 0) return D == C && D != B && C != A ? C : P;\n"
+"    return B == D && B != A && D != C ? D : P;\n"
+"}\n"
+"static float4 c565(uint v) { return float4(wide(uint3(v >> 11, (v >> 5) & 63u, v & 31u)), 1); }\n"
 "fragment float4 g1_hud(VO in [[stage_in]], texture2d<float, access::read> f [[texture(0)]],\n"
 "                       texture2d<float, access::read> w [[texture(1)]], texture2d<float, access::read> a [[texture(2)]],\n"
 "                       texture2d<ushort, access::read> lab [[texture(3)]],\n"
 "                       constant HudR *rs [[buffer(0)]], constant uint2 &ns [[buffer(1)]]) {\n"
 "    uint2 p = uint2(in.pos.xy);\n"
 "    for (uint i = 0; i < ns.x; i++) {\n"
-"        float2 src = rs[i].a + (in.pos.xy - rs[i].d - rs[i].a) / rs[i].s.x;\n"
-"        int2 q = int2(floor(src));\n"
+"        int s = rs[i].s.x;\n"
+/* the source pixel q and the part k of it: (2a(s-1) + 2(p - shift) + 1) / 2s, exactly */
+"        int2 num = rs[i].g.xy * (s - 1) + 2 * (int2(p) - rs[i].g.zw) + 1;\n"
+"        if (any(num < 0)) continue;\n"
+"        int2 q = num / (2 * s), k = (num % (2 * s)) / 2;\n"
 "        if (any(q < rs[i].r.xy) || any(q > rs[i].r.zw)) continue;\n"
-"        if (uint(lab.read(uint2(q) / 8u).r) != i + 1) continue;\n"
-"        uint3 fq = q565(f.read(uint2(q)).rgb);\n"
-"        if (any(fq != q565(w.read(uint2(q)).rgb))) return float4(wide(fq), 1);\n"
+"        uint own = uint(lab.read(uint2(q) / 8u).r);\n"
+"        if (ns.y == 0 || s < 2 || s > 4) {\n"                      /* whole pixels */
+"            if (own != i + 1) continue;\n"
+"            uint v = hpx(f, w, q);\n"
+"            if (v != NONE) return c565(v);\n"
+"            continue;\n"
+"        }\n"
+"        if (own != i + 1 && hpx(f, w, q) != NONE) continue;\n"    /* another element's pixel */
+"        uint v = s == 2 ? scale2(f, w, q, k) : s == 3 ? scale3(f, w, q, k) : scale4(f, w, q, k);\n"
+"        if (v != NONE) return c565(v);\n"
 "    }\n"
 "    uint3 fq = q565(f.read(p).rgb);\n"
 "    if (lab.read(p / 8u).r == 0xFFFF && any(fq != q565(w.read(p).rgb))) return float4(wide(fq), 1);\n"
@@ -397,7 +459,8 @@ static int hud_layout(const uint8_t *px, int pitch, int w, int h, int s, hud_rec
             float sx0 = ax + s * (x0 - ax), sx1 = ax + s * (x1 + 1 - ax), sy0 = ay + s * (y0 - ay), sy1 = ay + s * (y1 + 1 - ay);
             float dx = sx0 < 0 || sx1 - sx0 > w ? -sx0 : sx1 > w ? w - sx1 : 0;   /* kept on the screen */
             float dy = sy0 < 0 || sy1 - sy0 > h ? -sy0 : sy1 > h ? h - sy1 : 0;
-            *r = (hud_rect_t){ ax, ay, floorf(dx), floorf(dy), s, { 0, 0, 0 }, x0, y0, x1, y1 };
+            *r = (hud_rect_t){ (int32_t)lrintf(2 * ax), (int32_t)lrintf(2 * ay), (int32_t)floorf(dx), (int32_t)floorf(dy),
+                               x0, y0, x1, y1, (int32_t)s, { 0, 0, 0 } };
         }
         n++;
     }
@@ -441,7 +504,7 @@ static int split(int e, int w, int h, const uint8_t *px, int pitch) {
         pd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
         pd.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> en = [c renderCommandEncoderWithDescriptor:pd];
-        uint32_t ns[2] = { (uint32_t)n, (uint32_t)s };
+        uint32_t ns[2] = { (uint32_t)n, (uint32_t)g_hud_smooth };
         hud_rect_t one;                                  /* setFragmentBytes wants some bytes */
         [en setRenderPipelineState:g_pipe_hud];
         [en setFragmentTexture:g_ring[e] atIndex:0];

@@ -24,7 +24,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -99,6 +99,11 @@ static int g_hud = 1;
 static hle_menu_item_t g_hudm[NHUD];
 int gta_menu_hud(void) { return g_hud; }
 void gta_menu_set_hud(int s) { if (s >= 0 && s <= 4) g_hud = s; }
+/* GTA1: the HUD enlarged by whole pixels (0) or Scale2x / Scale3x (1), at once. */
+static int g_hudf;
+static hle_menu_item_t g_hudfm[2];
+int gta_menu_hud_smooth(void) { return g_hudf; }
+void gta_menu_set_hud_smooth(int on) { g_hudf = on != 0; }
 /* GTA1: the picture's gamma (gta1_present.m), at once; it has none of its own. */
 static const float k_gamma[] = { 1.0f, 1.2f, 1.4f, 1.6f, 0.8f };
 static const char *const k_gamma_label[] = { "1.0 (original)", "1.2 (brighter)", "1.4", "1.6", "0.8 (darker)" };
@@ -203,6 +208,7 @@ static void save_all(void) {
         if (!key) snprintf(v, sizeof v, "%.2f", g_bloom), key = v;
         ini_set("present", "bloom", key);
         for (int k = 0; k < NHUD; k++) if (g_hud == k_hud[k]) ini_set("present", "hud", k_hud_key[k]);
+        ini_set("present", "hudfilter", g_hudf ? "smooth" : "sharp");
         snprintf(v, sizeof v, "%.2f", g_gamma);
         ini_set("present", "gamma", v);
     }
@@ -236,6 +242,7 @@ static void menu_chosen(int id) {
     else if (id == ID_FILT || id == ID_FILT + 1) g_filt = id - ID_FILT;
     else if (id >= ID_BLOOM && id < ID_BLOOM + NBLOOM) g_bloom = k_bloom[id - ID_BLOOM];
     else if (id >= ID_HUD && id < ID_HUD + NHUD) g_hud = k_hud[id - ID_HUD];
+    else if (id == ID_HUDF || id == ID_HUDF + 1) g_hudf = id - ID_HUDF;
     else if (id >= ID_GAMMA && id < ID_GAMMA + NGAMMA) g_gamma = k_gamma[id - ID_GAMMA];
     else if (id == ID_SOUND) {
         g_muted = !g_muted;
@@ -314,6 +321,10 @@ static void menu_open(void) {
         g_hudm[k].label = k_hud_label[k], g_hudm[k].id = ID_HUD + k, g_hudm[k].checked = g_hud == k_hud[k];
     g_main[n].label = "HUD size"; g_main[n].hint = NULL;
     g_main[n].sub = g_hudm, g_main[n].nsub = NHUD, g_main[n].id = 0, n++;
+    g_hudfm[0].label = "Sharp (whole pixels)", g_hudfm[0].id = ID_HUDF, g_hudfm[0].checked = !g_hudf;
+    g_hudfm[1].label = "Smooth (Scale2x, Scale3x)", g_hudfm[1].id = ID_HUDF + 1, g_hudfm[1].checked = g_hudf;
+    g_main[n].label = "HUD filter"; g_main[n].hint = g_hud == 1 ? "with HUD size" : NULL;
+    g_main[n].sub = g_hudfm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
     for (int k = 0; k < NGAMMA; k++)
         g_gammam[k].label = k_gamma_label[k], g_gammam[k].id = ID_GAMMA + k, g_gammam[k].checked = fabsf(g_gamma - k_gamma[k]) < 0.005f;
     g_main[n].label = "Gamma"; g_main[n].hint = NULL;
@@ -406,6 +417,7 @@ void gta_menu_start(void) {
         }
         if (!g_gta2 && ini_get("present", "hud", v, sizeof v))
             for (int k = 0; k < NHUD; k++) if (!strcasecmp(v, k_hud_key[k])) g_hud = k_hud[k];
+        if (!g_gta2 && ini_get("present", "hudfilter", v, sizeof v)) g_hudf = !strcasecmp(v, "smooth");
         if (!g_gta2 && ini_get("present", "gamma", v, sizeof v)) {
             char *end;
             double g = strtod(v, &end);

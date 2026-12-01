@@ -83,6 +83,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--bloom 0.5` | bloom from the city's bright parts, 0..2 (F10's Bloom; by default the picture's: Remastered 0.5, none in the others) |
 | `--gamma 1.4` | the picture's gamma, 0.5..3.0 (F10's Gamma; `1`: the original) |
 | `--hud auto` | the HUD enlarged in whole pixels: `auto` as large as at 640x480, or `2`, `3`, `4` (F10's HUD size; `original`: as drawn) |
+| `--hud-filter smooth` | the HUD enlarged by Scale2x and Scale3x instead of whole pixels (F10's HUD filter; `sharp`: whole pixels) |
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
 | `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (F10's City renderer; off: the original) |
 | `--filter smooth` | with `--gpu-city`, the textures smoothed (F10's Texture filtering; `off`: the game's texels) |
@@ -412,6 +413,17 @@ Checked:
   (about 170 MB more at 1080p, as with SMAA or bloom).
 - **The menu:** the test of `gta_menu.c` chose each size and read it back.
 
+**F10's HUD filter** (`--hud-filter smooth`): the HUD enlarged with the
+pixel-art scalers instead of whole pixels, so its letters' diagonals are
+filled in and their curves rounded while every edge stays hard. Scale2x
+(EPX) at 2, Scale3x (AdvanceMAME) at 3, Scale2x twice at 4; at other scales
+whole pixels. What is not the HUD's is one more colour to them, so a letter's
+outline is smoothed against the city too. Where each output pixel comes
+from is worked out in integers: (2a(s - 1) + 2(p - shift) + 1) / 2s for the
+source pixel and the remainder for the part of it, a being the anchor.
+Checked against a reference in Python: 2x, 3x and 4x smooth and 2x sharp,
+three frames each (1080p, 1440p, 4K), the same in every pixel.
+
 **Any resolution** (`--res`, F10's Resolution, which now lists 3840x1080,
 5120x1440 and 5120x2880 too). GTA1 knows the modes of eight records in its
 SciTech MGL tables, made the widescreen sizes 1280x720 to 3840x2160
@@ -455,7 +467,7 @@ values out of range in the ini are refused.
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer,
-Texture filtering, Bloom, HUD size and Gamma take effect at once. The settings are remembered in `gta-macos.ini`
+Texture filtering, Bloom, HUD size, HUD filter and Gamma take effect at once. The settings are remembered in `gta-macos.ini`
 beside the program. A controller maps to the game's keys: the stick and
 dpad steer, A is the vehicle, B attacks, X brakes, Y is special, the
 shoulders change weapon, Start is Esc.
