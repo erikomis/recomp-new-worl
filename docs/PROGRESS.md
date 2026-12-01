@@ -49,6 +49,7 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] GTA1 on macOS: 60 and 120 FPS (`--fps`, F10), frames of the host's own between the city's 23.3 steps, camera and objects blended; each such frame a transaction on `.data`, checked to leave it as it was
 - [x] GTA1 on macOS: the city's three fills (faces, walls, polygons with their blend) modelled exactly, as spans each pixel of which follows from a closed form; 2.1 billion pixels checked against the game, none different
 - [x] GTA1 on macOS: the city drawn on the GPU from those spans (`GTA1_GPU_CHECK`), 2300 frames the same as the game's to the pixel at ~1.5 ms each
+- [x] GTA1 on macOS: `--gpu-city`, the GPU drawing the city in place of the fills, straight into the frame's memory: 4K at 60 frames a second (the software fills: 20)
 - [x] GTA1 on macOS: SMAA and bloom on the city alone (`--aa smaa`, `--bloom`, Remastered), the city copied before the HUD (`sub_00483390`) and the frame composed again with its HUD exact
 - [ ] MetalFX temporal (needs motion vectors and depth the engine does not give)
 - [ ] Validate missions, physical gamepad input, extended stability and visual parity

@@ -82,6 +82,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--aa smaa` | anti-aliasing: `fxaa` on the frame, `smaa` on the city alone with the HUD kept (`off` by default) |
 | `--bloom 0.5` | bloom from the city's bright parts, 0..2 (Remastered: 0.5) |
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
+| `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (off: the original) |
 | `--scaler lanczos` | the frame resampled on the GPU to the size it is shown at: `lanczos`, or `metalfx` when enlarging (`off`: the scaling above) |
 | `--lut FILE.cube`, `--lut-strength 0.8` | a 3D colour LUT over the picture |
 
@@ -235,14 +236,34 @@ order the game draws them, as one instanced draw.
   - the sprites' pages, which are made up as the sprites are drawn: each
     polygon compares its page with the copy.
 
-`GTA1_GPU_CHECK=1` draws each city frame there as well, from the frame as it
-was before the city went in. It compares the result with the game's frame
+**`--gpu-city`** (or `GTA1_GPU=1`), off by default, makes the GPU draw the
+city in place of the game's fills.
+- **How:** each fill's spans are taken and the fill is skipped. Where the HUD
+  goes over the city they are drawn into the frame itself. They are also
+  drawn before any fill no model covers, so that fill keeps its order.
+- **No copies:** the frame's page is wrapped as a Metal buffer without a copy
+  (unified memory), so the GPU draws straight into the memory the game then
+  draws its HUD into and shows. The wraps are dropped whenever the city has
+  not been drawn for half a second, since a mode is only set from the front
+  end and a new page may lie at the old address.
+- **Everything after the city is unchanged:** the HUD, the effects and 60/120
+  FPS.
+- **At 4K and `--fps 60` in the city:** the software fills managed 20 frames a
+  second, at 23 to 27 ms drawing each. On the GPU it was 60 a second, at about
+  5 ms drawing each.
+- **Exact:** two runs replayed by frame, one in software and one on the GPU,
+  showed the same 212 frames, until the game itself went its own way (time and
+  audio, as above).
+- **Memory:** `leaks` stayed at its usual count at 1080p, footprint flat.
+
+`GTA1_GPU_CHECK=1` draws each city frame there as well, beside the game's
+fills, from the frame as it was before the city went in. It compares the result with the game's frame
 just before the HUD goes over it. In the city at 720p, 2300 frames (17.4
 million spans) were the same as the game's to the pixel, at about 1.5 ms a
 frame on the GPU. The game still shows its own frame.
 
-This is the ground for the city at any size, with HD tiles and filtering: those
-change what a fragment samples, not which pixels the game asks for.
+Next on the same ground: HD tiles and filtering. Those change what a fragment
+samples, not which pixels the game asks for.
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling and Frame rate

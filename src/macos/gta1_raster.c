@@ -371,8 +371,8 @@ static int check_fill(uint32_t va, void (*model)(void), int32_t bx0, int32_t bx1
     if (g_check < 0) g_check = getenv("GTA1_RASTER_CHECK") != NULL;
     if (g_in) return 0;
     int gpu = gta1_gpu_wanted();
-    if (!g_check) {                                      /* the GPU's spans alone; the original draws as ever */
-        if (gpu) model(), gta1_gpu_spans(g_s, g_ns, model == model_poly);
+    if (!g_check) {                                      /* the GPU's spans: drawing, the original is skipped */
+        if (gpu) { model(); return gta1_gpu_take(g_s, g_ns, model == model_poly); }
         return 0;
     }
     const int32_t kl = cl, kr = cr, kt = ct, kb = cb;        /* the fill's clip */
@@ -382,7 +382,7 @@ static int check_fill(uint32_t va, void (*model)(void), int32_t bx0, int32_t bx1
     if (!hle_dd_frame(&fpx, &fw, &fh, &fpitch, &fbpp, &pal, NULL)) fw = fh = 0;
     if (cl < 0 || ct < 0 || cr < cl || cb < ct || cr >= fw || cb >= fh) {   /* a clip not on this frame (a mode being set) */
         if (g_refused++ < 3) fprintf(stderr, "[raster] check: a clip of %d..%d x %d..%d, not checked\n", cl, cr, ct, cb);
-        if (gpu) model(), gta1_gpu_spans(g_s, g_ns, model == model_poly);
+        if (gpu) { model(); return gta1_gpu_take(g_s, g_ns, model == model_poly); }
         return 0;
     }
     /* The pixels compared: the shape's box, two pixels round, within the clip. */
@@ -402,7 +402,10 @@ static int check_fill(uint32_t va, void (*model)(void), int32_t bx0, int32_t bx1
     for (size_t y = 0; y < h; y++)
         for (size_t x = 0; x < w; x++) g_before[y * w + x] = px_at(cl + (int32_t)x, ct + (int32_t)y);
     model();
-    if (gpu) gta1_gpu_spans(g_s, g_ns, model == model_poly);
+    if (gpu) {                                           /* the original draws here: the GPU's spans only to compare */
+        if (gta1_gpu_checking()) gta1_gpu_take(g_s, g_ns, model == model_poly);
+        else gta1_gpu_missed();
+    }
     g_nw = 0;
     for (size_t i = 0; i < g_ns; i++) expand(&g_s[i]);
     g_in = 1;

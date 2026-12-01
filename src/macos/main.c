@@ -221,7 +221,7 @@ static int quit_watch(void *ud, SDL_Event *e) {
  * gta1_present.m wants the world alone (SMAA, bloom), the city is copied out
  * before the HUD lands on it, with the page it is in. */
 extern uint32_t g_rows_va;
-extern void gta1_gpu_city_done(void);
+extern void gta1_gpu_city_done(void), gta1_gpu_set(int on);
 void gta1_world_drawn(void) {
     static uint16_t *buf;
     static size_t n;
@@ -351,6 +351,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--lut") && i + 1 < argc) lut = argv[++i];
         else if (!strcmp(argv[i], "--lut-strength") && i + 1 < argc) lut_strength = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--bloom") && i + 1 < argc) bloom = (float)atof(argv[++i]);
+        else if (!strcmp(argv[i], "--gpu-city")) gta1_gpu_set(1);
         else if (!strcmp(argv[i], "--fps") && i + 1 < argc) {
             fps = atoi(argv[++i]);
             if (fps != 30 && fps != 60 && fps != 120) { fprintf(stderr, "--fps 30|60|120\n"); return 1; }
@@ -361,7 +362,7 @@ int main(int argc, char **argv) {
                    "            [--join ADDR[:PORT]] [--port N] [--mute] [--watchdog S] [--trace]\n"
                    "            [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--bloom 0..2]\n"
                    "            [--scaler off|lanczos|metalfx] [--lut FILE.cube] [--lut-strength 0..1]\n"
-                   "            [--fps 30|60|120]\n"
+                   "            [--fps 30|60|120] [--gpu-city]\n"
                    "\n"
                    "--game DIR is the game's install root: the folder holding WINO and GTADATA\n"
                    "            (default ./game). Controls: arrows move, Enter the car, Ctrl attack,\n"

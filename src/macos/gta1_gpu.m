@@ -14,17 +14,25 @@
  * blend tables are the game's memory, copied per frame by the 64 KB blocks
  * the spans use.
  *
- * This is the groundwork for drawing GTA1's city at any size, with HD tiles
- * and filtering: those change what a fragment samples, not which pixels the
- * game asks for. For now it checks itself. GTA1_GPU_CHECK=1 draws each city
- * frame here as well, from the frame as it was before the city went in, and
- * compares it with the game's own at the point the HUD goes over it, every
- * pixel; the game shows its own frame as ever. For tests. Built without ARC.
+ * --gpu-city (or GTA1_GPU=1) draws the city here in place of the game's
+ * fills: each fill's spans are taken and the fill skipped, and where the HUD
+ * goes over the city (or before a fill no model covers) they are drawn into
+ * the frame itself. The frame's page is wrapped as a Metal buffer without a
+ * copy (unified memory), so the GPU draws straight into the memory the game
+ * then draws its HUD into and shows. Everything after the city (the HUD, the
+ * effects, 60/120 FPS) runs as before. Where the page cannot be wrapped, the
+ * frame is copied in and out.
+ *
+ * GTA1_GPU_CHECK=1 draws each city frame here as well, beside the game's
+ * fills, from the frame as it was before the city went in, and compares it
+ * with the game's where the HUD goes over it, every pixel; the game shows its
+ * own frame. For tests. Built without ARC.
  */
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +51,7 @@ typedef struct {
 } gspan_t;
 
 #define MAX_SLOTS 512                  /* 32 MB of blocks a frame at most */
-static int g_want = -1, g_up, g_dead;
+static int g_mode = -1, g_up, g_dead;  /* 0 off, 1 check (GTA1_GPU_CHECK), 2 draw (--gpu-city, GTA1_GPU) */
 static id<MTLDevice> g_dev;
 static id<MTLCommandQueue> g_q;
 static id<MTLRenderPipelineState> g_pipe;
@@ -60,7 +68,7 @@ static int g_nblocks, g_overflow, g_missed, g_in_city;
 static uint16_t *g_start;              /* the frame before the city */
 static size_t g_start_n;
 static int g_sw, g_sh;
-static uint64_t g_skipped, g_frames, g_bad_frames, g_bad_px, g_spans_total, g_unreadable;
+static uint64_t g_flushes, g_skipped, g_frames, g_bad_frames, g_bad_px, g_spans_total, g_unreadable;
 static double g_ms;
 
 static const char *k_src =
@@ -103,10 +111,13 @@ static const char *k_src =
 "    return ushort(c);\n"
 "}\n";
 
-int gta1_gpu_wanted(void) {
-    if (g_want < 0) g_want = getenv("GTA1_GPU_CHECK") != NULL;
-    return g_want && !g_dead && g_in_city;
+static int mode(void) {
+    if (g_mode < 0) g_mode = getenv("GTA1_GPU_CHECK") ? 1 : getenv("GTA1_GPU") ? 2 : 0;
+    return g_mode;
 }
+void gta1_gpu_set(int on) { if (on) g_mode = 2; else if (g_mode == 2) g_mode = 0; }
+int gta1_gpu_wanted(void) { return mode() && !g_dead && g_in_city; }
+int gta1_gpu_checking(void) { return mode() == 1; }
 
 static void fail(const char *why) {
     if (!g_dead) fprintf(stderr, "[gpu] GTA1's city on the GPU: %s; off\n", why);
@@ -133,7 +144,8 @@ static int up(void) {
         g_mem = [g_dev newBufferWithLength:(NSUInteger)MAX_SLOTS * 65536 options:MTLResourceStorageModeShared];
         if (!g_mem) return fail("no memory for the texels"), -1;
     }
-    fprintf(stderr, "[gpu] GTA1's city drawn on the GPU beside the game's, and compared (GTA1_GPU_CHECK)\n");
+    fprintf(stderr, g_mode == 1 ? "[gpu] GTA1's city drawn on the GPU beside the game's, and compared (GTA1_GPU_CHECK)\n"
+                                : "[gpu] GTA1's city drawn on the GPU\n");
     return 0;
 }
 
@@ -174,17 +186,25 @@ static int slot(uint32_t va, int fresh) {
 /* `fresh`: the polygons' pages, which the game may write between two of them
  * (the sprites' are made up as they are drawn), are compared with their copy
  * at each one; the faces' and walls' change only by sub_0049B044. */
-void gta1_gpu_spans(const span_t *s, size_t n, int fresh) {
-    if (!gta1_gpu_wanted() || up() != 0) return;
+static void flush(void), unwrap(void);
+int gta1_gpu_take(const span_t *s, size_t n, int fresh) {
+    if (!gta1_gpu_wanted() || up() != 0) return 0;
+    size_t had = g_n;
     for (size_t i = 0; i < n; i++) {
         int ps = slot(s[i].page, fresh && (i == 0 || s[i].page >> 16 != s[i - 1].page >> 16));
         int ls = slot(s[i].lut, 0), ts = s[i].blend ? slot(s[i].tab, 0) : 0;
-        if (ps < 0 || ls < 0 || ts < 0) { g_missed = 1; continue; }
-        if (g_n == g_cap) {
+        if (g_n == g_cap && ps >= 0 && ls >= 0 && ts >= 0) {
             size_t c = g_cap ? g_cap * 2 : 16384;
             gspan_t *grown = realloc(g_spans, c * sizeof *grown);
-            if (!grown) { g_missed = 1; return; }
-            g_spans = grown, g_cap = c;
+            if (grown) g_spans = grown, g_cap = c;
+        }
+        if (ps < 0 || ls < 0 || ts < 0 || g_n == g_cap) {
+            /* this fill cannot go to the GPU: checking, the frame is not compared; drawing,
+             * the spans before it are drawn and copied back, and the game's fill draws it */
+            if (g_mode == 1) { g_missed = 1; return 0; }
+            g_n = had;
+            flush();
+            return 0;
         }
         g_spans[g_n++] = (gspan_t){
             .x = s[i].x, .y = s[i].y, .n = s[i].n,
@@ -193,6 +213,7 @@ void gta1_gpu_spans(const span_t *s, size_t n, int fresh) {
             .a0 = s[i].a0, .a = s[i].a, .b0 = s[i].b0, .b = s[i].b,
             .page = (uint32_t)ps, .lut = (uint32_t)ls << 8 | (s[i].lut & 0xFFu), .tab = (uint32_t)ts };
     }
+    return g_mode == 2;                                  /* drawing: the game's fill is skipped */
 }
 
 /* The top of sub_0049B044 (tools/patch_gen.py): a tile copied, turned, into
@@ -205,8 +226,13 @@ void gta1_gpu_tile_written(uint32_t dst) {
     g_slot_of[(uint16_t)((dst + 0x3F00u) >> 16)] = 0;
 }
 
-/* A fill the models do not cover went into this frame: it cannot be compared. */
-void gta1_gpu_missed(void) { if (g_in_city) g_missed = 1; }
+/* A fill the models do not cover is about to draw: checking, the frame
+ * cannot be compared; drawing, what is pending goes in first. */
+void gta1_gpu_missed(void) {
+    if (!g_in_city) return;
+    if (g_mode == 1) g_missed = 1;
+    else flush();
+}
 
 /* The frame's pixels by its row table. */
 static int frame(int *w, int *h) {
@@ -216,13 +242,29 @@ static int frame(int *w, int *h) {
     return hle_dd_frame(&px, w, h, &pitch, &bpp, &pal, NULL) && bpp == 16 && *w > 0 && *h > 0;
 }
 static const uint16_t *row(int y) { return (const uint16_t *)&MEM8(MEM32(g_rows_va + 4u * (uint32_t)y)); }
+/* The rows' pitch when they lie one after another, else 0. */
+static size_t rows_pitch(int h) {
+    if (h < 2) return 0;
+    ptrdiff_t p = (const uint8_t *)row(1) - (const uint8_t *)row(0);
+    if (p <= 0) return 0;
+    for (int y = 2; y < h; y++) if ((const uint8_t *)row(y) - (const uint8_t *)row(0) != p * y) return 0;
+    return (size_t)p;
+}
 
 /* The top of the city's draw (sub_004389F0, tools/patch_gen.py): the frame
  * as it is, and the spans start again. */
 void gta1_gpu_city(void) {
-    if (g_want < 0) g_want = getenv("GTA1_GPU_CHECK") != NULL;
+    if (g_in_city) flush();                              /* a city draw left before the HUD: its spans go in */
     g_in_city = 0;
-    if (!g_want || g_dead || !frame(&g_sw, &g_sh)) return;
+    static double last;
+    double now = CACurrentMediaTime();
+    if (now - last > 0.5) unwrap();
+    last = now;
+    if (!mode() || g_dead || !frame(&g_sw, &g_sh)) return;
+    for (int i = 0; i < g_nblocks; i++) g_slot_of[g_blocks[i]] = 0;
+    g_nblocks = 0, g_n = 0, g_missed = 0, g_overflow = 0;
+    g_in_city = 1;
+    if (g_mode != 1) return;
     size_t need = (size_t)g_sw * (size_t)g_sh;
     if (g_start_n < need) {
         free(g_start);
@@ -230,17 +272,157 @@ void gta1_gpu_city(void) {
         g_start_n = need;
     }
     for (int y = 0; y < g_sh; y++) memcpy(g_start + (size_t)y * g_sw, row(y), (size_t)g_sw * 2);
-    for (int i = 0; i < g_nblocks; i++) g_slot_of[g_blocks[i]] = 0;
-    g_nblocks = 0, g_n = 0, g_missed = 0, g_overflow = 0;
-    g_in_city = 1;
 }
 
-/* The city drawn, the HUD not yet (the top of sub_00483390): this frame's
- * spans drawn here over the frame from before, and compared with the game's. */
+/* The pending spans drawn over the target, which first takes the frame:
+ * `start` (checking: the frame before the city), else the frame's rows as
+ * they are (drawing: the game's fills have not touched them). 0, or -1. */
+static int encode(id<MTLTexture> t, int w, int h);
+static int render(int w, int h, const uint16_t *start) {
+    if (!g_target || g_tw != w || g_th != h) {
+        [g_target release];
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
+                                                                                     width:(NSUInteger)w height:(NSUInteger)h mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModeShared;
+        g_target = [g_dev newTextureWithDescriptor:td];
+        if (!g_target) return fail("no target"), -1;
+        g_tw = w, g_th = h;
+    }
+    size_t pitch = start ? (size_t)w * 2 : rows_pitch(h);
+    if (start || pitch)
+        [g_target replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0
+                      withBytes:start ? (const void *)start : (const void *)row(0) bytesPerRow:pitch];
+    else
+        for (int y = 0; y < h; y++)
+            [g_target replaceRegion:MTLRegionMake2D(0, (NSUInteger)y, (NSUInteger)w, 1) mipmapLevel:0
+                          withBytes:row(y) bytesPerRow:(NSUInteger)w * 2];
+    return encode(g_target, w, h);
+}
+
+/* The pending spans drawn into t (which holds the frame already). 0, or -1. */
+static int encode(id<MTLTexture> t, int w, int h) {
+    size_t bytes = (g_n ? g_n : 1) * sizeof(gspan_t);
+    if (g_spans_cap < bytes) {
+        [g_spans_buf release];
+        g_spans_buf = [g_dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        if (!g_spans_buf) { g_spans_cap = 0; return fail("no memory for the spans"), -1; }
+        g_spans_cap = bytes;
+    }
+    if (g_n) memcpy(g_spans_buf.contents, g_spans, g_n * sizeof(gspan_t));
+    id<MTLCommandBuffer> c = [g_q commandBuffer];
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = t;
+    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:rp];
+    if (g_n) {
+        float size[2] = { (float)w, (float)h };
+        [e setRenderPipelineState:g_pipe];
+        [e setVertexBuffer:g_spans_buf offset:0 atIndex:0];
+        [e setVertexBytes:size length:sizeof size atIndex:1];
+        [e setFragmentBuffer:g_spans_buf offset:0 atIndex:0];
+        [e setFragmentBuffer:g_mem offset:0 atIndex:1];
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:g_n];
+    }
+    [e endEncoding];
+    [c commit];
+    [c waitUntilCompleted];
+    if (c.status != MTLCommandBufferStatusCompleted) return fail("a frame did not draw"), -1;
+    g_spans_total += g_n;
+    g_n = 0;
+    return 0;
+}
+
+/* The frame's own memory as a texture the GPU draws into: the page its rows
+ * lie in, wrapped without a copy (unified memory). One per page (the game
+ * flips between two), made again if the page moves or changes size; nil
+ * when the rows are not one block, or the alignment does not allow it. */
+#define WRAPS 4
+static struct { uintptr_t at; size_t pitch; int w, h; id<MTLBuffer> buf; id<MTLTexture> tex; } g_wrap[WRAPS];
+static int g_wrap_next, g_wrap_off;
+static id<MTLTexture> frame_texture(int w, int h) {
+    if (g_wrap_off) return nil;
+    size_t pitch = rows_pitch(h);
+    if (!pitch) return nil;
+    uintptr_t at = (uintptr_t)row(0);
+    for (int i = 0; i < WRAPS; i++)
+        if (g_wrap[i].tex && g_wrap[i].at == at && g_wrap[i].pitch == pitch && g_wrap[i].w == w && g_wrap[i].h == h) return g_wrap[i].tex;
+    size_t page = (size_t)getpagesize(), align = [g_dev minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatR16Uint];
+    uintptr_t base = at & ~(uintptr_t)(page - 1);
+    size_t off = at - base, len = (off + pitch * (size_t)h + page - 1) & ~(page - 1);
+    /* the pages round the frame must be the game's, readable: vm_read says */
+    uint8_t probe;
+    mach_vm_size_t got = 0;
+    if (off % align || pitch % align ||
+        mach_vm_read_overwrite(mach_task_self(), base + len - 1, 1, (mach_vm_address_t)(uintptr_t)&probe, &got) != KERN_SUCCESS) {
+        g_wrap_off = 1;
+        fprintf(stderr, "[gpu] the frame's memory cannot be drawn into directly; copied in and out instead\n");
+        return nil;
+    }
+    int i = g_wrap_next++ % WRAPS;
+    [g_wrap[i].tex release], [g_wrap[i].buf release];
+    g_wrap[i].tex = nil;
+    g_wrap[i].buf = [g_dev newBufferWithBytesNoCopy:(void *)base length:len options:MTLResourceStorageModeShared deallocator:nil];
+    if (!g_wrap[i].buf) return nil;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
+                                                                                 width:(NSUInteger)w height:(NSUInteger)h mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+    g_wrap[i].tex = [g_wrap[i].buf newTextureWithDescriptor:td offset:off bytesPerRow:pitch];
+    g_wrap[i].at = at, g_wrap[i].pitch = pitch, g_wrap[i].w = w, g_wrap[i].h = h;
+    return g_wrap[i].tex;
+}
+
+/* The pages may go: a mode set frees the surfaces, and one made after may
+ * lie at the same address. A mode is only set from the front end, so the
+ * wraps go whenever the city has not been drawn for half a second. */
+static void unwrap(void) {
+    for (int i = 0; i < WRAPS; i++) [g_wrap[i].tex release], [g_wrap[i].buf release], g_wrap[i].tex = nil, g_wrap[i].buf = nil;
+}
+
+/* Drawing: the pending spans drawn into the frame (in place, or drawn and
+ * copied back). */
+static void flush(void) {
+    if (g_mode != 2 || !g_up || g_dead || !g_n) return;
+    int w, h;
+    if (!frame(&w, &h)) { g_n = 0; return; }
+    @autoreleasepool {
+        double t0 = CACurrentMediaTime();
+        id<MTLTexture> t = frame_texture(w, h);
+        if (t) {
+            if (encode(t, w, h) == 0) g_ms += (CACurrentMediaTime() - t0) * 1000.0, g_flushes++;
+            return;
+        }
+        if (render(w, h, NULL) != 0) return;
+        size_t pitch = rows_pitch(h);
+        if (pitch)
+            [g_target getBytes:(void *)row(0) bytesPerRow:pitch fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0];
+        else
+            for (int y = 0; y < h; y++)
+                [g_target getBytes:(void *)row(y) bytesPerRow:(NSUInteger)w * 2
+                        fromRegion:MTLRegionMake2D(0, (NSUInteger)y, (NSUInteger)w, 1) mipmapLevel:0];
+        g_ms += (CACurrentMediaTime() - t0) * 1000.0;
+        g_flushes++;
+    }
+}
+
+/* The city drawn, the HUD not yet (the top of sub_00483390). Drawing: the
+ * city's spans go into the frame. Checking: drawn over the frame from before
+ * the city, and compared with the game's. */
 void gta1_gpu_city_done(void) {
     if (!g_in_city) return;
-    g_in_city = 0;
     int w, h;
+    if (g_mode == 2) {
+        flush();
+        g_in_city = 0;
+        if (++g_frames % 1000 == 0)
+            fprintf(stderr, "[gpu] %llu city frames drawn on the GPU (%llu spans), %.2f ms a frame%s\n",
+                    (unsigned long long)g_frames, (unsigned long long)g_spans_total, g_ms / (double)g_frames,
+                    g_wrap_off ? " with the copies in and out" : ", into the frame's own memory");
+        return;
+    }
+    g_in_city = 0;
     if (g_dead || !g_up || !frame(&w, &h) || w != g_sw || h != g_sh) return;
     if (g_missed || g_overflow) {
         if (g_skipped++ < 5) fprintf(stderr, "[gpu] a frame's spans could not all be had (%s); not compared\n",
@@ -248,47 +430,9 @@ void gta1_gpu_city_done(void) {
         return;
     }
     @autoreleasepool {
-        if (!g_target || g_tw != w || g_th != h) {
-            [g_target release];
-            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
-                                                                                         width:(NSUInteger)w height:(NSUInteger)h mipmapped:NO];
-            td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-            td.storageMode = MTLStorageModeShared;
-            g_target = [g_dev newTextureWithDescriptor:td];
-            if (!g_target) return fail("no target");
-            g_tw = w, g_th = h;
-        }
-        [g_target replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0
-                      withBytes:g_start bytesPerRow:(NSUInteger)w * 2];
-        size_t bytes = (g_n ? g_n : 1) * sizeof(gspan_t);
-        if (g_spans_cap < bytes) {
-            [g_spans_buf release];
-            g_spans_buf = [g_dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-            if (!g_spans_buf) { g_spans_cap = 0; return fail("no memory for the spans"); }
-            g_spans_cap = bytes;
-        }
-        if (g_n) memcpy(g_spans_buf.contents, g_spans, g_n * sizeof(gspan_t));
         double t0 = CACurrentMediaTime();
-        id<MTLCommandBuffer> c = [g_q commandBuffer];
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = g_target;
-        rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:rp];
-        if (g_n) {
-            float size[2] = { (float)w, (float)h };
-            [e setRenderPipelineState:g_pipe];
-            [e setVertexBuffer:g_spans_buf offset:0 atIndex:0];
-            [e setVertexBytes:size length:sizeof size atIndex:1];
-            [e setFragmentBuffer:g_spans_buf offset:0 atIndex:0];
-            [e setFragmentBuffer:g_mem offset:0 atIndex:1];
-            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:g_n];
-        }
-        [e endEncoding];
-        [c commit];
-        [c waitUntilCompleted];
+        if (render(w, h, g_start) != 0) return;
         g_ms += (CACurrentMediaTime() - t0) * 1000.0;
-        if (c.status != MTLCommandBufferStatusCompleted) return fail("a frame did not draw");
         /* every pixel against the game's */
         uint16_t *got = malloc((size_t)w * (size_t)h * 2);
         if (!got) return;
@@ -323,7 +467,7 @@ void gta1_gpu_city_done(void) {
             }
         }
         free(got);
-        g_frames++, g_spans_total += g_n, g_bad_frames += bad != 0, g_bad_px += bad;
+        g_frames++, g_bad_frames += bad != 0, g_bad_px += bad;
         if (bad && g_bad_frames <= 5) fprintf(stderr, "[gpu] frame %llu: %llu pixels differ, the first at %d,%d\n",
                                               (unsigned long long)g_frames, (unsigned long long)bad, fx, fy);
         if (g_frames % 100 == 0)

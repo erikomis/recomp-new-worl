@@ -24,8 +24,13 @@ typedef struct {
     uint32_t a0, a, b0, b, page, lut, tab;
 } span_t;
 
-/* gta1_gpu.m: the city's spans, in the order the game draws them. */
+/* gta1_gpu.m. gta1_gpu_wanted: a city frame is going to the GPU.
+ * gta1_gpu_take: a fill's spans, in the order the game draws them; 1 when
+ * the GPU draws them (the game's fill is skipped), 0 when the game's fill
+ * must draw. gta1_gpu_missed: the game's own fill is about to draw. */
 int gta1_gpu_wanted(void);
-void gta1_gpu_spans(const span_t *s, size_t n, int fresh);
+int gta1_gpu_checking(void);
+int gta1_gpu_take(const span_t *s, size_t n, int fresh);
 void gta1_gpu_missed(void);
+void gta1_gpu_set(int on);
 #endif
