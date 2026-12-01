@@ -48,6 +48,7 @@ typedef struct {
     uint32_t bytes;                    /* bl | bh << 8 | al << 16 | ah << 24 */
     uint32_t a0, a, b0, b;
     uint32_t page, lut, tab;           /* slot; slot << 8 | the shade (lut's low byte); slot */
+    uint32_t rect;                     /* umin | umax << 8 | vmin << 16 | vmax << 24 (filtering) */
 } gspan_t;
 
 #define MAX_SLOTS 512                  /* 32 MB of blocks a frame at most */
@@ -74,7 +75,7 @@ static double g_ms;
 static const char *k_src =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
-"struct GSpan { int x, y; uint n, flags, bytes, a0, a, b0, b, page, lut, tab; };\n"
+"struct GSpan { int x, y; uint n, flags, bytes, a0, a, b0, b, page, lut, tab, rect; };\n"
 "struct VO { float4 pos [[position]]; uint span [[flat]]; };\n"
 "vertex VO g1c_vs(uint vid [[vertex_id]], uint iid [[instance_id]],\n"
 "                 const device GSpan *sp [[buffer(0)]], constant float2 &size [[buffer(1)]]) {\n"
@@ -92,8 +93,36 @@ static const char *k_src =
 "    return hi + (lo + base < lo ? 1u : 0u);\n"
 "}\n"
 "static uint word(const device uchar *m, uint at) { return uint(m[at]) | uint(m[at + 1]) << 8; }\n"
+"static float3 rgb(uint c) { return float3((c >> 11) & 31, (c >> 5) & 63, c & 31) / float3(31, 63, 31); }\n"
+"static uint pack565(float3 f) { uint3 q = uint3(round(saturate(f) * float3(31, 63, 31))); return q.x << 11 | q.y << 5 | q.z; }\n"
+"static uint texel_at(int i, uint lo, uint hi, bool clamp_) {\n"       /* the tile repeats; a sprite ends at its edge */
+"    return clamp_ ? uint(clamp(i, int(lo), int(hi))) : lo + (uint(i - int(lo)) & 63u);\n"
+"}\n"
+/* Smooth: the colour from the four texels round the sample point, through
+ * the shade table and mixed in RGB; texel 0, where it means nothing drawn,
+ * left out. Which pixels are drawn stays the game's (the nearest texel). */
+"static uint smooth(GSpan s, uint k, uint u, uint v, const device uchar *mem) {\n"
+"    float fu = float((s.a0 + k * s.a) >> 16) / 65536.0, fv = float((s.b0 + k * s.b) >> 16) / 65536.0;\n"
+"    float su = float(u) + fu - 0.5, sv = float(v) + fv - 0.5;\n"
+"    int iu = int(floor(su)), iv = int(floor(sv));\n"
+"    float tu = su - float(iu), tv = sv - float(iv);\n"
+"    bool cl = (s.flags & 8) != 0;\n"
+"    uint umin = s.rect & 0xFF, umax = (s.rect >> 8) & 0xFF, vmin = (s.rect >> 16) & 0xFF, vmax = s.rect >> 24;\n"
+"    float3 acc = 0; float wsum = 0;\n"
+"    for (int dy = 0; dy < 2; dy++)\n"
+"        for (int dx = 0; dx < 2; dx++) {\n"
+"            uint uu = texel_at(iu + dx, umin, umax, cl), vv = texel_at(iv + dy, vmin, vmax, cl);\n"
+"            uint t = mem[s.page * 65536 + (vv << 8) + uu];\n"
+"            if (t == 0 && !(s.flags & 2)) continue;\n"
+"            float w = (dx ? tu : 1 - tu) * (dy ? tv : 1 - tv);\n"
+"            acc += w * rgb(word(mem, (s.lut >> 8) * 65536 + (t << 8) + (s.lut & 0xFF)));\n"
+"            wsum += w;\n"
+"        }\n"
+"    return wsum > 0 ? pack565(acc / wsum) : 0xFFFFFFFFu;\n"
+"}\n"
 "fragment ushort g1c_fs(VO in [[stage_in]], const device GSpan *sp [[buffer(0)]],\n"
-"                       const device uchar *mem [[buffer(1)]], ushort under [[color(0)]]) {\n"
+"                       const device uchar *mem [[buffer(1)]], constant uint &filter [[buffer(2)]],\n"
+"                       ushort under [[color(0)]]) {\n"
 "    GSpan s = sp[in.span];\n"
 "    uint k = (s.flags & 1) ? uint(in.pos.y) - uint(s.y) : uint(in.pos.x) - uint(s.x);\n"
 "    uint u = ((s.bytes & 0xFF) + k * ((s.bytes >> 16) & 0xFF) + hi32(s.a0, k, s.a)) & 0xFF;\n"
@@ -101,6 +130,7 @@ static const char *k_src =
 "    uint texel = mem[s.page * 65536 + (v << 8) + u];\n"
 "    if (texel == 0 && !(s.flags & 2)) discard_fragment();\n"
 "    uint c = word(mem, (s.lut >> 8) * 65536 + (texel << 8) + (s.lut & 0xFF));\n"
+"    if (filter) { uint f = smooth(s, k, u, v, mem); if (f != 0xFFFFFFFFu) c = f; }\n"
 "    if (s.flags & 4) {\n"                                  /* sub_00499B39's blend, channel by channel */
 "        uint t = s.tab * 65536, d = under;\n"
 "        uint b = mem[t + ((c & 0x1F) << 8) + (d & 0x1F)];\n"
@@ -118,6 +148,8 @@ static int mode(void) {
 /* F10's City renderer and --gpu-city: taken at the next city frame's start,
  * never inside one (a frame's fills all go one way). */
 static int g_mode_next = -1;
+static int g_filter;                   /* F10's Texture filtering: 0 the game's texels, 1 smooth */
+void gta1_gpu_filter(int on) { g_filter = on != 0; }
 void gta1_gpu_set(int on) { g_mode_next = on ? 2 : 0; }
 int gta1_gpu_wanted(void) { return mode() && !g_dead && g_in_city; }
 int gta1_gpu_checking(void) { return mode() == 1; }
@@ -214,7 +246,9 @@ int gta1_gpu_take(const span_t *s, size_t n, int fresh) {
             .flags = (s[i].vertical ? 1u : 0u) | (s[i].opaque ? 2u : 0u) | (s[i].blend ? 4u : 0u),
             .bytes = (uint32_t)s[i].bl | (uint32_t)s[i].bh << 8 | (uint32_t)s[i].al << 16 | (uint32_t)s[i].ah << 24,
             .a0 = s[i].a0, .a = s[i].a, .b0 = s[i].b0, .b = s[i].b,
-            .page = (uint32_t)ps, .lut = (uint32_t)ls << 8 | (s[i].lut & 0xFFu), .tab = (uint32_t)ts };
+            .page = (uint32_t)ps, .lut = (uint32_t)ls << 8 | (s[i].lut & 0xFFu), .tab = (uint32_t)ts,
+            .rect = (uint32_t)s[i].umin | (uint32_t)s[i].umax << 8 | (uint32_t)s[i].vmin << 16 | (uint32_t)s[i].vmax << 24 };
+        if (s[i].clamp) g_spans[g_n - 1].flags |= 8u;
     }
     return g_mode == 2;                                  /* drawing: the game's fill is skipped */
 }
@@ -331,6 +365,8 @@ static int encode(id<MTLTexture> t, int w, int h) {
         [e setVertexBytes:size length:sizeof size atIndex:1];
         [e setFragmentBuffer:g_spans_buf offset:0 atIndex:0];
         [e setFragmentBuffer:g_mem offset:0 atIndex:1];
+        uint32_t filter = g_mode == 2 ? (uint32_t)g_filter : 0;   /* checking: the game's texels, always */
+        [e setFragmentBytes:&filter length:sizeof filter atIndex:2];
         [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:g_n];
     }
     [e endEncoding];

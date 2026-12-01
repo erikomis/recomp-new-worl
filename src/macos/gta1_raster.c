@@ -148,6 +148,9 @@ static void model_face(void) {
             /* per pixel: add ecx, eax; adc bl, al; while (count-- > 0) (dec ebp; jge) */
             emit(&(span_t){ .x = left, .y = row, .n = count > 0 ? (uint32_t)count + 1 : 1, .opaque = !transparent,
                             .bl = (uint8_t)(u24 >> 16), .bh = bh, .al = (uint8_t)eax, .a0 = u24 << 16, .a = eax,
+                            .b0 = (V & 0xFFFFu) << 16,           /* v's fraction; b = 0: bh stays */
+                            .umin = (uint8_t)((u24 >> 16) & 0xC0u), .umax = (uint8_t)(((u24 >> 16) & 0xC0u) | 0x3Fu),
+                            .vmin = (uint8_t)(bh & 0xC0u), .vmax = (uint8_t)(bh | 0x3Fu),
                             .page = tex, .lut = lut });
         }
         V += vstep, L -= (uint32_t)dl, R += (uint32_t)dr, row += dir;
@@ -202,6 +205,9 @@ static void model_wall(void) {
             uint32_t eax = (du >> 16) | (du << 16);
             emit(&(span_t){ .x = col, .y = top, .n = count > 0 ? (uint32_t)count + 1 : 1, .vertical = 1, .opaque = !transparent,
                             .bl = (uint8_t)(u24 >> 16), .bh = bh, .al = (uint8_t)eax, .a0 = u24 << 16, .a = eax,
+                            .b0 = (V & 0xFFFFu) << 16,           /* v's fraction; b = 0: bh stays */
+                            .umin = (uint8_t)((u24 >> 16) & 0xC0u), .umax = (uint8_t)(((u24 >> 16) & 0xC0u) | 0x3Fu),
+                            .vmin = (uint8_t)(bh & 0xC0u), .vmax = (uint8_t)(bh | 0x3Fu),
                             .page = tex, .lut = lut });
         }
         V += vstep, T += (uint32_t)dt, B -= (uint32_t)db, col += dir;
@@ -298,6 +304,15 @@ static void model_poly(void) {
     if (step == 1) { uint16_t t = at_l; at_l = at_r, at_r = t; }
     if (PX(rec, rgt) < cl || PX(rec, lft) > cr || PY(rec, bot) < ct || PY(rec, top) > cb) return;
     if (PX(rec, rgt) <= PX(rec, lft) || PY(rec, bot) <= PY(rec, top)) return;
+    /* the sprite's rectangle in its page, for filtering */
+    uint8_t urect[2] = { 255, 0 }, vrect[2] = { 255, 0 };
+    for (int16_t i = 0; i < n; i++) {
+        uint8_t u = (uint8_t)PU(rec, i), v = (uint8_t)PV(rec, i);
+        if (u < urect[0]) urect[0] = u;
+        if (u > urect[1]) urect[1] = u;
+        if (v < vrect[0]) vrect[0] = v;
+        if (v > vrect[1]) vrect[1] = v;
+    }
     /* sub_00498800: the first edges, then down to the clip's top */
     edge_t R, L;
     edge_start(&R, rec, at_r, step, n, 0x8000u, 1);
@@ -342,7 +357,8 @@ static void model_poly(void) {
                                 .a0 = (L.u & 0xFFFFu) << 16 | MEM16(0x004B889Au), .a = (du & 0xFFFFu) << 16 | MEM16(0x004B894Au),
                                 .bh = (uint8_t)(v >> 16), .ah = (uint8_t)(dv >> 16),
                                 .b0 = (L.v & 0xFFFFu) << 16 | MEM16(0x004B8892u), .b = (dv & 0xFFFFu) << 16 | MEM16(0x004B8952u),
-                                .page = page, .lut = lut, .tab = G(0x0078C108u) });
+                                .page = page, .lut = lut, .tab = G(0x0078C108u),
+                                .umin = urect[0], .umax = urect[1], .vmin = vrect[0], .vmax = vrect[1], .clamp = 1 });
             } else if (!skip && count > 0) {
                 /* per pixel: add eax, esi; adc bl, cl; add ebp, ecx; adc bh, ch; dec ax (count in ax,
                  * below the u fraction: esi's low half is 0, so no carry crosses) */
@@ -351,7 +367,8 @@ static void model_poly(void) {
                 emit(&(span_t){ .x = left, .y = y, .n = nn ? nn : 0x10000u,
                                 .bl = (uint8_t)(u >> 16), .al = (uint8_t)ecx, .a0 = u << 16, .a = du << 16,
                                 .bh = (uint8_t)(v >> 16), .ah = (uint8_t)(ecx >> 8), .b0 = v << 16, .b = ecx,
-                                .page = page, .lut = lut });
+                                .page = page, .lut = lut,
+                                .umin = urect[0], .umax = urect[1], .vmin = vrect[0], .vmax = vrect[1], .clamp = 1 });
             }
         }
         edge_step(&R), edge_step(&L), y++;

@@ -22,6 +22,12 @@ typedef struct {
     uint32_t n;
     uint8_t vertical, opaque, blend, bl, bh, al, ah;
     uint32_t a0, a, b0, b, page, lut, tab;
+    /* For filtering only (the exact texel above never needs them): the
+     * fractions of u and v are the high halves of a0 + k * a and b0 + k * b,
+     * and the texels that belong with this one lie in umin..umax x
+     * vmin..vmax of the page, the tile's 64 x 64 repeating (clamp 0) or the
+     * sprite's rectangle ending at its edges (clamp 1). */
+    uint8_t umin, umax, vmin, vmax, clamp;
 } span_t;
 
 /* gta1_gpu.m. gta1_gpu_wanted: a city frame is going to the GPU.

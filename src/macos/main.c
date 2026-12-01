@@ -246,10 +246,12 @@ void gta1_world_drawn(void) {
 extern int gta_menu_picture(void), gta_menu_aa(void), gta_menu_scaler(void), gta_menu_fps(void);
 extern void gta1_fps_set(int fps);
 extern void gta1_fps_start(void);
-extern int gta_menu_gpu_city(void);
+extern int gta_menu_gpu_city(void), gta_menu_filter(void);
+extern void gta1_gpu_filter(int on);
 static void picture_from_menu(void) {
-    static int pic = -1, aa = -1, scl = -1, fps = -1, gpu = -1;
+    static int pic = -1, aa = -1, scl = -1, fps = -1, gpu = -1, filt = -1;
     if (gta_menu_gpu_city() != gpu) gta1_gpu_set(gpu = gta_menu_gpu_city());
+    if (gta_menu_filter() != filt) gta1_gpu_filter(filt = gta_menu_filter());
     if (gta_menu_fps() != fps) gta1_fps_set(fps = gta_menu_fps());
     if (gta_menu_picture() != pic) gta1_present_preset(pic = gta_menu_picture());
     if (gta_menu_aa() != aa) gta1_present_aa(aa = gta_menu_aa());
@@ -308,7 +310,7 @@ int main(int argc, char **argv) {
     char game_buf[PATH_MAX];
     const char *game = "game";
     const char *scale = NULL, *lut = NULL;
-    int run = 0, preset = -1, aa = -1, scaler = -1, fps = -1, gpu_city = 0;
+    int run = 0, preset = -1, aa = -1, scaler = -1, fps = -1, gpu_city = 0, filter = -1;
     float lut_strength = 1.0f, bloom = -1;
     setvbuf(stderr, NULL, _IONBF, 0);
 
@@ -354,6 +356,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--lut-strength") && i + 1 < argc) lut_strength = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--bloom") && i + 1 < argc) bloom = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--gpu-city")) gpu_city = 1;
+        else if (!strcmp(argv[i], "--filter") && i + 1 < argc) {
+            const char *f = argv[++i];
+            if (strcmp(f, "off") && strcmp(f, "smooth")) { fprintf(stderr, "--filter off|smooth\n"); return 1; }
+            filter = !strcmp(f, "smooth");
+        }
         else if (!strcmp(argv[i], "--fps") && i + 1 < argc) {
             fps = atoi(argv[++i]);
             if (fps != 30 && fps != 60 && fps != 120) { fprintf(stderr, "--fps 30|60|120\n"); return 1; }
@@ -364,7 +371,7 @@ int main(int argc, char **argv) {
                    "            [--join ADDR[:PORT]] [--port N] [--mute] [--watchdog S] [--trace]\n"
                    "            [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--bloom 0..2]\n"
                    "            [--scaler off|lanczos|metalfx] [--lut FILE.cube] [--lut-strength 0..1]\n"
-                   "            [--fps 30|60|120] [--gpu-city]\n"
+                   "            [--fps 30|60|120] [--gpu-city] [--filter off|smooth]\n"
                    "\n"
                    "--game DIR is the game's install root: the folder holding WINO and GTADATA\n"
                    "            (default ./game). Controls: arrows move, Enter the car, Ctrl attack,\n"
@@ -500,6 +507,8 @@ int main(int argc, char **argv) {
         extern void gta_menu_set_fps(int), gta_menu_set_gpu_city(int);
         if (fps > 0) gta_menu_set_fps(fps == 30 ? 30 : fps);
         if (gpu_city || getenv("GTA1_GPU")) gta_menu_set_gpu_city(1);
+        extern void gta_menu_set_filter(int);
+        if (filter >= 0) gta_menu_set_filter(filter);
     }
     if (g_fullscreen > 0) g_rm.fullscreen = 1;   /* the command line wins over the ini */
     if (hle_screen_open("Grand Theft Auto", g_rm.fullscreen, g_headless) != 0) return 1;

@@ -83,6 +83,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--bloom 0.5` | bloom from the city's bright parts, 0..2 (Remastered: 0.5) |
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
 | `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (F10's City renderer; off: the original) |
+| `--filter smooth` | with `--gpu-city`, the textures smoothed (F10's Texture filtering; `off`: the game's texels) |
 | `--scaler lanczos` | the frame resampled on the GPU to the size it is shown at: `lanczos`, or `metalfx` when enlarging (`off`: the scaling above) |
 | `--lut FILE.cube`, `--lut-strength 0.8` | a 3D colour LUT over the picture |
 
@@ -263,12 +264,29 @@ just before the HUD goes over it. In the city at 720p, 2300 frames (17.4
 million spans) were the same as the game's to the pixel, at about 1.5 ms a
 frame on the GPU. The game still shows its own frame.
 
-Next on the same ground: HD tiles and filtering. Those change what a fragment
-samples, not which pixels the game asks for.
+**Texture filtering** (`--filter smooth`, or F10's Texture filtering; only
+with the GPU renderer, off by default) smooths the textures the GPU draws.
+- **What changes:** only a fragment's colour. Which pixels are drawn stays
+  the game's: the nearest texel still decides, so texel 0 still leaves a pixel
+  out, and the sprites' outlines and the blend are as before.
+- **How:** the colour comes from the four texels round the sample point.
+  The fractions of u and v are the high halves of the same accumulators the
+  spans carry. Each texel goes through the shade table and the four are mixed
+  in RGB, leaving out transparent texels.
+- **At the edges:** a block's tile repeats over its 64 x 64, and a sprite's
+  texels stop at its rectangle in the page, so nothing of a neighbour in the
+  page bleeds in.
+- **Cost:** at 4K and 60 frames a second, 4.0 ms a frame on the GPU (3.2
+  without), still 60 shown.
+- **The checks are unchanged:** `GTA1_GPU_CHECK` compares the game's texels
+  always, and with the filter asked for it still found every pixel the same.
+
+Next on the same ground: HD tiles, which change what a fragment samples, not
+which pixels the game asks for.
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
-fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate and City
-renderer take effect at once. The settings are remembered in `gta-macos.ini`
+fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer
+and Texture filtering take effect at once. The settings are remembered in `gta-macos.ini`
 beside the program. A controller maps to the game's keys: the stick and
 dpad steer, A is the vehicle, B attacks, X brakes, Y is special, the
 shoulders change weapon, Start is Esc.
