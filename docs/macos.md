@@ -185,8 +185,12 @@ over.
     texture is affine. v steps by a reciprocal of the rows (`0x788100`), and u
     by the span's (through `ror` and `adc`, with their carries).
   - **The colour:** the texel at `(v << 8) | u` in the tile's 64 KB page. Its
-    colour is the 16-bit word at the shade table `[0x78C10C]` with the texel
-    as the second byte, so the table's low byte is the face's shade. Flag
+    colour is the 16-bit word at the colour table `[0x78C10C]` with the texel
+    as the second byte. That table is the tile's CLUT: the style's CLUTs sit
+    64 to a 64 KB block, interleaved 4 bytes apart, so the low byte picks
+    the CLUT within its block (`sub_004385B0`: a virtual palette through the
+    index at `[0x77552C]`, the CLUTs from `[0x7750CC]`). The code and the file
+    names below call it the shade byte; it names a CLUT. Flag
     `0x80` leaves texel 0 out.
   - **The model:** `src/macos/gta1_raster.c` is that fill, instruction for
     instruction. `GTA1_RASTER_CHECK=1` runs it beside the original at the top
@@ -297,9 +301,10 @@ this; they are made from the player's own copy of the game.
   with. A minute of driving gave 93.
 - **`--hd DIR`:** draws PNGs of those names, any size (held at 256 x 256,
   sampled linearly), in place of the tiles.
-- **Lighting:** an HD tile is lit as the game lights the tile. Each pixel's
-  colour is scaled, channel by channel, by its texel's colour at the shade
-  drawn now over that texel's colour at `SS`.
+- **Colouring:** an HD tile takes the colours the game gives the tile. Each
+  pixel's colour is scaled, channel by channel, by its texel's colour in the
+  CLUT drawn now over that texel's colour in CLUT byte `SS`: a face at
+  another light level, a remapped car, a recoloured tile.
 - **Which pixels are drawn** stays the game's. The texel decides, texel 0
   included.
 - **The check:** a pack of the dump enlarged 4x, nearest, drew a frame where
@@ -325,18 +330,29 @@ this; they are made from the player's own copy of the game.
   count, the footprint flat.
 
 **GTA1's lighting, looked at.** `GTA1_GPU_SHADEVIS=1` (tests, with the GPU
-renderer) draws each pixel as its face's shade byte in grey. It shows that
-GTA1 has no lighting gradient to smooth:
-- **Each face has one shade.** Each side of a building has its own, as a box
-  lit from one side would. The ground is nearly one shade throughout.
-- **The shadows on the ground are painted into the tiles.** The dark bands
-  beside the buildings and their diagonal edges do not show in the shades.
-- **The shade byte is not brightness alone.** The road and the pavement have
-  shades far apart without the road looking darker, so it picks among palette
-  variants too.
+renderer) draws each pixel as its face's CLUT byte in grey. With the style's
+CLUTs read out of memory and the CLUTs each fill used counted (a minute and a
+half of driving in the first city), it shows that GTA1's city has no lighting
+gradient to smooth:
+- **Light comes as a CLUT, one a face.** Some tiles have four CLUTs, one for
+  each light level: the same colours scaled by 1, 0.49, 0.84 and 0.70. The
+  first city has 72 such groups; a fifth of the faces' spans use them. A
+  face takes one of the four, so its light is flat across it.
+- **The rest is painted.** The other tiles have one CLUT. A building's darker
+  side, the shadows beside it on the ground and their diagonal edges are in
+  the texels.
 
-Blending shades across faces would carry a wall's light onto its roof and
-the ground: lighting the game does not have. So it is not done.
+Blending light across faces would carry a wall's light onto its roof and the
+ground, as lighting the game does not have. So it is not done.
+
+**Bloom on the city's lights, looked at.** The city is in daylight and the
+style marks no texel as a light. In the 72 groups, no texel keeps its
+brightness in the darker levels, as a lit window or a sign would. A key by
+colour instead (bright and saturated, on captured 1080p frames) picked the
+yellow road lines and the arrows, but also the buildings' trim, the phone
+boxes and cars, and missed the red and green "BAR" sign. So there is no
+bloom on lights alone. The world's bloom stays as it was (the Remastered
+preset, on the city without the HUD).
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer

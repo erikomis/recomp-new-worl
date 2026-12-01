@@ -12,8 +12,9 @@
  *   0x4B8C58            the tile's page (64 KB aligned: texel at (v << 8) | u)
  *   0x4B8C84, 0x4B8C88  the tile's u and v in the page, 16.16
  *   0x4B8C80            flags: 0x80 skips texel 0, 0x400000 mirrors u
- *   [0x78C10C]          the shade table: colour at its address with the texel as
- *                       the second byte (its low byte is the face's shade)
+ *   [0x78C10C]          the tile's CLUT: colour at its address with the texel as
+ *                       the second byte (its low byte picks the CLUT in its
+ *                       block; called the shade below)
  *   0x78E548..0x78E554  the clip rectangle: left, right, top, bottom
  *   0x788100            reciprocals, 32 bits each, by length
  *
