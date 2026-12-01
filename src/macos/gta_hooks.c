@@ -18,6 +18,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <math.h>
 
 #include "win32hle.h"   /* pulls recomp_types.h: g_esp, MEM*, hle_alloc */
 
@@ -44,6 +45,10 @@ remaster_t g_rm;
  *  3. A game starts in the mode its table index says (sub_00414CC0); that is
  *     the settings' resolution now.
  *  4. The frame's row table held 1706 rows (g_rows_va below).
+ *  6. A size not in the eight (--res, F10's Resolution: 5K, 32:9, any other)
+ *     takes the place of the one nearest it in shape, then in area, for this
+ *     run: up to 8192 wide (the mode table's limit in tools/patch_gen.py) and
+ *     MAX_ROWS high.
  *  5. The camera's scale is width * zoom / 320, which is Vert- (16:9 lost the
  *     top and bottom of the 4:3 picture). See hires_view_width.
  *
@@ -66,6 +71,7 @@ static const struct { uint32_t w, h; } k_modes[] = {
     { 2560, 1080 }, { 2560, 1440 }, { 3440, 1440 }, { 3840, 2160 },
 };
 #define NMODES ((int)(sizeof k_modes / sizeof k_modes[0]))
+static struct { uint32_t w, h; } g_wide[8], g_modes[NMODES];   /* the tables in use: a size of the settings' in one */
 
 static int s_on;
 
@@ -81,13 +87,31 @@ void hires_init(void) {
     /* In guest memory: the lifted code stores through it. */
     void *rows = hle_alloc((MAX_ROWS + 2 * ROW_SLACK) * 4);
     if (rows) g_rows_va = (uint32_t)(uintptr_t)rows + ROW_SLACK * 4;
+    memcpy(g_wide, k_wide, sizeof g_wide);
+    memcpy(g_modes, k_modes, sizeof g_modes);
     if (g_rm.classic) return;
     if (MEM32(MGL_REC16) != 319 || MEM32(MGL_REC16 + 4) != 199 || MEM32(MGL_REC16 + 8) != 16)
         return;                                  /* not GTA1's MGL */
+    int listed = 0, slot = -1;
+    for (int i = 0; i < NMODES; i++) listed |= (int)g_modes[i].w == g_rm.res_w && (int)g_modes[i].h == g_rm.res_h;
+    if (!listed && g_rm.res_w >= 640 && g_rm.res_h >= 480 && g_rm.res_w <= 8192 && g_rm.res_h <= MAX_ROWS) {
+        double want = log((double)g_rm.res_w / g_rm.res_h), best = 1e9;
+        for (int i = 0; i < 8; i++) {                /* nearest in shape, then in area */
+            double d = fabs(log((double)k_wide[i].w / k_wide[i].h) - want) * 1e6
+                     + fabs(log((double)k_wide[i].w * k_wide[i].h / ((double)g_rm.res_w * g_rm.res_h)));
+            if (d < best) best = d, slot = i;
+        }
+        fprintf(stderr, "[hires] %dx%d in place of %ux%u for this run\n", g_rm.res_w, g_rm.res_h, k_wide[slot].w, k_wide[slot].h);
+        extern int hle_dd_extra_mode_w, hle_dd_extra_mode_h;   /* DirectDraw lists it too (ddraw-gta2.patch) */
+        hle_dd_extra_mode_w = g_rm.res_w, hle_dd_extra_mode_h = g_rm.res_h;
+        g_wide[slot].w = g_modes[4 + slot].w = (uint32_t)g_rm.res_w;
+        g_wide[slot].h = g_modes[4 + slot].h = (uint32_t)g_rm.res_h;
+    } else if (!listed)
+        fprintf(stderr, "[hires] %dx%d refused: 640x480 up to 8192x%d\n", g_rm.res_w, g_rm.res_h, MAX_ROWS);
     for (int i = 0; i < 8; i++) {
         uint32_t r = MGL_REC16 + i * MGL_REC_SIZE;
-        MEM32(r + 0) = k_wide[i].w - 1;
-        MEM32(r + 4) = k_wide[i].h - 1;
+        MEM32(r + 0) = g_wide[i].w - 1;
+        MEM32(r + 4) = g_wide[i].h - 1;
         MEM32(r + 0x1C) = 1000;                  /* square pixels */
     }
     s_on = 1;
@@ -95,7 +119,7 @@ void hires_init(void) {
 }
 
 int hires_mode_count(void) { return s_on ? NMODES : 3; }
-void hires_mode(int i, uint32_t *w, uint32_t *h) { *w = k_modes[i].w; *h = k_modes[i].h; }
+void hires_mode(int i, uint32_t *w, uint32_t *h) { *w = g_modes[i].w; *h = g_modes[i].h; }
 
 /* sub_0048B770 MGL_modeResolution(mode, &x, &y, &bits): the new modes' sizes.
  * Returns 1 when it answered (the hook then returns 1 for the function).
@@ -103,8 +127,8 @@ void hires_mode(int i, uint32_t *w, uint32_t *h) { *w = k_modes[i].w; *h = k_mod
 int hires_mode_resolution(void) {
     uint32_t m = MEM32(g_esp + 4);
     if (!s_on || m < MGL_FIRST16 || m >= MGL_FIRST16 + 8) return 0;
-    MEM32(MEM32(g_esp + 8)) = k_wide[m - MGL_FIRST16].w;
-    MEM32(MEM32(g_esp + 12)) = k_wide[m - MGL_FIRST16].h;
+    MEM32(MEM32(g_esp + 8)) = g_wide[m - MGL_FIRST16].w;
+    MEM32(MEM32(g_esp + 12)) = g_wide[m - MGL_FIRST16].h;
     MEM32(MEM32(g_esp + 16)) = 16;
     return 1;
 }

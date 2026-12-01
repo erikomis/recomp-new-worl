@@ -67,9 +67,9 @@ LINES = {   # instruction address -> its replacement
     # And the object attached to it (+0x50, the same layout), before
     # sub_0047C050 reads it.
     '0x0047C05F': 'esi = MEM32(edi + 0x50); { extern void gta1_fps_object(uint32_t); gta1_fps_object(esi); }',
-    # The mode table keeps modes up to 1600 wide, 4:3 or 16:10: up to 3840
-    # wide, any shape.
-    '0x0041541E': 'if ((int32_t)ecx > 3840) goto L_004154B2;',
+    # The mode table keeps modes up to 1600 wide, 4:3 or 16:10: up to 8192
+    # wide (5K, 32:9), any shape.
+    '0x0041541E': 'if ((int32_t)ecx > 8192) goto L_004154B2;',
     '0x0041545A': '/* any shape (hires.c) */;',
     # The camera's projection scale is width * zoom / 320; Hor+ makes the
     # width the one a 4:3 frame of this height would have (hires.c).

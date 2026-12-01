@@ -66,11 +66,13 @@ if(APPLE)
     # The audited win32hle copies with the presentation hooks (screen.c's GPU
     # hook, and GTA2's Direct3D and DirectDraw extensions).
     include(cmake/Gta2Hle.cmake)
-    # GTA1 takes screen.c's copy alone: its hooks stay unset until a picture
-    # effect is chosen (gta1_present.m), so screen.c's own path is unchanged.
+    # GTA1 takes screen.c's copy (its hooks stay unset until a picture effect
+    # is chosen, gta1_present.m, so screen.c's own path is unchanged) and
+    # ddraw.c's for the extra mode alone (--res beyond the usual table: 5K,
+    # 32:9); its lock, unlock and fill hooks stay unset, as without the patch.
     set(GTA1_HLE_SOURCES ${HLE_SOURCES})
-    list(REMOVE_ITEM GTA1_HLE_SOURCES "${HLE}/screen.c")
-    list(APPEND GTA1_HLE_SOURCES "${GTA2_HLE_SCREEN}")
+    list(REMOVE_ITEM GTA1_HLE_SOURCES "${HLE}/screen.c" "${HLE}/ddraw.c")
+    list(APPEND GTA1_HLE_SOURCES "${GTA2_HLE_SCREEN}" "${GTA2_HLE_DDRAW}")
     add_executable(gta1
         src/macos/main.c
         src/macos/gta_keys.c

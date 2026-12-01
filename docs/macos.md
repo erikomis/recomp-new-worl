@@ -70,7 +70,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 
 | | |
 |---|---|
-| `--res WxH` | the in-game resolution (the front end is always 640x480) |
+| `--res WxH` | the in-game resolution, any size from 640x480 to 8192x4096: 5K, 32:9 (the front end is always 640x480) |
 | `--view 75` | zoom out: percent of the original camera scale |
 | `--scale crt`, `--fullscreen` | the presenter's starting state |
 | `--join 192.168.1.20` | where a network game's host is |
@@ -403,6 +403,23 @@ Checked:
   60 FPS, none growing. The footprint, flat, is that of the city kept apart
   (about 170 MB more at 1080p, as with SMAA or bloom).
 - **The menu:** the test of `gta_menu.c` chose each size and read it back.
+
+**Any resolution** (`--res`, F10's Resolution, which now lists 3840x1080,
+5120x1440 and 5120x2880 too). GTA1 knows the modes of eight records in its
+SciTech MGL tables, made the widescreen sizes 1280x720 to 3840x2160
+(`src/macos/gta_hooks.c`). A size not among them takes, for that run, the
+place of the record nearest it in shape and then in area (5K that of
+3840x2160, 5120x1440 that of 3440x1440). DirectDraw has to list it as well, or
+MGL matches the modes wrongly and the game faults as the city starts (it did,
+at 3840x1080): GTA1 now takes win32hle's ddraw.c with `ddraw-gta2.patch`,
+whose extra mode lists it. Its lock, unlock and fill hooks stay unset for
+GTA1, as without the patch. The mode table's width limit
+(`tools/patch_gen.py`, 0x0041541E) is 8192; the height is the row table's
+4096. Checked: 3840x1080, 5120x1440 and 5120x2880 reach the city and play;
+with `GTA1_GPU_CHECK=1` over 400 city frames at each of the last two, the
+GPU's city matched the game's fills in every pixel. With `--gpu-city` and
+`--fps 60`, 5120x1440 shows 60 frames a second and 5K 57.5 (7 ms drawn a
+frame).
 
 **F10's Gamma** (`--gamma 0.5..3.0`). GTA1 has no gamma setting of its own.
 The presenter draws every frame through a display table per channel (the one
