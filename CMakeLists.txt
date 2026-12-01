@@ -83,6 +83,7 @@ if(APPLE)
         src/macos/gta_smack.c
         src/macos/gta1_fps.c
         src/macos/gta1_gpu.m
+        src/macos/gta1_hd.m
         src/macos/gta1_present.m
         src/macos/gta1_raster.c
         src/macos/gta1_replay.c
@@ -112,7 +113,8 @@ if(APPLE)
         COMPILE_OPTIONS "-O2;-w;-fno-strict-aliasing;-fwrapv")
     target_compile_options(gta1 PRIVATE -fno-strict-aliasing -fwrapv)
     target_link_libraries(gta1 PRIVATE PkgConfig::SDL2 PkgConfig::SDL2_TTF pthread m
-        "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework Foundation")
+        "-framework Metal" "-framework MetalFX" "-framework QuartzCore" "-framework Foundation"
+        "-framework ImageIO" "-framework CoreGraphics")
     set_target_properties(gta1 PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
         OUTPUT_NAME gta1)

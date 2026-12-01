@@ -84,6 +84,8 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
 | `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (F10's City renderer; off: the original) |
 | `--filter smooth` | with `--gpu-city`, the textures smoothed (F10's Texture filtering; `off`: the game's texels) |
+| `--dump-tiles DIR` | with `--gpu-city`, each block tile the city draws written once as a PNG, named by what it holds |
+| `--hd DIR` | with `--gpu-city`, PNGs of those names (an upscale, say) drawn in place of the tiles |
 | `--scaler lanczos` | the frame resampled on the GPU to the size it is shown at: `lanczos`, or `metalfx` when enlarging (`off`: the scaling above) |
 | `--lut FILE.cube`, `--lut-strength 0.8` | a 3D colour LUT over the picture |
 
@@ -281,8 +283,33 @@ with the GPU renderer, off by default) smooths the textures the GPU draws.
 - **The checks are unchanged:** `GTA1_GPU_CHECK` compares the game's texels
   always, and with the filter asked for it still found every pixel the same.
 
-Next on the same ground: HD tiles, which change what a fragment samples, not
-which pixels the game asks for.
+**HD tiles** (`src/macos/gta1_hd.m`, with the GPU renderer) put a block
+face's or wall's 64 x 64 tile in the hands of the player. No tile ships with
+this; they are made from the player's own copy of the game.
+- **Naming:** a tile is known by what it holds. Its eight orientations are
+  hashed and the smallest names it, so it has one name however the game turns
+  or mirrors it. The orientation it was drawn in says how to turn the HD tile
+  back.
+- **`--dump-tiles DIR`:** writes each tile the city draws, once, as
+  `gta1-tile-HHHHHHHHHHHHHHHH-SS.png`. That is its texels in the named
+  orientation, through the shade table at the shade `SS` it was first drawn
+  with. A minute of driving gave 93.
+- **`--hd DIR`:** draws PNGs of those names, any size (held at 256 x 256,
+  sampled linearly), in place of the tiles.
+- **Lighting:** an HD tile is lit as the game lights the tile. Each pixel's
+  colour is scaled, channel by channel, by its texel's colour at the shade
+  drawn now over that texel's colour at `SS`.
+- **Which pixels are drawn** stays the game's. The texel decides, texel 0
+  included.
+- **The check:** a pack of the dump enlarged 4x, nearest, drew a frame where
+  95.6% of the pixels came out the same as the software's or within 16 of
+  them. The rest lie along texel edges and tile seams, where the HD tile is
+  sampled between texels. No tile came out turned or out of place.
+- **Cost:** at 4K and `--fps 60`, with the HD tiles: 56 to 57 frames a second
+  shown, 5.5 ms a frame on the GPU. `leaks` stayed at its usual count, the
+  footprint flat.
+- **Not yet:** the sprites (cars, people), whose pages are made up as they are
+  drawn.
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer

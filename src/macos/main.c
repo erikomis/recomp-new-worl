@@ -311,6 +311,7 @@ int main(int argc, char **argv) {
     const char *game = "game";
     const char *scale = NULL, *lut = NULL;
     int run = 0, preset = -1, aa = -1, scaler = -1, fps = -1, gpu_city = 0, filter = -1;
+    const char *hd_dir = NULL, *dump_dir = NULL;
     float lut_strength = 1.0f, bloom = -1;
     setvbuf(stderr, NULL, _IONBF, 0);
 
@@ -356,6 +357,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--lut-strength") && i + 1 < argc) lut_strength = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--bloom") && i + 1 < argc) bloom = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--gpu-city")) gpu_city = 1;
+        else if (!strcmp(argv[i], "--hd") && i + 1 < argc) hd_dir = argv[++i];
+        else if (!strcmp(argv[i], "--dump-tiles") && i + 1 < argc) dump_dir = argv[++i];
         else if (!strcmp(argv[i], "--filter") && i + 1 < argc) {
             const char *f = argv[++i];
             if (strcmp(f, "off") && strcmp(f, "smooth")) { fprintf(stderr, "--filter off|smooth\n"); return 1; }
@@ -371,7 +374,7 @@ int main(int argc, char **argv) {
                    "            [--join ADDR[:PORT]] [--port N] [--mute] [--watchdog S] [--trace]\n"
                    "            [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--bloom 0..2]\n"
                    "            [--scaler off|lanczos|metalfx] [--lut FILE.cube] [--lut-strength 0..1]\n"
-                   "            [--fps 30|60|120] [--gpu-city] [--filter off|smooth]\n"
+                   "            [--fps 30|60|120] [--gpu-city] [--filter off|smooth] [--hd DIR] [--dump-tiles DIR]\n"
                    "\n"
                    "--game DIR is the game's install root: the folder holding WINO and GTADATA\n"
                    "            (default ./game). Controls: arrows move, Enter the car, Ctrl attack,\n"
@@ -509,6 +512,10 @@ int main(int argc, char **argv) {
         if (gpu_city || getenv("GTA1_GPU")) gta_menu_set_gpu_city(1);
         extern void gta_menu_set_filter(int);
         if (filter >= 0) gta_menu_set_filter(filter);
+        extern int gta1_hd_start(const char *, const char *);
+        if ((hd_dir || dump_dir) && !gpu_city && !getenv("GTA1_GPU"))
+            fprintf(stderr, "[hd] HD tiles and dumps take the GPU renderer (--gpu-city, or F10's City renderer)\n");
+        gta1_hd_start(hd_dir, dump_dir);
     }
     if (g_fullscreen > 0) g_rm.fullscreen = 1;   /* the command line wins over the ini */
     if (hle_screen_open("Grand Theft Auto", g_rm.fullscreen, g_headless) != 0) return 1;
@@ -521,6 +528,7 @@ int main(int argc, char **argv) {
     if (!g_headless && gta1_present_start() == 0) {
         if (lut) gta1_present_lut(lut, lut_strength);
         atexit(gta1_present_report);
+        { extern void gta1_hd_report(void); atexit(gta1_hd_report); }
     }
     gta_pad_start();                      /* a controller maps to the game's keys */
     if (g_pacing_even) {

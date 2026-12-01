@@ -38,6 +38,7 @@
 #include <string.h>
 #include "win32hle.h"
 #include "gta1_raster.h"
+#include "gta1_hd.h"
 
 extern uint32_t g_rows_va;
 
@@ -49,6 +50,7 @@ typedef struct {
     uint32_t a0, a, b0, b;
     uint32_t page, lut, tab;           /* slot; slot << 8 | the shade (lut's low byte); slot */
     uint32_t rect;                     /* umin | umax << 8 | vmin << 16 | vmax << 24 (filtering) */
+    uint32_t hd;                       /* 0, or the HD slice + 1 | orientation << 12 | its shade << 16 */
 } gspan_t;
 
 #define MAX_SLOTS 512                  /* 32 MB of blocks a frame at most */
@@ -59,6 +61,9 @@ static id<MTLRenderPipelineState> g_pipe;
 static id<MTLTexture> g_target;
 static int g_tw, g_th;
 static id<MTLBuffer> g_mem, g_spans_buf;
+static id<MTLTexture> g_no_hd;
+static id<MTLSamplerState> g_smp;
+static uint32_t g_tile_hd[MAX_SLOTS][16];   /* per slot's 16 tiles: what gta1_hd_tile said, + 1 (0: not asked) */
 static size_t g_spans_cap;
 static gspan_t *g_spans;
 static size_t g_n, g_cap;
@@ -75,7 +80,8 @@ static double g_ms;
 static const char *k_src =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
-"struct GSpan { int x, y; uint n, flags, bytes, a0, a, b0, b, page, lut, tab, rect; };\n"
+"struct GSpan { int x, y; uint n, flags, bytes, a0, a, b0, b, page, lut, tab, rect, hd; };\n"
+"struct Opts { uint filter, hd; };\n"
 "struct VO { float4 pos [[position]]; uint span [[flat]]; };\n"
 "vertex VO g1c_vs(uint vid [[vertex_id]], uint iid [[instance_id]],\n"
 "                 const device GSpan *sp [[buffer(0)]], constant float2 &size [[buffer(1)]]) {\n"
@@ -121,7 +127,8 @@ static const char *k_src =
 "    return wsum > 0 ? pack565(acc / wsum) : 0xFFFFFFFFu;\n"
 "}\n"
 "fragment ushort g1c_fs(VO in [[stage_in]], const device GSpan *sp [[buffer(0)]],\n"
-"                       const device uchar *mem [[buffer(1)]], constant uint &filter [[buffer(2)]],\n"
+"                       const device uchar *mem [[buffer(1)]], constant Opts &opt [[buffer(2)]],\n"
+"                       texture2d_array<float> hdt [[texture(0)]], sampler smp [[sampler(0)]],\n"
 "                       ushort under [[color(0)]]) {\n"
 "    GSpan s = sp[in.span];\n"
 "    uint k = (s.flags & 1) ? uint(in.pos.y) - uint(s.y) : uint(in.pos.x) - uint(s.x);\n"
@@ -130,7 +137,17 @@ static const char *k_src =
 "    uint texel = mem[s.page * 65536 + (v << 8) + u];\n"
 "    if (texel == 0 && !(s.flags & 2)) discard_fragment();\n"
 "    uint c = word(mem, (s.lut >> 8) * 65536 + (texel << 8) + (s.lut & 0xFF));\n"
-"    if (filter) { uint f = smooth(s, k, u, v, mem); if (f != 0xFFFFFFFFu) c = f; }\n"
+"    if (opt.hd && s.hd) {\n"                                /* the HD tile, turned as drawn, lit as the texel */
+"        float x = float((u - (s.rect & 0xFF)) & 63) + float((s.a0 + k * s.a) >> 16) / 65536.0;\n"
+"        float y = float((v - ((s.rect >> 16) & 0xFF)) & 63) + float((s.b0 + k * s.b) >> 16) / 65536.0;\n"
+"        uint t = (s.hd >> 12) & 7;\n"
+"        if (t & 4) x = 64 - x;\n"
+"        for (uint r = 0; r < (t & 3); r++) { float nx = 64 - y; y = x; x = nx; }\n"
+"        float3 hdc = hdt.sample(smp, float2(x, y) / 64.0, (s.hd & 0xFFF) - 1).rgb;\n"
+"        uint lb = (s.lut >> 8) * 65536 + (texel << 8);\n"
+"        float3 now = rgb(word(mem, lb + (s.lut & 0xFF))), ref = rgb(word(mem, lb + ((s.hd >> 16) & 0xFF)));\n"
+"        c = pack565(hdc * (now + 1.0 / 32) / (ref + 1.0 / 32));\n"
+"    } else if (opt.filter) { uint f = smooth(s, k, u, v, mem); if (f != 0xFFFFFFFFu) c = f; }\n"
 "    if (s.flags & 4) {\n"                                  /* sub_00499B39's blend, channel by channel */
 "        uint t = s.tab * 65536, d = under;\n"
 "        uint b = mem[t + ((c & 0x1F) << 8) + (d & 0x1F)];\n"
@@ -178,6 +195,15 @@ static int up(void) {
         if (!g_pipe) { fprintf(stderr, "[gpu] %s\n", err.localizedDescription.UTF8String); return fail("no pipeline"), -1; }
         g_mem = [g_dev newBufferWithLength:(NSUInteger)MAX_SLOTS * 65536 options:MTLResourceStorageModeShared];
         if (!g_mem) return fail("no memory for the texels"), -1;
+        MTLTextureDescriptor *td = [[MTLTextureDescriptor new] autorelease];   /* bound when no HD tile is */
+        td.textureType = MTLTextureType2DArray, td.pixelFormat = MTLPixelFormatRGBA8Unorm;
+        td.width = 1, td.height = 1, td.arrayLength = 1, td.usage = MTLTextureUsageShaderRead;
+        g_no_hd = [g_dev newTextureWithDescriptor:td];
+        MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor new] autorelease];
+        sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
+        sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeRepeat;
+        g_smp = [g_dev newSamplerStateWithDescriptor:sd];
+        if (!g_no_hd || !g_smp) return fail("no sampler"), -1;
     }
     fprintf(stderr, g_mode == 1 ? "[gpu] GTA1's city drawn on the GPU beside the game's, and compared (GTA1_GPU_CHECK)\n"
                                 : "[gpu] GTA1's city drawn on the GPU\n");
@@ -213,6 +239,7 @@ static int slot(uint32_t va, int fresh) {
         if (!any) return g_unreadable++, -1;
     }
     g_blocks[s] = blk;
+    memset(g_tile_hd[s], 0, sizeof g_tile_hd[s]);
     g_slot_of[blk] = (int16_t)(s + 1);
     g_nblocks++;
     return s;
@@ -222,6 +249,17 @@ static int slot(uint32_t va, int fresh) {
  * (the sprites' are made up as they are drawn), are compared with their copy
  * at each one; the faces' and walls' change only by sub_0049B044. */
 static void flush(void), unwrap(void);
+/* A block's tile (64 x 64 at umin, vmin of its page): dumped, and its HD
+ * tile if there is one (gta1_hd.m). Once per slot and tile. */
+static uint32_t hd_of(int ps, int ls, uint8_t umin, uint8_t vmin, uint8_t shade) {
+    if (!gta1_hd_on() && !gta1_hd_dumping()) return 0;
+    uint32_t *c = &g_tile_hd[ps][(vmin >> 6) << 2 | umin >> 6];
+    if (!*c) {
+        const uint8_t *m = (const uint8_t *)g_mem.contents;
+        *c = gta1_hd_tile(g_dev, m + (size_t)ps * 65536 + (size_t)vmin * 256 + umin, m + (size_t)ls * 65536, shade) + 1;
+    }
+    return *c - 1;
+}
 int gta1_gpu_take(const span_t *s, size_t n, int fresh) {
     if (!gta1_gpu_wanted() || up() != 0) return 0;
     size_t had = g_n;
@@ -247,7 +285,8 @@ int gta1_gpu_take(const span_t *s, size_t n, int fresh) {
             .bytes = (uint32_t)s[i].bl | (uint32_t)s[i].bh << 8 | (uint32_t)s[i].al << 16 | (uint32_t)s[i].ah << 24,
             .a0 = s[i].a0, .a = s[i].a, .b0 = s[i].b0, .b = s[i].b,
             .page = (uint32_t)ps, .lut = (uint32_t)ls << 8 | (s[i].lut & 0xFFu), .tab = (uint32_t)ts,
-            .rect = (uint32_t)s[i].umin | (uint32_t)s[i].umax << 8 | (uint32_t)s[i].vmin << 16 | (uint32_t)s[i].vmax << 24 };
+            .rect = (uint32_t)s[i].umin | (uint32_t)s[i].umax << 8 | (uint32_t)s[i].vmin << 16 | (uint32_t)s[i].vmax << 24,
+            .hd = s[i].clamp ? 0 : hd_of(ps, ls, s[i].umin, s[i].vmin, (uint8_t)s[i].lut) };
         if (s[i].clamp) g_spans[g_n - 1].flags |= 8u;
     }
     return g_mode == 2;                                  /* drawing: the game's fill is skipped */
@@ -365,8 +404,11 @@ static int encode(id<MTLTexture> t, int w, int h) {
         [e setVertexBytes:size length:sizeof size atIndex:1];
         [e setFragmentBuffer:g_spans_buf offset:0 atIndex:0];
         [e setFragmentBuffer:g_mem offset:0 atIndex:1];
-        uint32_t filter = g_mode == 2 ? (uint32_t)g_filter : 0;   /* checking: the game's texels, always */
-        [e setFragmentBytes:&filter length:sizeof filter atIndex:2];
+        uint32_t opts[2] = { g_mode == 2 ? (uint32_t)g_filter : 0,   /* checking: the game's texels, always */
+                             g_mode == 2 && gta1_hd_texture() ? 1u : 0u };
+        [e setFragmentBytes:opts length:sizeof opts atIndex:2];
+        [e setFragmentTexture:gta1_hd_texture() ? (id<MTLTexture>)gta1_hd_texture() : g_no_hd atIndex:0];
+        [e setFragmentSamplerState:g_smp atIndex:0];
         [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:g_n];
     }
     [e endEncoding];
