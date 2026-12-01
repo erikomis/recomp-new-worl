@@ -81,7 +81,7 @@ static const char *k_src =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 "struct GSpan { int x, y; uint n, flags, bytes, a0, a, b0, b, page, lut, tab, rect, hd; };\n"
-"struct Opts { uint filter, hd; };\n"
+"struct Opts { uint filter, hd, shadevis; };\n"
 "struct VO { float4 pos [[position]]; uint span [[flat]]; };\n"
 "vertex VO g1c_vs(uint vid [[vertex_id]], uint iid [[instance_id]],\n"
 "                 const device GSpan *sp [[buffer(0)]], constant float2 &size [[buffer(1)]]) {\n"
@@ -137,6 +137,7 @@ static const char *k_src =
 "    uint texel = mem[s.page * 65536 + (v << 8) + u];\n"
 "    if (texel == 0 && !(s.flags & 2)) discard_fragment();\n"
 "    uint c = word(mem, (s.lut >> 8) * 65536 + (texel << 8) + (s.lut & 0xFF));\n"
+"    if (opt.shadevis) { uint g = s.lut & 0xFF; return ushort((g >> 3) << 11 | (g >> 2) << 5 | (g >> 3)); }\n"
 "    if (opt.hd && s.hd) {\n"                                /* the HD tile, turned as drawn, lit as the texel */
 "        float fu = float((s.a0 + k * s.a) >> 16) / 65536.0, fv = float((s.b0 + k * s.b) >> 16) / 65536.0;\n"
 "        float2 at;\n"
@@ -424,8 +425,10 @@ static int encode(id<MTLTexture> t, int w, int h) {
         [e setVertexBytes:size length:sizeof size atIndex:1];
         [e setFragmentBuffer:g_spans_buf offset:0 atIndex:0];
         [e setFragmentBuffer:g_mem offset:0 atIndex:1];
-        uint32_t opts[2] = { g_mode == 2 ? (uint32_t)g_filter : 0,   /* checking: the game's texels, always */
-                             g_mode == 2 && gta1_hd_texture() ? 1u : 0u };
+        static int vis = -1;
+        if (vis < 0) vis = getenv("GTA1_GPU_SHADEVIS") != NULL;   /* each pixel its face's shade, as grey (tests) */
+        uint32_t opts[3] = { g_mode == 2 ? (uint32_t)g_filter : 0,   /* checking: the game's texels, always */
+                             g_mode == 2 && gta1_hd_texture() ? 1u : 0u, g_mode == 2 ? (uint32_t)vis : 0 };
         [e setFragmentBytes:opts length:sizeof opts atIndex:2];
         [e setFragmentTexture:gta1_hd_texture() ? (id<MTLTexture>)gta1_hd_texture() : g_no_hd atIndex:0];
         [e setFragmentSamplerState:g_smp atIndex:0];

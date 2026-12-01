@@ -324,6 +324,20 @@ this; they are made from the player's own copy of the game.
   second shown, 4 to 5.5 ms a frame on the GPU. `leaks` stayed at its usual
   count, the footprint flat.
 
+**GTA1's lighting, looked at.** `GTA1_GPU_SHADEVIS=1` (tests, with the GPU
+renderer) draws each pixel as its face's shade byte in grey. It shows that
+GTA1 has no lighting gradient to smooth:
+- **Each face has one shade.** Each side of a building has its own, as a box
+  lit from one side would. The ground is nearly one shade throughout.
+- **The shadows on the ground are painted into the tiles.** The dark bands
+  beside the buildings and their diagonal edges do not show in the shades.
+- **The shade byte is not brightness alone.** The road and the pavement have
+  shades far apart without the road looking darker, so it picks among palette
+  variants too.
+
+Blending shades across faces would carry a wall's light onto its roof and
+the ground: lighting the game does not have. So it is not done.
+
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer
 and Texture filtering take effect at once. The settings are remembered in `gta-macos.ini`
