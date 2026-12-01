@@ -248,13 +248,16 @@ extern void gta1_fps_set(int fps);
 extern void gta1_fps_start(void);
 extern int gta_menu_gpu_city(void), gta_menu_filter(void);
 extern void gta1_gpu_filter(int on);
+extern float gta_menu_bloom(void);
 static void picture_from_menu(void) {
     static int pic = -1, aa = -1, scl = -1, fps = -1, gpu = -1, filt = -1;
+    static float bloom = -2;
     if (gta_menu_gpu_city() != gpu) gta1_gpu_set(gpu = gta_menu_gpu_city());
     if (gta_menu_filter() != filt) gta1_gpu_filter(filt = gta_menu_filter());
     if (gta_menu_fps() != fps) gta1_fps_set(fps = gta_menu_fps());
     if (gta_menu_picture() != pic) gta1_present_preset(pic = gta_menu_picture());
     if (gta_menu_aa() != aa) gta1_present_aa(aa = gta_menu_aa());
+    if (gta_menu_bloom() != bloom) gta1_present_bloom(bloom = gta_menu_bloom());
     if (gta_menu_scaler() != scl) scl = gta1_present_scaler(gta_menu_scaler());
 }
 
@@ -355,7 +358,12 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--lut") && i + 1 < argc) lut = argv[++i];
         else if (!strcmp(argv[i], "--lut-strength") && i + 1 < argc) lut_strength = (float)atof(argv[++i]);
-        else if (!strcmp(argv[i], "--bloom") && i + 1 < argc) bloom = (float)atof(argv[++i]);
+        else if (!strcmp(argv[i], "--bloom") && i + 1 < argc) {
+            char *end;
+            double b = strtod(argv[++i], &end);
+            if (end == argv[i] || *end || !(b >= 0 && b <= 2)) { fprintf(stderr, "--bloom 0..2 (0 off)\n"); return 1; }
+            bloom = (float)b;
+        }
         else if (!strcmp(argv[i], "--gpu-city")) gpu_city = 1;
         else if (!strcmp(argv[i], "--hd") && i + 1 < argc) hd_dir = argv[++i];
         else if (!strcmp(argv[i], "--dump-tiles") && i + 1 < argc) dump_dir = argv[++i];
@@ -512,6 +520,8 @@ int main(int argc, char **argv) {
         if (gpu_city || getenv("GTA1_GPU")) gta_menu_set_gpu_city(1);
         extern void gta_menu_set_filter(int);
         if (filter >= 0) gta_menu_set_filter(filter);
+        extern void gta_menu_set_bloom(float);
+        if (bloom >= 0) gta_menu_set_bloom(bloom);
         extern int gta1_hd_start(const char *, const char *);
         if ((hd_dir || dump_dir) && !gpu_city && !getenv("GTA1_GPU"))
             fprintf(stderr, "[hd] HD tiles and dumps take the GPU renderer (--gpu-city, or F10's City renderer)\n");
@@ -523,7 +533,6 @@ int main(int argc, char **argv) {
     if (!hle_screen_frame_hook) hle_screen_frame_hook = count_shown;
     /* Picture effects on the GPU (gta1_present.m): taken only while one is on. */
     picture_from_menu();                  /* the choices first: the presenter starts with them */
-    if (bloom >= 0) gta1_present_bloom(bloom);
     gta1_fps_start();                     /* 60/120: frames between the city's steps (gta1_fps.c) */
     if (!g_headless && gta1_present_start() == 0) {
         if (lut) gta1_present_lut(lut, lut_strength);

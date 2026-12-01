@@ -80,7 +80,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--game DIR` | the game's install root, the folder with `WINO` and `GTADATA` (default `./game`) |
 | `--preset enhanced` | the picture: `classic` (the original, the default), `enhanced` or `remastered` |
 | `--aa smaa` | anti-aliasing: `fxaa` on the frame, `smaa` on the city alone with the HUD kept (`off` by default) |
-| `--bloom 0.5` | bloom from the city's bright parts, 0..2 (Remastered: 0.5) |
+| `--bloom 0.5` | bloom from the city's bright parts, 0..2 (F10's Bloom; by default the picture's: Remastered 0.5, none in the others) |
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
 | `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (F10's City renderer; off: the original) |
 | `--filter smooth` | with `--gpu-city`, the textures smoothed (F10's Texture filtering; `off`: the game's texels) |
@@ -100,8 +100,8 @@ of `sub_00483390` (`tools/patch_gen.py`; the Windows host's does nothing)
 copies the city out while SMAA or bloom is on. When that page is the frame
 shown, the city is anti-aliased and its bright parts taken. The frame is then
 composed again: the frame's own pixel where it differs from the city (the
-HUD), the processed city elsewhere. Lighting and HD textures would need a GPU
-renderer for GTA1. With all of the effects off (Classic, the default)
+HUD), the processed city elsewhere. HD textures take the GPU renderer
+(`--gpu-city`, below). With all of the effects off (Classic, the default)
 screen.c presents as it always has. With
 one on, each new frame is uploaded to a Metal texture (565 as B5G6R5, the
 8-bit front end through its palette) and drawn into SDL's target. In tests
@@ -354,9 +354,24 @@ boxes and cars, and missed the red and green "BAR" sign. So there is no
 bloom on lights alone. The world's bloom stays as it was (the Remastered
 preset, on the city without the HUD).
 
+**F10's Bloom** sets that bloom apart from the Picture: the picture's (on in
+Remastered, at 0.5; the default), Off, Soft (0.25), Medium (0.5) or Strong
+(1.0), over the same threshold, 0.75 on the brightest channel. It is
+remembered in `gta-macos.ini` as `[present] bloom=` with the item's name, or
+as a number when `--bloom` gave one no item has; `--bloom` wins over the ini,
+as the other options do. Checked:
+- **The ini and the command line:** `strong` drew at 1.00 with Classic, `off`
+  at 0 with Remastered, a number (0.35) as itself, `--bloom 0.7` over `soft`
+  at 0.70; Remastered with no key at 0.50, and nothing set left Classic's
+  presenter off.
+- **The menu:** a test built from `gta_menu.c` with the host stubbed (ASan
+  and UBSan) chose each item, read the ini back, and refused `bloom=9`.
+- **Memory:** with Strong and the GPU renderer, `leaks` counted the same 287
+  blocks (13 KB, none growing) as without bloom.
+
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
-fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer
-and Texture filtering take effect at once. The settings are remembered in `gta-macos.ini`
+fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer,
+Texture filtering and Bloom take effect at once. The settings are remembered in `gta-macos.ini`
 beside the program. A controller maps to the game's keys: the stick and
 dpad steer, A is the vehicle, B attacks, X brakes, Y is special, the
 shoulders change weapon, Start is Esc.

@@ -23,7 +23,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -78,6 +78,16 @@ static int g_filt;
 static hle_menu_item_t g_filtm[2];
 int gta_menu_filter(void) { return g_filt; }
 void gta_menu_set_filter(int on) { g_filt = on != 0; }
+/* GTA1: bloom on the city (gta1_present.m), at once: the picture's (-1;
+ * Remastered's 0.5, none in the others), or a strength of 0..2. */
+static const float k_bloom[] = { -1, 0, 0.25f, 0.5f, 1.0f };
+static const char *const k_bloom_key[] = { "picture", "off", "soft", "medium", "strong" };
+static const char *const k_bloom_label[] = { "The picture's (on in Remastered)", "Off", "Soft", "Medium", "Strong" };
+#define NBLOOM ((int)(sizeof k_bloom / sizeof *k_bloom))
+static float g_bloom = -1;
+static hle_menu_item_t g_bloomm[NBLOOM];
+float gta_menu_bloom(void) { return g_bloom; }
+void gta_menu_set_bloom(float s) { g_bloom = s < 0 ? -1 : s > 2 ? 2 : s; }
 /* GTA2: the camera further back (gta2_widescreen.c's --view), at once. */
 static const int k_gview[] = { 100, 115, 130, 150 };
 static int g_gview = 100;
@@ -168,6 +178,12 @@ static void save_all(void) {
     ini_set("present", "scaler", k_scl[g_scl]);
     if (!g_gta2) ini_set("present", "city", g_gpu_city ? "gpu" : "software");
     if (!g_gta2) ini_set("present", "filter", g_filt ? "smooth" : "off");
+    if (!g_gta2) {   /* a strength of the command line's that no item has: as a number */
+        const char *key = NULL;
+        for (int k = 0; k < NBLOOM; k++) if (g_bloom == k_bloom[k]) key = k_bloom_key[k];
+        if (!key) snprintf(v, sizeof v, "%.2f", g_bloom), key = v;
+        ini_set("present", "bloom", key);
+    }
 }
 
 /* ---- the menu ----------------------------------------------------------- */
@@ -196,6 +212,7 @@ static void menu_chosen(int id) {
     else if (id >= ID_SCL && id < ID_SCL + 3) g_scl = id - ID_SCL;
     else if (id == ID_GPU || id == ID_GPU + 1) g_gpu_city = id - ID_GPU;
     else if (id == ID_FILT || id == ID_FILT + 1) g_filt = id - ID_FILT;
+    else if (id >= ID_BLOOM && id < ID_BLOOM + NBLOOM) g_bloom = k_bloom[id - ID_BLOOM];
     else if (id == ID_SOUND) {
         g_muted = !g_muted;
         mixer_mute(g_muted);
@@ -265,6 +282,10 @@ static void menu_open(void) {
     g_filtm[1].label = "Smooth", g_filtm[1].id = ID_FILT + 1, g_filtm[1].checked = g_filt;
     g_main[n].label = "Texture filtering"; g_main[n].hint = g_gpu_city ? NULL : "with the GPU renderer";
     g_main[n].sub = g_filtm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+    for (int k = 0; k < NBLOOM; k++)
+        g_bloomm[k].label = k_bloom_label[k], g_bloomm[k].id = ID_BLOOM + k, g_bloomm[k].checked = g_bloom == k_bloom[k];
+    g_main[n].label = "Bloom"; g_main[n].hint = NULL;
+    g_main[n].sub = g_bloomm, g_main[n].nsub = NBLOOM, g_main[n].id = 0, n++;
     }
     if (g_gta2) {   /* more world at the sides, past 4:3; it widens what the game counts as on screen */
         g_main[n].label = "Widescreen (Hor+)"; g_main[n].hint = "next start";
@@ -344,6 +365,13 @@ void gta_menu_start(void) {
             for (int k = 0; k < 3; k++) if (!strcasecmp(v, k_pic[k])) g_pic = k;
         if (!g_gta2 && ini_get("present", "city", v, sizeof v)) g_gpu_city = !strcasecmp(v, "gpu");
         if (!g_gta2 && ini_get("present", "filter", v, sizeof v)) g_filt = !strcasecmp(v, "smooth");
+        if (!g_gta2 && ini_get("present", "bloom", v, sizeof v)) {
+            int named = 0;
+            for (int k = 0; k < NBLOOM; k++) if (!strcasecmp(v, k_bloom_key[k])) g_bloom = k_bloom[k], named = 1;
+            char *end;
+            double b = strtod(v, &end);
+            if (!named && end != v && !*end && b >= 0 && b <= 2) g_bloom = (float)b;
+        }
         if (ini_get("game", "fps", v, sizeof v)) {
             int f = atoi(v);
             if (f == 30 || f == 60 || f == 120) g_fps = f;

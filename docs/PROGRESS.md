@@ -51,8 +51,9 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] GTA1 on macOS: the city drawn on the GPU from those spans (`GTA1_GPU_CHECK`), 2300 frames the same as the game's to the pixel at ~1.5 ms each
 - [x] GTA1 on macOS: `--gpu-city`, the GPU drawing the city in place of the fills, straight into the frame's memory: 4K at 60 frames a second (the software fills: 20)
 - [x] GTA1 on macOS: texture filtering on the GPU (`--filter smooth`, F10), the drawn pixels still the game's; 4K at 60
-- [x] GTA1 on macOS: HD block tiles and sprites (`--dump-tiles`, `--hd`), named by content (tiles in any orientation), lit by the game's shades; 4K at 57-60
+- [x] GTA1 on macOS: HD block tiles and sprites (`--dump-tiles`, `--hd`), named by content (tiles in any orientation), coloured by the game's CLUTs; 4K at 57-60
 - [x] GTA1 on macOS: SMAA and bloom on the city alone (`--aa smaa`, `--bloom`, Remastered), the city copied before the HUD (`sub_00483390`) and the frame composed again with its HUD exact
+- [x] GTA1 on macOS: F10's Bloom (the picture's, off, soft, medium, strong), at once and remembered; bloom on lights alone looked at and not done, the style marking no texel as a light
 - [ ] MetalFX temporal (needs motion vectors and depth the engine does not give)
 - [ ] Validate missions, physical gamepad input, extended stability and visual parity
 
