@@ -23,7 +23,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -88,6 +88,15 @@ static float g_bloom = -1;
 static hle_menu_item_t g_bloomm[NBLOOM];
 float gta_menu_bloom(void) { return g_bloom; }
 void gta_menu_set_bloom(float s) { g_bloom = s < 0 ? -1 : s > 2 ? 2 : s; }
+/* GTA1: the HUD enlarged (gta1_present.m), at once: 1 as drawn, 0 its 640x480 size, 2..4. */
+static const int k_hud[] = { 1, 0, 2, 3, 4 };
+static const char *const k_hud_key[] = { "original", "auto", "2", "3", "4" };
+static const char *const k_hud_label[] = { "Original (one pixel per pixel)", "As at 640x480", "2x", "3x", "4x" };
+#define NHUD ((int)(sizeof k_hud / sizeof *k_hud))
+static int g_hud = 1;
+static hle_menu_item_t g_hudm[NHUD];
+int gta_menu_hud(void) { return g_hud; }
+void gta_menu_set_hud(int s) { if (s >= 0 && s <= 4) g_hud = s; }
 /* GTA2: the camera further back (gta2_widescreen.c's --view), at once. */
 static const int k_gview[] = { 100, 115, 130, 150 };
 static int g_gview = 100;
@@ -183,6 +192,7 @@ static void save_all(void) {
         for (int k = 0; k < NBLOOM; k++) if (g_bloom == k_bloom[k]) key = k_bloom_key[k];
         if (!key) snprintf(v, sizeof v, "%.2f", g_bloom), key = v;
         ini_set("present", "bloom", key);
+        for (int k = 0; k < NHUD; k++) if (g_hud == k_hud[k]) ini_set("present", "hud", k_hud_key[k]);
     }
 }
 
@@ -213,6 +223,7 @@ static void menu_chosen(int id) {
     else if (id == ID_GPU || id == ID_GPU + 1) g_gpu_city = id - ID_GPU;
     else if (id == ID_FILT || id == ID_FILT + 1) g_filt = id - ID_FILT;
     else if (id >= ID_BLOOM && id < ID_BLOOM + NBLOOM) g_bloom = k_bloom[id - ID_BLOOM];
+    else if (id >= ID_HUD && id < ID_HUD + NHUD) g_hud = k_hud[id - ID_HUD];
     else if (id == ID_SOUND) {
         g_muted = !g_muted;
         mixer_mute(g_muted);
@@ -286,6 +297,10 @@ static void menu_open(void) {
         g_bloomm[k].label = k_bloom_label[k], g_bloomm[k].id = ID_BLOOM + k, g_bloomm[k].checked = g_bloom == k_bloom[k];
     g_main[n].label = "Bloom"; g_main[n].hint = NULL;
     g_main[n].sub = g_bloomm, g_main[n].nsub = NBLOOM, g_main[n].id = 0, n++;
+    for (int k = 0; k < NHUD; k++)
+        g_hudm[k].label = k_hud_label[k], g_hudm[k].id = ID_HUD + k, g_hudm[k].checked = g_hud == k_hud[k];
+    g_main[n].label = "HUD size"; g_main[n].hint = NULL;
+    g_main[n].sub = g_hudm, g_main[n].nsub = NHUD, g_main[n].id = 0, n++;
     }
     if (g_gta2) {   /* more world at the sides, past 4:3; it widens what the game counts as on screen */
         g_main[n].label = "Widescreen (Hor+)"; g_main[n].hint = "next start";
@@ -372,6 +387,8 @@ void gta_menu_start(void) {
             double b = strtod(v, &end);
             if (!named && end != v && !*end && b >= 0 && b <= 2) g_bloom = (float)b;
         }
+        if (!g_gta2 && ini_get("present", "hud", v, sizeof v))
+            for (int k = 0; k < NHUD; k++) if (!strcasecmp(v, k_hud_key[k])) g_hud = k_hud[k];
         if (ini_get("game", "fps", v, sizeof v)) {
             int f = atoi(v);
             if (f == 30 || f == 60 || f == 120) g_fps = f;

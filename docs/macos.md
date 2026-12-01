@@ -81,6 +81,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--preset enhanced` | the picture: `classic` (the original, the default), `enhanced` or `remastered` |
 | `--aa smaa` | anti-aliasing: `fxaa` on the frame, `smaa` on the city alone with the HUD kept (`off` by default) |
 | `--bloom 0.5` | bloom from the city's bright parts, 0..2 (F10's Bloom; by default the picture's: Remastered 0.5, none in the others) |
+| `--hud auto` | the HUD enlarged in whole pixels: `auto` as large as at 640x480, or `2`, `3`, `4` (F10's HUD size; `original`: as drawn) |
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
 | `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (F10's City renderer; off: the original) |
 | `--filter smooth` | with `--gpu-city`, the textures smoothed (F10's Texture filtering; `off`: the game's texels) |
@@ -369,9 +370,42 @@ as the other options do. Checked:
 - **Memory:** with Strong and the GPU renderer, `leaks` counted the same 287
   blocks (13 KB, none growing) as without bloom.
 
+**F10's HUD size** (`--hud`). GTA1 draws its HUD one pixel per pixel, so at
+4K the score, the pager and its messages are a quarter of their size at
+640x480. With the HUD enlarged, the frame is composed again from the city
+kept before the HUD (as for SMAA and bloom), and the HUD is put back larger:
+- **The HUD's pixels** are where the frame differs from the city. They are
+  grouped into elements by 8x8 cells, cells up to two apart across and one
+  apart down making one element, so a line of text is one.
+- **Each element is enlarged from the edge it lies at**, within 32 pixels of
+  it: the score from the top right, the pager and its messages from the
+  bottom left, the zone's name from the top. One at no edge (the arrow by the
+  player) is enlarged about its own centre. Each is kept on the screen.
+- **In whole pixels, nearest,** so the game's lettering keeps its hard edges.
+  `auto` is the scale the 640x480 frame had: 2 at 1080p, 3 at 1440p, 4 at 4K.
+  An element too wide or too tall for it is enlarged as far as it fits (a
+  message as long as the screen at 1080p stays as drawn; at 4K it is doubled).
+- **Under the HUD's old place** the city shows as it was drawn before the HUD.
+  Up to 64 elements are enlarged; any past them stay as drawn.
+- **Nothing in the game changes:** the HUD is drawn as before; only the
+  picture is composed again. `original` leaves the presenter as it was.
+
+Checked:
+- **To the pixel:** a reference in Python composed ten frames again from the
+  frame and its city (1080p at 2x, 4K at 4x, with the zone's name, the score,
+  the arrow, the pager and a message), and the GPU's picture was the same in
+  every pixel.
+- **The cost:** at 4K and 60 FPS with Remastered, SMAA and the GPU renderer,
+  60 frames a second either way; 11.1 ms a frame presenting without it, 11.5
+  with it.
+- **Memory:** `leaks` counted the same 426 blocks with it and without it at
+  60 FPS, none growing. The footprint, flat, is that of the city kept apart
+  (about 170 MB more at 1080p, as with SMAA or bloom).
+- **The menu:** the test of `gta_menu.c` chose each size and read it back.
+
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer,
-Texture filtering and Bloom take effect at once. The settings are remembered in `gta-macos.ini`
+Texture filtering, Bloom and HUD size take effect at once. The settings are remembered in `gta-macos.ini`
 beside the program. A controller maps to the game's keys: the stick and
 dpad steer, A is the vehicle, B attacks, X brakes, Y is special, the
 shoulders change weapon, Start is Esc.

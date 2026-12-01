@@ -34,5 +34,8 @@ void gta1_present_need(int on);
 void gta1_present_override(const uint8_t *px, int pitch);
 /* Bloom over the world: strength 0..2 (0 off), -1 for the preset's. */
 void gta1_present_bloom(float strength);
+/* The HUD enlarged in whole pixels, from the edge each element lies at:
+ * 1 as drawn, 2..4, or 0 for the size it had at 640x480. */
+void gta1_present_hud(int scale);
 
 #endif

@@ -20,6 +20,18 @@
  * own pixel, elsewhere the processed city. A frame with no city of its own
  * (the front end) gets the other effects only.
  *
+ * The HUD can be drawn larger (gta1_present_hud, F10's HUD size): the game
+ * draws it one pixel per pixel, so at 4K it is a quarter of what it was at
+ * 640x480. Where the frame differs from the city is the HUD; those pixels are
+ * grouped into elements by 8x8 cells (cells two apart across, one apart down,
+ * are one element: a line of text is one). Each element is enlarged, in whole
+ * pixels, from the edge it lies at (within 32 pixels: the score at the top
+ * right, the pager and its messages at the bottom left, the zone's name at
+ * the top), else from its own centre (the arrow by the player), and kept on
+ * the screen: one too wide or too tall for the scale (a message as long as
+ * the screen is wide) is enlarged as far as it fits. Under where it was, the
+ * city as it was drawn before it.
+ *
  * A texture is written by the CPU while SDL's command buffers may still read
  * an older one, so the frames go round a ring longer than the drawables SDL
  * keeps in flight (nextDrawable blocks past them), as GTA2's ring does.
@@ -37,6 +49,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <math.h>
 #include "win32hle.h"
 #include "gta2_hle_extensions.h"
 #include "gta2_metal_present.h"
@@ -64,7 +77,19 @@ static const uint16_t *g_world_px;
 static const void *g_world_page;
 static int g_world_w, g_world_h, g_world_new;
 static id<MTLTexture> g_wsrc[RING_MAX], g_wt[RING_MAX], g_comp[RING_MAX];   /* city 565, city widened (processed), composed */
-static id<MTLRenderPipelineState> g_pipe_widen, g_pipe_compose;
+static id<MTLRenderPipelineState> g_pipe_widen, g_pipe_compose, g_pipe_hud;
+/* The HUD enlarged: 1 (as drawn), 2..4, or 0 for the size it had at 640x480. */
+#define HUD_CELL 8
+#define HUD_MAX 64
+#define HUD_NEAR 32
+typedef struct { float ax, ay, dx, dy, s, pad[3]; int32_t x0, y0, x1, y1; } hud_rect_t;   /* anchor, shift, scale, the element (inclusive) */
+static int g_hud = 1;
+static uint16_t *g_hud_lab;                          /* per cell: its element + 1, 0xFFFF past HUD_MAX, 0 none */
+static uint16_t *g_hud_box;                          /* per cell: the bounds of its pixels, x0 y0 x1 y1 */
+static int32_t *g_hud_stack;
+static size_t g_hud_cells;
+static id<MTLTexture> g_hud_tex;
+static uint64_t g_hud_frames, g_hud_elems, g_hud_over;
 static float g_bloom_set = -1;
 /* 60/120 FPS (gta1_fps.c): frames drawn into the drawing page, shown from there. */
 static int g_need;
@@ -93,13 +118,24 @@ int gta1_present_scaler_of(const char *name) {
     return -1;
 }
 
+static void apply(void);
 static float bloom_now(void) { return g_bloom_set >= 0 ? g_bloom_set : k_presets[g_preset].bloom[0]; }
-static int wanted(void) { return g_force || g_need || g_preset > 0 || g_aa || g_scaler || g_lut || bloom_now() > 0; }
+static int wanted(void) { return g_force || g_need || g_preset > 0 || g_aa || g_scaler || g_lut || bloom_now() > 0 || g_hud != 1; }
 int gta1_present_on(void) { return g_on; }
 void gta1_present_need(int on) { g_need = on != 0; }
 void gta1_present_override(const uint8_t *px, int pitch) { g_ov_px = px, g_ov_pitch = pitch; }
-/* The world alone wanted: SMAA or bloom (or GTA1_PRESENT_SPLIT, for tests). */
-static int world_effects(void) { return g_on && g_pipe_compose && (g_aa == 2 || bloom_now() > 0 || g_force_split); }
+/* The world alone wanted: SMAA, bloom or the HUD enlarged (or GTA1_PRESENT_SPLIT, for tests). */
+static int world_effects(void) { return g_on && g_pipe_compose && (g_aa == 2 || bloom_now() > 0 || g_hud != 1 || g_force_split); }
+/* The HUD's scale in a frame h high: auto is the 640x480 frame's, in whole pixels. */
+static int hud_scale(int h) {
+    if (g_hud) return g_hud;
+    int s = (h + 120) / 480;
+    return s < 1 ? 1 : s > 8 ? 8 : s;
+}
+void gta1_present_hud(int scale) {
+    g_hud = scale >= 0 && scale <= 4 ? scale : 1;
+    apply();
+}
 int gta1_present_world_wanted(void) { return world_effects(); }
 void gta1_present_world_taken(const uint16_t *px, int w, int h, const void *page) {
     g_world_px = px, g_world_w = w, g_world_h = h, g_world_page = page, g_world_new = 1;
@@ -218,15 +254,36 @@ static const char *k_g1_src =
 "    uint3 fq = q565(f.read(p).rgb), wq = q565(w.read(p).rgb);\n"
 "    if (any(fq != wq)) return float4(wide(fq), 1);          /* the HUD: the frame's own pixel */\n"
 "    return float4(a.read(p).rgb, 1);\n"
+"}\n"
+/* The same with the HUD enlarged: each element's pixel at p is the one
+ * (p - shift - anchor) / scale + anchor of the frame, if that is the
+ * element's and differs from the city; the HUD past HUD_MAX elements as drawn. */
+"struct HudR { float2 a, d; float4 s; int4 r; };\n"
+"fragment float4 g1_hud(VO in [[stage_in]], texture2d<float, access::read> f [[texture(0)]],\n"
+"                       texture2d<float, access::read> w [[texture(1)]], texture2d<float, access::read> a [[texture(2)]],\n"
+"                       texture2d<ushort, access::read> lab [[texture(3)]],\n"
+"                       constant HudR *rs [[buffer(0)]], constant uint2 &ns [[buffer(1)]]) {\n"
+"    uint2 p = uint2(in.pos.xy);\n"
+"    for (uint i = 0; i < ns.x; i++) {\n"
+"        float2 src = rs[i].a + (in.pos.xy - rs[i].d - rs[i].a) / rs[i].s.x;\n"
+"        int2 q = int2(floor(src));\n"
+"        if (any(q < rs[i].r.xy) || any(q > rs[i].r.zw)) continue;\n"
+"        if (uint(lab.read(uint2(q) / 8u).r) != i + 1) continue;\n"
+"        uint3 fq = q565(f.read(uint2(q)).rgb);\n"
+"        if (any(fq != q565(w.read(uint2(q)).rgb))) return float4(wide(fq), 1);\n"
+"    }\n"
+"    uint3 fq = q565(f.read(p).rgb);\n"
+"    if (lab.read(p / 8u).r == 0xFFFF && any(fq != q565(w.read(p).rgb))) return float4(wide(fq), 1);\n"
+"    return float4(a.read(p).rgb, 1);\n"
 "}\n";
 static int make_pipes(void) {
     NSError *err = nil;
     id<MTLLibrary> lib = [g_dev newLibraryWithSource:[NSString stringWithUTF8String:k_g1_src] options:nil error:&err];
     if (!lib) { fprintf(stderr, "[present] GTA1's world passes: %s\n", err ? err.localizedDescription.UTF8String : "?"); return -1; }
     id<MTLFunction> vs = [lib newFunctionWithName:@"g1_vs"];
-    id<MTLRenderPipelineState> *out[2] = { &g_pipe_widen, &g_pipe_compose };
-    NSString *names[2] = { @"g1_widen", @"g1_compose" };
-    for (int i = 0; i < 2; i++) {
+    id<MTLRenderPipelineState> *out[3] = { &g_pipe_widen, &g_pipe_compose, &g_pipe_hud };
+    NSString *names[3] = { @"g1_widen", @"g1_compose", @"g1_hud" };
+    for (int i = 0; i < 3; i++) {
         id<MTLFunction> fs = [lib newFunctionWithName:names[i]];
         MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
         d.vertexFunction = vs, d.fragmentFunction = fs, d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -234,7 +291,7 @@ static int make_pipes(void) {
         [d release], [fs release];
     }
     [vs release], [lib release];
-    return g_pipe_widen && g_pipe_compose ? 0 : -1;
+    return g_pipe_widen && g_pipe_compose && g_pipe_hud ? 0 : -1;
 }
 static id<MTLTexture> tex_of(id<MTLTexture> t, MTLPixelFormat f, int w, int h, MTLTextureUsage u, MTLStorageMode m) {
     if (t && (int)t.width == w && (int)t.height == h && t.pixelFormat == f) return t;
@@ -258,9 +315,82 @@ static void pass(id<MTLCommandBuffer> c, id<MTLTexture> out, id<MTLRenderPipelin
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
 }
+/* The HUD's elements: where the frame (px) differs from the city, by cells.
+ * Fills g_hud_lab (cw x ch) and out; returns the number of elements, or -1. */
+static int hud_layout(const uint8_t *px, int pitch, int w, int h, int s, hud_rect_t *out) {
+    int cw = (w + HUD_CELL - 1) / HUD_CELL, ch = (h + HUD_CELL - 1) / HUD_CELL;
+    size_t nc = (size_t)cw * ch;
+    if (g_hud_cells < nc) {
+        uint16_t *l = realloc(g_hud_lab, nc * 2), *b = l ? realloc(g_hud_box, nc * 8) : NULL;
+        if (l) g_hud_lab = l;
+        if (b) g_hud_box = b;
+        int32_t *st = b ? realloc(g_hud_stack, nc * 4) : NULL;
+        if (!st) return -1;
+        g_hud_stack = st, g_hud_cells = nc;
+    }
+    memset(g_hud_lab, 0, nc * 2);
+    for (int y = 0; y < h; y++) {
+        const uint16_t *f = (const uint16_t *)(px + (size_t)y * pitch), *c = g_world_px + (size_t)y * w;
+        if (!memcmp(f, c, (size_t)w * 2)) continue;
+        for (int x = 0; x < w; x++) {
+            if (f[x] == c[x]) continue;
+            size_t k = (size_t)(y / HUD_CELL) * cw + x / HUD_CELL;
+            uint16_t *b = g_hud_box + 4 * k;
+            if (!g_hud_lab[k]) g_hud_lab[k] = 1, b[0] = b[2] = (uint16_t)x, b[1] = b[3] = (uint16_t)y;
+            else {
+                if (x < b[0]) b[0] = (uint16_t)x;
+                if (x > b[2]) b[2] = (uint16_t)x;
+                b[3] = (uint16_t)y;
+            }
+        }
+    }
+    /* marked cells are 1; elements are numbered from 2 while found, then made id + 1 */
+    int n = 0;
+    for (size_t k0 = 0; k0 < nc; k0++) {
+        if (g_hud_lab[k0] != 1) continue;
+        uint16_t id = n < HUD_MAX ? (uint16_t)(0x8000 | n) : 0xFFFF;
+        int top = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
+        g_hud_lab[k0] = id, g_hud_stack[top++] = (int32_t)k0;
+        while (top) {
+            int32_t k = g_hud_stack[--top];
+            const uint16_t *b = g_hud_box + 4 * k;
+            if (b[0] < x0) x0 = b[0];
+            if (b[1] < y0) y0 = b[1];
+            if (b[2] > x1) x1 = b[2];
+            if (b[3] > y1) y1 = b[3];
+            int cx = k % cw, cy = k / cw;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -2; dx <= 2; dx++) {
+                    int nx = cx + dx, ny = cy + dy;
+                    if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) continue;
+                    size_t m = (size_t)ny * cw + nx;
+                    if (g_hud_lab[m] == 1) g_hud_lab[m] = id, g_hud_stack[top++] = (int32_t)m;
+                }
+        }
+        if (n < HUD_MAX) {
+            hud_rect_t *r = &out[n];
+            int fit = s, fw = w / (x1 - x0 + 1), fh = h / (y1 - y0 + 1);
+            if (fw < fit) fit = fw;
+            if (fh < fit) fit = fh;
+            float s = fit < 1 ? 1 : (float)fit;          /* this element's */
+            float ax = x0 <= HUD_NEAR && x1 < w - 1 - HUD_NEAR ? 0 : x1 >= w - 1 - HUD_NEAR && x0 > HUD_NEAR ? (float)w : (x0 + x1 + 1) * 0.5f;
+            float ay = y0 <= HUD_NEAR && y1 < h - 1 - HUD_NEAR ? 0 : y1 >= h - 1 - HUD_NEAR && y0 > HUD_NEAR ? (float)h : (y0 + y1 + 1) * 0.5f;
+            float sx0 = ax + s * (x0 - ax), sx1 = ax + s * (x1 + 1 - ax), sy0 = ay + s * (y0 - ay), sy1 = ay + s * (y1 + 1 - ay);
+            float dx = sx0 < 0 || sx1 - sx0 > w ? -sx0 : sx1 > w ? w - sx1 : 0;   /* kept on the screen */
+            float dy = sy0 < 0 || sy1 - sy0 > h ? -sy0 : sy1 > h ? h - sy1 : 0;
+            *r = (hud_rect_t){ ax, ay, floorf(dx), floorf(dy), s, { 0, 0, 0 }, x0, y0, x1, y1 };
+        }
+        n++;
+    }
+    for (size_t k = 0; k < nc; k++)
+        if (g_hud_lab[k] & 0x8000 && g_hud_lab[k] != 0xFFFF) g_hud_lab[k] = (uint16_t)((g_hud_lab[k] & 0x7FFF) + 1);
+    if (n > HUD_MAX) g_hud_over++;
+    return n < HUD_MAX ? n : HUD_MAX;
+}
+
 /* Entry e's frame composed again from the city main.c kept: SMAA and bloom
- * on the city, the HUD as drawn. 0, or -1 (the frame is shown as it is). */
-static int split(int e, int w, int h) {
+ * on the city, the HUD as drawn (or enlarged). 0, or -1 (the frame is shown as it is). */
+static int split(int e, int w, int h, const uint8_t *px, int pitch) {
     MTLTextureUsage rt = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     g_wsrc[e] = tex_of(g_wsrc[e], MTLPixelFormatB5G6R5Unorm, w, h, MTLTextureUsageShaderRead, MTLStorageModeShared);
     g_wt[e] = tex_of(g_wt[e], MTLPixelFormatBGRA8Unorm, w, h, rt, MTLStorageModePrivate);
@@ -276,7 +406,35 @@ static int split(int e, int w, int h) {
         told_aa = 1, fprintf(stderr, "[present] SMAA: the world could not be anti-aliased; shown without it\n");
     if (gta2_metal_present_bloom_world(c, g_wt[e], b8) != 0 && !told_bl)
         told_bl = 1, fprintf(stderr, "[present] bloom: the world's bright parts could not be made; shown without it\n");
-    pass(c, g_comp[e], g_pipe_compose, g_ring[e], g_wsrc[e], g_wt[e]);
+    int s = hud_scale(h), n = 0;
+    hud_rect_t rects[HUD_MAX];
+    if (s > 1 && (n = hud_layout(px, pitch, w, h, s, rects)) < 0) s = 1, n = 0;
+    if (s > 1) {
+        int cw = (w + HUD_CELL - 1) / HUD_CELL, ch = (h + HUD_CELL - 1) / HUD_CELL;
+        g_hud_tex = tex_of(g_hud_tex, MTLPixelFormatR16Uint, cw, ch, MTLTextureUsageShaderRead, MTLStorageModeShared);
+        if (!g_hud_tex) s = 1;
+        else [g_hud_tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)cw, (NSUInteger)ch) mipmapLevel:0
+                            withBytes:g_hud_lab bytesPerRow:(NSUInteger)cw * 2];
+    }
+    if (s > 1) {
+        MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
+        pd.colorAttachments[0].texture = g_comp[e];
+        pd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        pd.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> en = [c renderCommandEncoderWithDescriptor:pd];
+        uint32_t ns[2] = { (uint32_t)n, (uint32_t)s };
+        hud_rect_t one;                                  /* setFragmentBytes wants some bytes */
+        [en setRenderPipelineState:g_pipe_hud];
+        [en setFragmentTexture:g_ring[e] atIndex:0];
+        [en setFragmentTexture:g_wsrc[e] atIndex:1];
+        [en setFragmentTexture:g_wt[e] atIndex:2];
+        [en setFragmentTexture:g_hud_tex atIndex:3];
+        [en setFragmentBytes:n ? (const void *)rects : (const void *)&one length:sizeof(hud_rect_t) * (n ? (size_t)n : 1) atIndex:0];
+        [en setFragmentBytes:ns length:sizeof ns atIndex:1];
+        [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [en endEncoding];
+        g_hud_frames++, g_hud_elems += (uint64_t)n;
+    } else pass(c, g_comp[e], g_pipe_compose, g_ring[e], g_wsrc[e], g_wt[e]);
     if (gta2_metal_present_bloom_frame(c, g_comp[e], e, b8) != 0 && !told_bl)
         told_bl = 1, fprintf(stderr, "[present] bloom: a frame's levels could not be made; shown without it\n");
     [c commit];
@@ -371,7 +529,7 @@ static int gpu_hook(void *encoder, int w, int h) {
                 g_ent[e] = g_ring[e];
                 g_ent_bits[e][0] = bpp == 16 ? 5 : 8, g_ent_bits[e][1] = bpp == 16 ? 6 : 8, g_ent_bits[e][2] = bpp == 16 ? 5 : 8;
                 if (bpp == 16 && world_effects()) {      /* the city of this very frame: its page, its size */
-                    if (g_world_new && g_world_page == px && g_world_w == w && g_world_h == h && split(e, w, h) == 0) {
+                    if (g_world_new && g_world_page == px && g_world_w == w && g_world_h == h && split(e, w, h, px, pitch) == 0) {
                         g_ent[e] = g_comp[e];
                         g_ent_bits[e][0] = g_ent_bits[e][1] = g_ent_bits[e][2] = 8;
                         g_world_new = 0, g_split++;
@@ -459,8 +617,10 @@ int gta1_present_start(void) {
     gta1_present_scaler(g_scaler);                       /* given before the device was there */
     apply();
     static const char *const aa[] = { "off", "FXAA", "SMAA 1x" };
-    fprintf(stderr, "[present] GTA1 on the GPU when an effect is on: picture %s, AA %s, bloom %.2f, scaler %s%s%s%s (%d frames in the ring)\n",
-            k_presets[g_preset].name, aa[g_aa], bloom_now(), k_scalers[g_scaler], g_lut ? ", a LUT" : "",
+    char hud[16];
+    snprintf(hud, sizeof hud, g_hud ? "%dx" : "auto", g_hud);
+    fprintf(stderr, "[present] GTA1 on the GPU when an effect is on: picture %s, AA %s, bloom %.2f, HUD %s, scaler %s%s%s%s (%d frames in the ring)\n",
+            k_presets[g_preset].name, aa[g_aa], bloom_now(), hud, k_scalers[g_scaler], g_lut ? ", a LUT" : "",
             g_force ? ", forced (GTA1_PRESENT_GPU)" : "", g_force_split ? ", the world split (GTA1_PRESENT_SPLIT)" : "", g_ring_n);
     return 0;
 }
@@ -471,6 +631,8 @@ void gta1_present_report(void) {
             (unsigned long long)g_uploads, (unsigned long long)g_drawn, (unsigned long long)g_scaled);
     if (g_split || g_unsplit) fprintf(stderr, "; %llu composed from their world, %llu without one",
                                       (unsigned long long)g_split, (unsigned long long)g_unsplit);
+    if (g_hud_frames) fprintf(stderr, "; %llu with the HUD enlarged (%.1f elements each%s)", (unsigned long long)g_hud_frames,
+                              (double)g_hud_elems / (double)g_hud_frames, g_hud_over ? ", some past the limit, as drawn" : "");
     if (g_check_frames) fprintf(stderr, "; checked %llu frames, %llu with differences", (unsigned long long)g_check_frames,
                                 (unsigned long long)g_check_bad);
     fputc('\n', stderr);

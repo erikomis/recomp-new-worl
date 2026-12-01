@@ -90,7 +90,8 @@ perspective camera, and five things stood between it and a 16:9 screen:
    further, at any size.
 
 Known: the HUD (score, pager, the arrow) is drawn at one pixel per pixel, so
-at 4K it is small. The front end stays the game's 640x480x8, letterboxed.
+at 4K it is small. The macOS host can enlarge it (`--hud`, F10's HUD size;
+`docs/macos.md`). The front end stays the game's 640x480x8, letterboxed.
 
 ## The Xbox controller
 
