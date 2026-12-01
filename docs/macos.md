@@ -190,9 +190,59 @@ over.
     faces and 13.7 million pixels in the city at 720p, none different. This is
     what a GPU renderer has to reproduce.
 
-Still to map before a GPU renderer can match the software one: the walls'
-fill (`sub_00497332` -> `sub_0049B778`) and the sprites' (`sub_00496CF0`'s
-five span modes).
+- **Walls, modelled exactly:** `sub_0049B778` is the same fill turned a
+  quarter: columns, each one's top and bottom stepped along, u down the column.
+- **Polygons (the sprites), modelled exactly:** `sub_00496CF0` walks two edge
+  chains down from the top vertex (`sub_00498800` starts them,
+  `sub_00498540` and `sub_004986A9` take the next edge), each with x, u and v
+  in 16.16. A row's u and v steps are its ends' difference over its width
+  (`idiv`). At 16 bits, kind 2 (sprites and free quads) goes to
+  `sub_004994B9`, texel 0 left out. Kinds 6 and 0x42 go to `sub_00499B39`,
+  which blends each texel's colour over the pixel under it through the
+  64 KB table at `[0x78C108]`, channel by channel. The original's quirks are
+  kept:
+  - the right edge starts half a pixel in, the left edge does not, and a later
+    right edge starts at `0x7FFF`;
+  - u and v carry on from the edge before;
+  - the blend reads its accumulators unaligned, so half of each comes from a
+    word beside it that is never written.
+- **Spans:** each model gives its fill as rows (or columns). Each pixel of a
+  row follows from a closed form, the fill's `add`/`adc` pairs summed: the
+  carries after k steps are the high half of `a0 + k * a`. So every pixel can
+  be found on its own, which is what a GPU needs. The check expands the spans
+  by that formula.
+- **The check:** in the city at 720p, 355000 fills (about 30000 of them
+  walls, 24000 polygons and 1900 of those blended) and 2.1 billion pixels came
+  out the same as the game's, none different. The check compares only each
+  shape's box, so the game keeps its 23 frames a second while it runs.
+
+### GTA1's city on the GPU
+
+`src/macos/gta1_gpu.m` draws a city frame on the GPU from those spans, in the
+order the game draws them, as one instanced draw.
+- **The target:** each span is a quad, and each fragment finds its texel and
+  colour by the closed form. The target is R16Uint, so it holds the frame's
+  16-bit words exactly.
+- **Blended spans:** these read the pixel under them where they are drawn.
+  Apple GPUs keep overlapping fragments in the order drawn.
+- **Memory:** the texels and the shade and blend tables are the game's memory,
+  copied per frame by the 64 KB blocks the spans use (`mach_vm_read`, so a
+  block the game only partly has is read by its pages).
+- **When the game writes texels mid-frame:** it does so in two places, and
+  each takes a fresh copy for the spans after it:
+  - the cache of turned tiles: `sub_0049B044` copies a tile into it, and its
+    top marks the blocks written;
+  - the sprites' pages, which are made up as the sprites are drawn: each
+    polygon compares its page with the copy.
+
+`GTA1_GPU_CHECK=1` draws each city frame there as well, from the frame as it
+was before the city went in. It compares the result with the game's frame
+just before the HUD goes over it. In the city at 720p, 2300 frames (17.4
+million spans) were the same as the game's to the pixel, at about 1.5 ms a
+frame on the GPU. The game still shows its own frame.
+
+This is the ground for the city at any size, with HD tiles and filtering: those
+change what a fragment samples, not which pixels the game asks for.
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling and Frame rate

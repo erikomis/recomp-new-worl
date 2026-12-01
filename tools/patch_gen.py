@@ -53,6 +53,11 @@ HOOKS = {   # function -> the line put at its top (GTA1 addresses)
     # otherwise, and on the Windows host, the original alone runs.
     'sub_0049B328': 'extern int gta1_raster_face(void); if (gta1_raster_face()) { g_esp += 4; return; }',
     'sub_0049B778': 'extern int gta1_raster_wall(void); if (gta1_raster_wall()) { g_esp += 4; return; }',
+    'sub_00496CF0': 'extern int gta1_raster_poly(void); if (gta1_raster_poly()) { g_eax = 0; g_esp += 4; return; }',
+    # the city's draw begins: the GPU renderer's frame starts (src/macos/gta1_gpu.m)
+    'sub_004389F0': 'extern void gta1_gpu_city(void); gta1_gpu_city();',
+    # a tile copied into the cache of turned tiles: the GPU's copy of it is stale
+    'sub_0049B044': 'extern void gta1_gpu_tile_written(uint32_t); gta1_gpu_tile_written(MEM32(0x004B8C5Cu));',
 }
 
 LINES = {   # instruction address -> its replacement

@@ -221,12 +221,14 @@ static int quit_watch(void *ud, SDL_Event *e) {
  * gta1_present.m wants the world alone (SMAA, bloom), the city is copied out
  * before the HUD lands on it, with the page it is in. */
 extern uint32_t g_rows_va;
+extern void gta1_gpu_city_done(void);
 void gta1_world_drawn(void) {
     static uint16_t *buf;
     static size_t n;
     const uint8_t *px;
     const uint32_t *pal;
     int w, h, pitch, bpp;
+    gta1_gpu_city_done();                                /* GTA1_GPU_CHECK: the city drawn on the GPU too */
     if (!gta1_present_world_wanted()) return;
     if (!hle_dd_frame(&px, &w, &h, &pitch, &bpp, &pal, NULL) || bpp != 16 || w <= 0 || h <= 0) return;
     if (n < (size_t)w * h) {
