@@ -81,6 +81,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--preset enhanced` | the picture: `classic` (the original, the default), `enhanced` or `remastered` |
 | `--aa smaa` | anti-aliasing: `fxaa` on the frame, `smaa` on the city alone with the HUD kept (`off` by default) |
 | `--bloom 0.5` | bloom from the city's bright parts, 0..2 (F10's Bloom; by default the picture's: Remastered 0.5, none in the others) |
+| `--gamma 1.4` | the picture's gamma, 0.5..3.0 (F10's Gamma; `1`: the original) |
 | `--hud auto` | the HUD enlarged in whole pixels: `auto` as large as at 640x480, or `2`, `3`, `4` (F10's HUD size; `original`: as drawn) |
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
 | `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (F10's City renderer; off: the original) |
@@ -403,9 +404,25 @@ Checked:
   (about 170 MB more at 1080p, as with SMAA or bloom).
 - **The menu:** the test of `gta_menu.c` chose each size and read it back.
 
+**F10's Gamma** (`--gamma 0.5..3.0`). GTA1 has no gamma setting of its own.
+The presenter draws every frame through a display table per channel (the one
+GTA2's own gamma ramp fills); for GTA1 it is `255 * (v / 255) ^ (1 / gamma)`
+on each channel as screen.c would show it, the front end included. F10 offers
+1.0 (the original), 1.2, 1.4, 1.6 and 0.8; `--gamma` takes any value in the
+range and is remembered as a number. At 1.0 the presenter stays as it was.
+Checked with `GTA1_PRESENT_CHECK=1`, which now passes the expected pixels
+through the same table: at 1.4, 30 frames (the 8-bit and 16-bit front end at
+640x480, the city at 1080p) came out as screen.c's frame through the table in
+every pixel; at 1.0, 23 frames identical to screen.c's.
+
+`tests/gta_menu_test.c` (CTest `gta_menu_picture_items`, with
+`-DGTA2_BUILD_TESTS=ON`) chooses each of F10's Bloom, HUD size and Gamma items
+as the popup would, with the host stubbed, and reads each back from the ini;
+values out of range in the ini are refused.
+
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer,
-Texture filtering, Bloom and HUD size take effect at once. The settings are remembered in `gta-macos.ini`
+Texture filtering, Bloom, HUD size and Gamma take effect at once. The settings are remembered in `gta-macos.ini`
 beside the program. A controller maps to the game's keys: the stick and
 dpad steer, A is the vehicle, B attacks, X brakes, Y is special, the
 shoulders change weapon, Start is Esc.

@@ -32,6 +32,10 @@
  * the screen is wide) is enlarged as far as it fits. Under where it was, the
  * city as it was drawn before it.
  *
+ * Gamma (gta1_present_gamma, F10's Gamma): GTA1 has none of its own, so the
+ * display table the presenter draws through (GTA2's gamma ramp) is made from
+ * 255 * (v / 255) ^ (1 / gamma), each channel of what screen.c would show.
+ *
  * A texture is written by the CPU while SDL's command buffers may still read
  * an older one, so the frames go round a ring longer than the drawables SDL
  * keeps in flight (nextDrawable blocks past them), as GTA2's ring does.
@@ -84,6 +88,16 @@ static id<MTLRenderPipelineState> g_pipe_widen, g_pipe_compose, g_pipe_hud;
 #define HUD_NEAR 32
 typedef struct { float ax, ay, dx, dy, s, pad[3]; int32_t x0, y0, x1, y1; } hud_rect_t;   /* anchor, shift, scale, the element (inclusive) */
 static int g_hud = 1;
+static float g_gamma = 1;
+static uint8_t g_dtab[3][256];                       /* the display table: identity, or the gamma's */
+static int g_dtab_made;
+static void dtab(void) {
+    for (int v = 0; v < 256; v++) {
+        long q = g_gamma == 1 ? v : lrintf(255.0f * powf((float)v / 255.0f, 1.0f / g_gamma));
+        g_dtab[0][v] = g_dtab[1][v] = g_dtab[2][v] = (uint8_t)(q < 0 ? 0 : q > 255 ? 255 : q);
+    }
+    g_dtab_made = 1;
+}
 static uint16_t *g_hud_lab;                          /* per cell: its element + 1, 0xFFFF past HUD_MAX, 0 none */
 static uint16_t *g_hud_box;                          /* per cell: the bounds of its pixels, x0 y0 x1 y1 */
 static int32_t *g_hud_stack;
@@ -120,7 +134,7 @@ int gta1_present_scaler_of(const char *name) {
 
 static void apply(void);
 static float bloom_now(void) { return g_bloom_set >= 0 ? g_bloom_set : k_presets[g_preset].bloom[0]; }
-static int wanted(void) { return g_force || g_need || g_preset > 0 || g_aa || g_scaler || g_lut || bloom_now() > 0 || g_hud != 1; }
+static int wanted(void) { return g_force || g_need || g_preset > 0 || g_aa || g_scaler || g_lut || bloom_now() > 0 || g_hud != 1 || g_gamma != 1; }
 int gta1_present_on(void) { return g_on; }
 void gta1_present_need(int on) { g_need = on != 0; }
 void gta1_present_override(const uint8_t *px, int pitch) { g_ov_px = px, g_ov_pitch = pitch; }
@@ -131,6 +145,11 @@ static int hud_scale(int h) {
     if (g_hud) return g_hud;
     int s = (h + 120) / 480;
     return s < 1 ? 1 : s > 8 ? 8 : s;
+}
+void gta1_present_gamma(float gamma) {
+    g_gamma = gamma >= 0.5f && gamma <= 3.0f ? gamma : 1;
+    dtab();
+    apply();
 }
 void gta1_present_hud(int scale) {
     g_hud = scale >= 0 && scale <= 4 ? scale : 1;
@@ -447,8 +466,7 @@ static int split(int e, int w, int h, const uint8_t *px, int pitch) {
  * 8-bit through the palette). Only meaningful with no effect on. */
 static void check(id<MTLTexture> t, const uint32_t bits[3], const uint8_t *px, int w, int h, int pitch, int bpp,
                   const uint32_t *pal) {
-    static uint8_t lut[3][256];
-    for (int i = 0; i < 3; i++) for (int v = 0; v < 256; v++) lut[i][v] = (uint8_t)v;
+    if (!g_dtab_made) dtab();
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                  width:(NSUInteger)w height:(NSUInteger)h mipmapped:NO];
     d.usage = MTLTextureUsageRenderTarget, d.storageMode = MTLStorageModeShared;
@@ -461,7 +479,7 @@ static void check(id<MTLTexture> t, const uint32_t bits[3], const uint8_t *px, i
     pd.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLCommandBuffer> c = [g_q commandBuffer];
     id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:pd];
-    int ok = gta2_metal_present_encode(e, t, w, h, bits, lut) == 0;
+    int ok = gta2_metal_present_encode(e, t, w, h, bits, (const uint8_t (*)[256])g_dtab) == 0;
     [e endEncoding];
     [c commit];
     [c waitUntilCompleted];
@@ -479,6 +497,7 @@ static void check(id<MTLTexture> t, const uint32_t bits[3], const uint8_t *px, i
                 uint32_t v = pal ? pal[px[(size_t)y * pitch + x]] : 0;
                 want = (v & 0xFF) << 16 | (v & 0xFF00) | (v >> 16 & 0xFF);
             }
+            want = (uint32_t)g_dtab[0][want >> 16 & 0xFF] << 16 | (uint32_t)g_dtab[1][want >> 8 & 0xFF] << 8 | g_dtab[2][want & 0xFF];
             if ((got[(size_t)y * w + x] & 0xFFFFFFu) != want) bad++;
         }
     if (g_shots) {
@@ -549,10 +568,8 @@ static int gpu_hook(void *encoder, int w, int h) {
     }
     if (!g_draw || g_draw_w != w || g_draw_h != h) return 0;
     @autoreleasepool {
-        static uint8_t lut[3][256];
-        static int lut_made;
-        if (!lut_made) { for (int i = 0; i < 3; i++) for (int v = 0; v < 256; v++) lut[i][v] = (uint8_t)v; lut_made = 1; }
-        if (gta2_metal_present_encode(encoder, g_draw, w, h, g_draw_bits, lut) != 0) {
+        if (!g_dtab_made) dtab();
+        if (gta2_metal_present_encode(encoder, g_draw, w, h, g_draw_bits, (const uint8_t (*)[256])g_dtab) != 0) {
             fall_back("the frame could not be drawn");
             return 0;
         }
@@ -619,8 +636,8 @@ int gta1_present_start(void) {
     static const char *const aa[] = { "off", "FXAA", "SMAA 1x" };
     char hud[16];
     snprintf(hud, sizeof hud, g_hud ? "%dx" : "auto", g_hud);
-    fprintf(stderr, "[present] GTA1 on the GPU when an effect is on: picture %s, AA %s, bloom %.2f, HUD %s, scaler %s%s%s%s (%d frames in the ring)\n",
-            k_presets[g_preset].name, aa[g_aa], bloom_now(), hud, k_scalers[g_scaler], g_lut ? ", a LUT" : "",
+    fprintf(stderr, "[present] GTA1 on the GPU when an effect is on: picture %s, AA %s, bloom %.2f, HUD %s, gamma %.2f, scaler %s%s%s%s (%d frames in the ring)\n",
+            k_presets[g_preset].name, aa[g_aa], bloom_now(), hud, g_gamma, k_scalers[g_scaler], g_lut ? ", a LUT" : "",
             g_force ? ", forced (GTA1_PRESENT_GPU)" : "", g_force_split ? ", the world split (GTA1_PRESENT_SPLIT)" : "", g_ring_n);
     return 0;
 }

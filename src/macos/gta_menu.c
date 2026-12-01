@@ -17,13 +17,14 @@
 #include <string.h>
 #include <strings.h>
 #include <limits.h>
+#include <math.h>
 #include <SDL2/SDL.h>
 
 #include "win32hle.h"
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -97,6 +98,14 @@ static int g_hud = 1;
 static hle_menu_item_t g_hudm[NHUD];
 int gta_menu_hud(void) { return g_hud; }
 void gta_menu_set_hud(int s) { if (s >= 0 && s <= 4) g_hud = s; }
+/* GTA1: the picture's gamma (gta1_present.m), at once; it has none of its own. */
+static const float k_gamma[] = { 1.0f, 1.2f, 1.4f, 1.6f, 0.8f };
+static const char *const k_gamma_label[] = { "1.0 (original)", "1.2 (brighter)", "1.4", "1.6", "0.8 (darker)" };
+#define NGAMMA ((int)(sizeof k_gamma / sizeof *k_gamma))
+static float g_gamma = 1;
+static hle_menu_item_t g_gammam[NGAMMA];
+float gta_menu_gamma(void) { return g_gamma; }
+void gta_menu_set_gamma(float g) { if (g >= 0.5f && g <= 3.0f) g_gamma = g; }
 /* GTA2: the camera further back (gta2_widescreen.c's --view), at once. */
 static const int k_gview[] = { 100, 115, 130, 150 };
 static int g_gview = 100;
@@ -104,7 +113,7 @@ static hle_menu_item_t g_gviewm[4];
 static char g_gview_label[4][32];
 int gta_menu_gta2_view(void) { return g_gta2 ? g_gview : 100; }
 void gta_menu_gta2_set_view(int pct) { if (pct >= 100 && pct <= 150) g_gview = pct; }   /* --view too: any step */
-static hle_menu_item_t g_main[14], g_scale[SCALE_COUNT], g_res[NRES], g_view[5], g_sound[2], g_fpsm[3], g_picm[3];
+static hle_menu_item_t g_main[16], g_scale[SCALE_COUNT], g_res[NRES], g_view[5], g_sound[2], g_fpsm[3], g_picm[3];
 static char g_fps_label[3][24];
 static char g_res_label[NRES][40], g_view_label[5][24];
 
@@ -193,6 +202,8 @@ static void save_all(void) {
         if (!key) snprintf(v, sizeof v, "%.2f", g_bloom), key = v;
         ini_set("present", "bloom", key);
         for (int k = 0; k < NHUD; k++) if (g_hud == k_hud[k]) ini_set("present", "hud", k_hud_key[k]);
+        snprintf(v, sizeof v, "%.2f", g_gamma);
+        ini_set("present", "gamma", v);
     }
 }
 
@@ -224,6 +235,7 @@ static void menu_chosen(int id) {
     else if (id == ID_FILT || id == ID_FILT + 1) g_filt = id - ID_FILT;
     else if (id >= ID_BLOOM && id < ID_BLOOM + NBLOOM) g_bloom = k_bloom[id - ID_BLOOM];
     else if (id >= ID_HUD && id < ID_HUD + NHUD) g_hud = k_hud[id - ID_HUD];
+    else if (id >= ID_GAMMA && id < ID_GAMMA + NGAMMA) g_gamma = k_gamma[id - ID_GAMMA];
     else if (id == ID_SOUND) {
         g_muted = !g_muted;
         mixer_mute(g_muted);
@@ -301,6 +313,10 @@ static void menu_open(void) {
         g_hudm[k].label = k_hud_label[k], g_hudm[k].id = ID_HUD + k, g_hudm[k].checked = g_hud == k_hud[k];
     g_main[n].label = "HUD size"; g_main[n].hint = NULL;
     g_main[n].sub = g_hudm, g_main[n].nsub = NHUD, g_main[n].id = 0, n++;
+    for (int k = 0; k < NGAMMA; k++)
+        g_gammam[k].label = k_gamma_label[k], g_gammam[k].id = ID_GAMMA + k, g_gammam[k].checked = fabsf(g_gamma - k_gamma[k]) < 0.005f;
+    g_main[n].label = "Gamma"; g_main[n].hint = NULL;
+    g_main[n].sub = g_gammam, g_main[n].nsub = NGAMMA, g_main[n].id = 0, n++;
     }
     if (g_gta2) {   /* more world at the sides, past 4:3; it widens what the game counts as on screen */
         g_main[n].label = "Widescreen (Hor+)"; g_main[n].hint = "next start";
@@ -389,6 +405,11 @@ void gta_menu_start(void) {
         }
         if (!g_gta2 && ini_get("present", "hud", v, sizeof v))
             for (int k = 0; k < NHUD; k++) if (!strcasecmp(v, k_hud_key[k])) g_hud = k_hud[k];
+        if (!g_gta2 && ini_get("present", "gamma", v, sizeof v)) {
+            char *end;
+            double g = strtod(v, &end);
+            if (end != v && !*end) gta_menu_set_gamma((float)g);
+        }
         if (ini_get("game", "fps", v, sizeof v)) {
             int f = atoi(v);
             if (f == 30 || f == 60 || f == 120) g_fps = f;

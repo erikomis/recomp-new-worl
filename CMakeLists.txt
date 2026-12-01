@@ -238,6 +238,12 @@ if(APPLE)
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_hd_pack.py")
             add_test(NAME gta2_replay_compare COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_replay_compare.py")
+            # F10's GTA1 picture items, chosen, saved and read back (the host stubbed).
+            add_executable(gta_menu_test tests/gta_menu_test.c src/macos/gta_menu.c)
+            target_include_directories(gta_menu_test PRIVATE src/macos src/remaster ${HLE}
+                $<TARGET_PROPERTY:PkgConfig::SDL2,INTERFACE_INCLUDE_DIRECTORIES>)
+            target_link_libraries(gta_menu_test PRIVATE m)
+            add_test(NAME gta_menu_picture_items COMMAND gta_menu_test)
         endif()
     endif()
     return()

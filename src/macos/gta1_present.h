@@ -37,5 +37,7 @@ void gta1_present_bloom(float strength);
 /* The HUD enlarged in whole pixels, from the edge each element lies at:
  * 1 as drawn, 2..4, or 0 for the size it had at 640x480. */
 void gta1_present_hud(int scale);
+/* The picture's gamma, 0.5..3.0 (1 the original): 255 * (v / 255) ^ (1 / gamma). */
+void gta1_present_gamma(float gamma);
 
 #endif

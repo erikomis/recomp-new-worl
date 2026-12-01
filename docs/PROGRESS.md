@@ -55,6 +55,7 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] GTA1 on macOS: SMAA and bloom on the city alone (`--aa smaa`, `--bloom`, Remastered), the city copied before the HUD (`sub_00483390`) and the frame composed again with its HUD exact
 - [x] GTA1 on macOS: F10's Bloom (the picture's, off, soft, medium, strong), at once and remembered; bloom on lights alone looked at and not done, the style marking no texel as a light
 - [x] GTA1 on macOS: the HUD enlarged in whole pixels (`--hud auto|2|3|4`, F10's HUD size), each element from the edge it lies at; checked to the pixel against a reference at 1080p and 4K; 4K at 60 with it
+- [x] GTA1 on macOS: gamma (`--gamma`, F10's Gamma) through the presenter's display table, checked to the pixel in the game; F10's picture items under test (`gta_menu_picture_items`)
 - [ ] MetalFX temporal (needs motion vectors and depth the engine does not give)
 - [ ] Validate missions, physical gamepad input, extended stability and visual parity
 

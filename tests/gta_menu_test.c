@@ -1,0 +1,136 @@
+/* gta_menu.c's GTA1 picture items (Bloom, HUD size, Gamma), chosen as the
+ * F10 popup would choose them, saved to the ini and read back. The host is
+ * stubbed: the popup hands the items and the callback to the test, and the
+ * program's path puts gta-macos.ini in a temporary folder. */
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <math.h>
+#include <SDL2/SDL.h>
+#include "win32hle.h"
+#include "remaster.h"
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
+
+remaster_t g_rm;
+int (*hle_screen_key_hook)(int, int);
+static char g_path[1024], g_ini[1100];
+int hle_exe_path(char *out, size_t n) { snprintf(out, n, "%s", g_path); return 1; }
+int hle_screen_scale(const char *name) { (void)name; return 1; }
+void hle_screen_fullscreen(int on) { (void)on; }
+const char *hle_screen_settings(int *bars, int *full) { if (bars) *bars = 0; if (full) *full = 0; return "sharp"; }
+static const hle_menu_item_t *g_items;
+static int g_n;
+static void (*g_chosen)(int);
+void hle_screen_menu(const hle_menu_item_t *items, int n, void (*chosen)(int)) { g_items = items, g_n = n, g_chosen = chosen; }
+void mixer_mute(int m) { (void)m; }
+SDL_Keymod SDL_GetModState(void) { return KMOD_NONE; }
+
+void gta_menu_start(void), gta_menu_open(void);
+float gta_menu_bloom(void), gta_menu_gamma(void);
+int gta_menu_hud(void);
+void gta_menu_set_bloom(float), gta_menu_set_gamma(float), gta_menu_set_hud(int);
+
+static const hle_menu_item_t *item(const char *label) {
+    for (int i = 0; i < g_n; i++) if (!strcmp(g_items[i].label, label)) return &g_items[i];
+    return NULL;
+}
+/* The one sub-item ticked, -1 for none, -2 for more than one. */
+static int ticked(const char *label) {
+    const hle_menu_item_t *m = item(label);
+    int t = -1;
+    for (int k = 0; m && k < m->nsub; k++) if (m->sub[k].checked) t = t == -1 ? k : -2;
+    return t;
+}
+static void choose(const char *label, int k) {
+    const hle_menu_item_t *m = item(label);
+    CHECK(m && k < m->nsub);
+    if (m && k < m->nsub) g_chosen(m->sub[k].id);
+}
+static void ini_is(const char *text) {
+    FILE *f = fopen(g_ini, "w");
+    if (f) fputs(text, f), fclose(f);
+}
+
+int main(void) {
+    const char *tmp = getenv("TMPDIR");
+    char base[900];
+    snprintf(base, sizeof base, "%s/gta_menu_test.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    char *d = mkdtemp(base);
+    if (!d) { perror("mkdtemp"); return 1; }
+    snprintf(g_path, sizeof g_path, "%s/gta1", d);
+    snprintf(g_ini, sizeof g_ini, "%s/gta-macos.ini", d);
+
+    /* Bloom: the picture's with no ini; each item saved and read back */
+    gta_menu_start();
+    CHECK(gta_menu_bloom() == -1);
+    gta_menu_open();
+    CHECK(item("Bloom") && item("Bloom")->nsub == 5 && ticked("Bloom") == 0);
+    const float bloom[5] = { -1, 0, 0.25f, 0.5f, 1.0f };
+    for (int k = 4; k >= 0; k--) {
+        choose("Bloom", k);
+        CHECK(gta_menu_bloom() == bloom[k] && ticked("Bloom") == k);
+        gta_menu_set_bloom(1.5f);
+        gta_menu_start();
+        CHECK(gta_menu_bloom() == bloom[k]);
+    }
+    gta_menu_set_bloom(0.7f), g_chosen(0);             /* --bloom's 0.7: saved as a number */
+    gta_menu_set_bloom(-1), gta_menu_start();
+    CHECK(fabsf(gta_menu_bloom() - 0.7f) < 0.005f);
+    gta_menu_open();
+    CHECK(ticked("Bloom") == -1);
+    ini_is("[present]\nbloom=9\n");
+    gta_menu_set_bloom(-1), gta_menu_start();
+    CHECK(gta_menu_bloom() == -1);                     /* out of range: left as it was */
+    ini_is("[present]\nbloom=Strong\n");
+    gta_menu_start();
+    CHECK(gta_menu_bloom() == 1.0f);
+
+    /* HUD size: original with no ini; each item saved and read back */
+    remove(g_ini);
+    gta_menu_set_hud(1), gta_menu_start();
+    gta_menu_open();
+    CHECK(item("HUD size") && item("HUD size")->nsub == 5 && ticked("HUD size") == 0);
+    const int hud[5] = { 1, 0, 2, 3, 4 };
+    for (int k = 4; k >= 0; k--) {
+        choose("HUD size", k);
+        CHECK(gta_menu_hud() == hud[k] && ticked("HUD size") == k);
+        gta_menu_set_hud(3), gta_menu_start();
+        CHECK(gta_menu_hud() == hud[k]);
+    }
+    ini_is("[present]\nhud=Auto\n");
+    gta_menu_set_hud(1), gta_menu_start();
+    CHECK(gta_menu_hud() == 0);
+    ini_is("[present]\nhud=7\n");
+    gta_menu_set_hud(1), gta_menu_start();
+    CHECK(gta_menu_hud() == 1);                        /* not an item: left as it was */
+
+    /* Gamma: 1.0 with no ini; each item saved and read back */
+    remove(g_ini);
+    gta_menu_set_gamma(1), gta_menu_start();
+    gta_menu_open();
+    CHECK(item("Gamma") && item("Gamma")->nsub == 5 && ticked("Gamma") == 0);
+    const float gamma[5] = { 1.0f, 1.2f, 1.4f, 1.6f, 0.8f };
+    for (int k = 4; k >= 0; k--) {
+        choose("Gamma", k);
+        CHECK(gta_menu_gamma() == gamma[k] && ticked("Gamma") == k);
+        gta_menu_set_gamma(2.5f), gta_menu_start();
+        CHECK(fabsf(gta_menu_gamma() - gamma[k]) < 0.005f);
+    }
+    gta_menu_set_gamma(2.2f), g_chosen(0);             /* --gamma's 2.2: kept as a number */
+    gta_menu_set_gamma(1), gta_menu_start();
+    CHECK(fabsf(gta_menu_gamma() - 2.2f) < 0.005f);
+    gta_menu_open();
+    CHECK(ticked("Gamma") == -1);
+    ini_is("[present]\ngamma=9\n");
+    gta_menu_set_gamma(1), gta_menu_start();
+    CHECK(gta_menu_gamma() == 1.0f);                   /* out of range: left as it was */
+
+    remove(g_ini);
+    rmdir(d);
+    if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
+    printf("gta_menu: Bloom, HUD size and Gamma chosen, saved and read back\n");
+    return 0;
+}
