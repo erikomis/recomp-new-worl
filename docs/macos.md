@@ -348,6 +348,16 @@ gradient to smooth:
 Blending light across faces would carry a wall's light onto its roof and the
 ground, as lighting the game does not have. So it is not done.
 
+**Anisotropic filtering and mipmaps, looked at.** They help only where a
+texture is drawn smaller than it is. Measured over each span's step in the
+texture (the GPU renderer's spans, a minute of driving each): at 1080p and
+the original view 0.04% of the city's pixels step more than one texel, none
+more than two; at 4K zoomed out to 45%, 0.16% and none; at 720p zoomed out
+to 45%, 14% more than one and 1.1% more than two. Smooth filtering's four
+texels cover a step of up to two, so mipmaps or anisotropic taps would
+change about 1% of the pixels in the smallest window at the furthest view,
+and nothing at the remaster's usual sizes. They are not added.
+
 **Better shadows, looked at.** GTA1's shadows are painted: the dark bands
 beside the buildings are darker variants of the ground's tiles, edge and all
 (the GPU's city matches the game's fills there too), and the cars and people

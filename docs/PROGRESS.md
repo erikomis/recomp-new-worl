@@ -59,6 +59,7 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] GTA1 on macOS: gamma (`--gamma`, F10's Gamma) through the presenter's display table, checked to the pixel in the game; F10's picture items under test (`gta_menu_picture_items`)
 - [x] GTA1 on macOS: any resolution up to 8192x4096 (`--res`, F10): 5K and 32:9 in place of the nearest of MGL's eight records, listed by DirectDraw too; the GPU's city the same as the game's at 5120x1440 and 5K; 5K at 57-60 with `--gpu-city --fps 60`
 - [x] GTA1 on macOS: progress saves (`PLAYER_A.DAT`) written into the overlay after a game and read back by the next run; better shadows looked at and not done (painted in the tiles; no sprite shadows)
+- [x] GTA1 on macOS: anisotropic filtering and mipmaps looked at and not added: the city's textures are drawn at 1:1 or larger (0.04% of pixels minified at 1080p; 1.1% more than 2:1 at 720p zoomed out to 45%)
 - [ ] MetalFX temporal (needs motion vectors and depth the engine does not give)
 - [ ] Validate missions, physical gamepad input, extended stability and visual parity
 
