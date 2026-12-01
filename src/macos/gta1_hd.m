@@ -90,7 +90,8 @@ int gta1_hd_start(const char *hd_dir, const char *dump_dir) {
         unsigned long long name;
         unsigned shade;
         char tail[8];
-        if (sscanf(e->d_name, "gta1-tile-%16llx-%2x.%7s", &name, &shade, tail) != 3 || strcasecmp(tail, "png")) continue;
+        if ((sscanf(e->d_name, "gta1-tile-%16llx-%2x.%7s", &name, &shade, tail) != 3 &&
+             sscanf(e->d_name, "gta1-sprite-%16llx-%2x.%7s", &name, &shade, tail) != 3) || strcasecmp(tail, "png")) continue;
         hd_t *grown = realloc(g_hd, (g_nhd + 1) * sizeof *g_hd);
         if (!grown) break;
         g_hd = grown;
@@ -102,7 +103,7 @@ int gta1_hd_start(const char *hd_dir, const char *dump_dir) {
     }
     closedir(d);
     qsort(g_hd, g_nhd, sizeof *g_hd, by_name);
-    fprintf(stderr, "[hd] %zu HD tiles in %s\n", g_nhd, hd_dir);
+    fprintf(stderr, "[hd] %zu HD tiles and sprites in %s\n", g_nhd, hd_dir);
     g_on = g_nhd > 0;
     return 0;
 }
@@ -133,10 +134,11 @@ static seen_t *name_of(const uint8_t *tile, int pitch) {
     return &g_seen[g_nseen++];
 }
 
-static int write_png(const char *path, const uint8_t *rgba, int w, int h) {
+static int write_png(const char *path, const uint8_t *rgba, int w, int h, int alpha) {
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef cg = CGBitmapContextCreate((void *)rgba, (size_t)w, (size_t)h, 8, (size_t)w * 4, cs,
-                                            (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+                                            (CGBitmapInfo)(alpha ? kCGImageAlphaPremultipliedLast : kCGImageAlphaNoneSkipLast) |
+                                            kCGBitmapByteOrder32Big);
     CGImageRef img = cg ? CGBitmapContextCreateImage(cg) : NULL;
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
     CGImageDestinationRef dst = url ? CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, NULL) : NULL;
@@ -150,27 +152,33 @@ static int write_png(const char *path, const uint8_t *rgba, int w, int h) {
     return ok;
 }
 
-static void dump(const seen_t *s, const uint8_t *tile, int pitch, const uint8_t *lut_block, uint8_t shade) {
-    for (size_t i = 0; i < g_ndumped; i++) if (g_dumped[i] == s->name) return;
+/* 1 the first time a name is dumped (it is remembered), else 0. */
+static int first_dump(uint64_t name) {
+    for (size_t i = 0; i < g_ndumped; i++) if (g_dumped[i] == name) return 0;
     if (g_ndumped == g_capdumped) {
         size_t c = g_capdumped ? g_capdumped * 2 : 256;
         uint64_t *grown = realloc(g_dumped, c * sizeof *grown);
-        if (!grown) return;
+        if (!grown) return 0;
         g_dumped = grown, g_capdumped = c;
     }
-    g_dumped[g_ndumped++] = s->name;
+    g_dumped[g_ndumped++] = name;
+    return 1;
+}
+static void colour(const uint8_t *lut_block, uint8_t texel, uint8_t shade, uint8_t *rgb) {
+    uint32_t at = (uint32_t)texel << 8 | shade;
+    uint16_t c = (uint16_t)(lut_block[at] | lut_block[at + 1] << 8);
+    uint32_t r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+    rgb[0] = (uint8_t)(r << 3 | r >> 2), rgb[1] = (uint8_t)(g << 2 | g >> 4), rgb[2] = (uint8_t)(b << 3 | b >> 2);
+}
+
+static void dump(const seen_t *s, const uint8_t *tile, int pitch, const uint8_t *lut_block, uint8_t shade) {
+    if (!first_dump(s->name)) return;
     uint8_t named[64 * 64], rgba[64 * 64 * 4];
     orient(tile, pitch, s->orient, named);
-    for (int i = 0; i < 64 * 64; i++) {
-        uint32_t at = (uint32_t)named[i] << 8 | shade;
-        uint16_t c = (uint16_t)(lut_block[at] | lut_block[at + 1] << 8);
-        uint32_t r = c >> 11, g = (c >> 5) & 63, b = c & 31;
-        rgba[4 * i] = (uint8_t)(r << 3 | r >> 2), rgba[4 * i + 1] = (uint8_t)(g << 2 | g >> 4);
-        rgba[4 * i + 2] = (uint8_t)(b << 3 | b >> 2), rgba[4 * i + 3] = 255;
-    }
+    for (int i = 0; i < 64 * 64; i++) colour(lut_block, named[i], shade, rgba + 4 * i), rgba[4 * i + 3] = 255;
     char path[1200];
     snprintf(path, sizeof path, "%s/gta1-tile-%016llx-%02x.png", g_dump, (unsigned long long)s->name, shade);
-    if (!write_png(path, rgba, 64, 64) && g_ndumped < 4) fprintf(stderr, "[hd] could not write %s\n", path);
+    if (!write_png(path, rgba, 64, 64, 0) && g_ndumped < 4) fprintf(stderr, "[hd] could not write %s\n", path);
     if (g_ndumped % 100 == 0) fprintf(stderr, "[hd] %zu tiles dumped to %s\n", g_ndumped, g_dump);
 }
 
@@ -197,8 +205,8 @@ static int load(hd_t *h) {
     uint8_t *rgba = img ? calloc(SIDE * SIDE, 4) : NULL;
     if (rgba) {
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGContextRef cg = CGBitmapContextCreate(rgba, SIDE, SIDE, 8, SIDE * 4, cs,
-                                                (CGBitmapInfo)kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+        CGContextRef cg = CGBitmapContextCreate(rgba, SIDE, SIDE, 8, SIDE * 4, cs,   /* premultiplied: a sprite's edge */
+                                                (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
         if (cg) {
             CGContextSetInterpolationQuality(cg, kCGInterpolationHigh);
             CGContextDrawImage(cg, CGRectMake(0, 0, SIDE, SIDE), img);
@@ -232,10 +240,43 @@ uint32_t gta1_hd_tile(void *device, const uint8_t *tile, const uint8_t *lut_bloc
     return (uint32_t)slice | (uint32_t)s->orient << 12 | (uint32_t)h->shade << 16;
 }
 
+/* A sprite: its w x h texels (rows 256 apart) named by their hash and size,
+ * never turned (the game turns sprites by their corners, not their texels).
+ * Dumped as gta1-sprite-HHHHHHHHHHHHHHHH-SS.png, texel 0 transparent. Damaged
+ * cars and the like are other texels, so other names: drawn as the game's. */
+uint32_t gta1_hd_sprite(void *device, const uint8_t *px, int w, int h, const uint8_t *lut_block, uint8_t shade) {
+    if ((!g_on && !g_dump[0]) || w < 1 || h < 1 || w > 256 || h > 256) return 0;
+    g_dev = (id<MTLDevice>)device;
+    uint64_t name = 1469598103934665603ull;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) name = (name ^ px[y * 256 + x]) * 1099511628211ull;
+    name = (name ^ (uint64_t)(w << 9 | h)) * 1099511628211ull;
+    if (g_dump[0] && first_dump(name)) {
+        uint8_t *rgba = calloc((size_t)w * (size_t)h, 4);
+        if (rgba) {
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++) {
+                    uint8_t t = px[y * 256 + x], *o = rgba + 4 * ((size_t)y * w + x);
+                    if (t) colour(lut_block, t, shade, o), o[3] = 255;
+                }
+            char path[1200];
+            snprintf(path, sizeof path, "%s/gta1-sprite-%016llx-%02x.png", g_dump, (unsigned long long)name, shade);
+            write_png(path, rgba, w, h, 1);
+            free(rgba);
+        }
+    }
+    hd_t *hd = g_on ? find_hd(name) : NULL;
+    if (!hd) return 0;
+    int slice;
+    @autoreleasepool { slice = load(hd); }
+    if (slice <= 0) return 0;
+    return (uint32_t)slice | (uint32_t)hd->shade << 16;
+}
+
 void *gta1_hd_texture(void) { return g_tex; }
 
 void gta1_hd_report(void) {
     if (g_on || g_dump[0])
-        fprintf(stderr, "[hd] %zu tiles seen, %zu dumped, %d HD tiles drawn from (%d unreadable)\n",
+        fprintf(stderr, "[hd] %zu tiles seen, %zu tiles and sprites dumped, %d HD ones drawn from (%d unreadable)\n",
                 g_nseen, g_ndumped, g_loaded, g_failed);
 }

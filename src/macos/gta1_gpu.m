@@ -138,12 +138,21 @@ static const char *k_src =
 "    if (texel == 0 && !(s.flags & 2)) discard_fragment();\n"
 "    uint c = word(mem, (s.lut >> 8) * 65536 + (texel << 8) + (s.lut & 0xFF));\n"
 "    if (opt.hd && s.hd) {\n"                                /* the HD tile, turned as drawn, lit as the texel */
-"        float x = float((u - (s.rect & 0xFF)) & 63) + float((s.a0 + k * s.a) >> 16) / 65536.0;\n"
-"        float y = float((v - ((s.rect >> 16) & 0xFF)) & 63) + float((s.b0 + k * s.b) >> 16) / 65536.0;\n"
-"        uint t = (s.hd >> 12) & 7;\n"
-"        if (t & 4) x = 64 - x;\n"
-"        for (uint r = 0; r < (t & 3); r++) { float nx = 64 - y; y = x; x = nx; }\n"
-"        float3 hdc = hdt.sample(smp, float2(x, y) / 64.0, (s.hd & 0xFFF) - 1).rgb;\n"
+"        float fu = float((s.a0 + k * s.a) >> 16) / 65536.0, fv = float((s.b0 + k * s.b) >> 16) / 65536.0;\n"
+"        float2 at;\n"
+"        if (s.flags & 8) {\n"                                 /* a sprite: its rectangle, never turned */
+"            uint umin = s.rect & 0xFF, vmin = (s.rect >> 16) & 0xFF;\n"
+"            float2 size = float2(((s.rect >> 8) & 0xFF) - umin + 1, (s.rect >> 24) - vmin + 1);\n"
+"            at = clamp((float2(float(u) - float(umin) + fu, float(v) - float(vmin) + fv)) / size, 0.0, 1.0);\n"
+"        } else {\n"
+"            float x = float((u - (s.rect & 0xFF)) & 63) + fu, y = float((v - ((s.rect >> 16) & 0xFF)) & 63) + fv;\n"
+"            uint t = (s.hd >> 12) & 7;\n"
+"            if (t & 4) x = 64 - x;\n"
+"            for (uint r = 0; r < (t & 3); r++) { float nx = 64 - y; y = x; x = nx; }\n"
+"            at = float2(x, y) / 64.0;\n"
+"        }\n"
+"        float4 q = hdt.sample(smp, at, (s.hd & 0xFFF) - 1);\n"   /* premultiplied: the clear texels round a sprite add nothing */
+"        float3 hdc = q.a > 1.0 / 255 ? q.rgb / q.a : rgb(c);\n"
 "        uint lb = (s.lut >> 8) * 65536 + (texel << 8);\n"
 "        float3 now = rgb(word(mem, lb + (s.lut & 0xFF))), ref = rgb(word(mem, lb + ((s.hd >> 16) & 0xFF)));\n"
 "        c = pack565(hdc * (now + 1.0 / 32) / (ref + 1.0 / 32));\n"
@@ -249,6 +258,15 @@ static int slot(uint32_t va, int fresh) {
  * (the sprites' are made up as they are drawn), are compared with their copy
  * at each one; the faces' and walls' change only by sub_0049B044. */
 static void flush(void), unwrap(void);
+/* A polygon's sprite, its rectangle in its page: dumped, and its HD one if
+ * there is one. Each polygon, its page being made up as sprites are drawn. */
+static uint32_t sprite_of(int ps, int ls, const span_t *sp) {
+    if (!gta1_hd_on() && !gta1_hd_dumping()) return 0;
+    if (sp->umax < sp->umin || sp->vmax < sp->vmin) return 0;
+    const uint8_t *m = (const uint8_t *)g_mem.contents;
+    return gta1_hd_sprite(g_dev, m + (size_t)ps * 65536 + (size_t)sp->vmin * 256 + sp->umin,
+                          sp->umax - sp->umin + 1, sp->vmax - sp->vmin + 1, m + (size_t)ls * 65536, (uint8_t)sp->lut);
+}
 /* A block's tile (64 x 64 at umin, vmin of its page): dumped, and its HD
  * tile if there is one (gta1_hd.m). Once per slot and tile. */
 static uint32_t hd_of(int ps, int ls, uint8_t umin, uint8_t vmin, uint8_t shade) {
@@ -263,6 +281,7 @@ static uint32_t hd_of(int ps, int ls, uint8_t umin, uint8_t vmin, uint8_t shade)
 int gta1_gpu_take(const span_t *s, size_t n, int fresh) {
     if (!gta1_gpu_wanted() || up() != 0) return 0;
     size_t had = g_n;
+    uint32_t sprite_hd = 0;                              /* a polygon's spans share its sprite */
     for (size_t i = 0; i < n; i++) {
         int ps = slot(s[i].page, fresh && (i == 0 || s[i].page >> 16 != s[i - 1].page >> 16));
         int ls = slot(s[i].lut, 0), ts = s[i].blend ? slot(s[i].tab, 0) : 0;
@@ -286,7 +305,8 @@ int gta1_gpu_take(const span_t *s, size_t n, int fresh) {
             .a0 = s[i].a0, .a = s[i].a, .b0 = s[i].b0, .b = s[i].b,
             .page = (uint32_t)ps, .lut = (uint32_t)ls << 8 | (s[i].lut & 0xFFu), .tab = (uint32_t)ts,
             .rect = (uint32_t)s[i].umin | (uint32_t)s[i].umax << 8 | (uint32_t)s[i].vmin << 16 | (uint32_t)s[i].vmax << 24,
-            .hd = s[i].clamp ? 0 : hd_of(ps, ls, s[i].umin, s[i].vmin, (uint8_t)s[i].lut) };
+            .hd = s[i].clamp ? (i == 0 ? (sprite_hd = sprite_of(ps, ls, &s[i])) : sprite_hd)
+                             : hd_of(ps, ls, s[i].umin, s[i].vmin, (uint8_t)s[i].lut) };
         if (s[i].clamp) g_spans[g_n - 1].flags |= 8u;
     }
     return g_mode == 2;                                  /* drawing: the game's fill is skipped */
