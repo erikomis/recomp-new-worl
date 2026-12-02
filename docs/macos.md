@@ -160,11 +160,25 @@ the game ran slow at 60, and the blend went by when each step came to be
 drawn, so the camera moved unevenly. The time lost is now taken from the next
 wait (two ticks at most; a longer stop is not made up, as in the original).
 The blend goes by an even clock of steps, a tick of the timer (14 ms) further
-behind, so that the step it blends to is there. Measured on one route with
-Remastered and SMAA: 22.3 steps a second at 1080p and 22.2 at 4K before,
-23.3 at both after (23.1 to 23.3 at 30, without frames of ours). The picture
-was off a steady motion by 7.0 ms (1080p) and 6.8 ms (4K) a frame shown
-before, 2.8 and 2.2 after.
+behind, so that the step it blends to is there, and by the frames' own times
+smoothed, the screen's being even and the start of a draw not. Measured on
+one route with Remastered and SMAA: 22.3 steps a second at 1080p and 22.2 at
+4K before, 23.3 at both after (23.1 to 23.3 at 30, without frames of ours).
+The picture was off a steady motion by 7.0 ms (1080p) and 6.8 ms (4K) a frame
+shown before; at 4K it is by 0.8 to 1.2 ms now, over three runs (the even
+clock of steps alone: 2.5).
+
+A frame asked for a little late, to follow the screen's rate, was tried and
+is not done: it held the city at 42 frames a second where 60 were shown.
+
+**40 minutes** at 4K with every option on and the HD letters, 5 of them in
+the menus: no fault, no wrong tile, `.data` and the HUD's letters as drawn in
+every check, leaks at 427 blocks at all eight readings, the footprint
+1148-1237 MB, 23.05 steps a second. The frame rate was 44 on average, in
+spells of 40 and of 57; three runs each of the builds before and after the
+pace's change, alternated, showed 59.2-59.8 before and 59.5, 57.8 and 40.0
+after, and three more 58.8-59.9. What brings the spells of 40 is not known
+(one was seen before the change too).
 
 - **Measured at 60:** 720p, and 1080p with Remastered and SMAA, showed 59-60
   frames a second over 22 steps.

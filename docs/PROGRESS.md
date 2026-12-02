@@ -47,7 +47,7 @@ DLLs execute as native ARM64, using Metal or software rasterization.
 - [x] Optional modern lettering (`tools/gta2_font_pack.py`, pack profile font-restyle-v1): the game's fonts drawn anew with a macOS font, in each glyph's cell, baseline and colours, accents included
 - [x] GTA1 on macOS: picture presets, FXAA, LUT and the GPU scaler on its finished frame (`--preset`, `--aa fxaa`, `--scaler`, `--lut`, F10), GTA2's presenter; off = screen.c's path; the GPU path with no effect identical to screen.c's conversion
 - [x] GTA1 on macOS: 60 and 120 FPS (`--fps`, F10), frames of the host's own between the city's 23.3 steps, camera and objects blended; each such frame a transaction on `.data`, checked to leave it as it was
-- [x] GTA1 on macOS: at 60 and 120 FPS the ground no longer breaks (the cache of turned tiles and its table kept together, checked), the game keeps its 23.3 steps a second and the camera moves evenly (off a steady motion by 2-3 ms a frame, 7 before)
+- [x] GTA1 on macOS: at 60 and 120 FPS the ground no longer breaks (the cache of turned tiles and its table kept together, checked), the game keeps its 23.3 steps a second and the camera moves evenly (off a steady motion by about 1 ms a frame at 4K, 7 before)
 - [x] GTA1 on macOS: the city's three fills (faces, walls, polygons with their blend) modelled exactly, as spans each pixel of which follows from a closed form; 2.1 billion pixels checked against the game, none different
 - [x] GTA1 on macOS: the city drawn on the GPU from those spans (`GTA1_GPU_CHECK`), 2300 frames the same as the game's to the pixel at ~1.5 ms each
 - [x] GTA1 on macOS: `--gpu-city`, the GPU drawing the city in place of the fills, straight into the frame's memory: 4K at 60 frames a second (the software fills: 20)

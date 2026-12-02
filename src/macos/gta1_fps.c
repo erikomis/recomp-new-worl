@@ -84,6 +84,7 @@ static int g_have_prev2, g_older;                    /* a frame of ours between 
 static int g_have_prev, g_have_cur, g_capture, g_in_extra, g_check;
 static float g_alpha;
 static uint64_t g_tick_ns;
+static uint64_t g_show_now, g_show_ns, g_show_dt;    /* the last frame of ours: its start, its time smoothed, their period */
 static uint8_t *g_snap;
 static uint64_t g_cache_bad;                         /* GTA1_FPS_CHECK: frames after which a cached tile was wrong */
 static uint64_t g_extras, g_frames, g_check_bad, g_blended, g_report_ns, g_draw_sum, g_show_sum;
@@ -273,7 +274,17 @@ int gta1_fps_wait(uint32_t ticks) {
         if (shown && MEM32(TIMER_VA) >= ticks) break;
         if (now + 200000 >= due) {
             if (shown && now > due + step) { k = (now - t0) / step; continue; }   /* late: the frames missed are dropped */
-            float a = (float)((int64_t)(now - t0) - (int64_t)LAG_NS) / (float)period;
+            /* when it is shown: the frames' times smoothed, the screen's being
+             * even and the draw's start not; what is drawn when stays as it is */
+            uint64_t dt = now - g_show_now;
+            g_show_now = now;
+            if (dt > 3 * step) g_show_ns = now, g_show_dt = step;   /* the first, or a stop */
+            else {
+                g_show_dt += ((int64_t)dt - (int64_t)g_show_dt) / 64;
+                g_show_ns += g_show_dt;
+                g_show_ns += (int64_t)(now - g_show_ns) / 8;
+            }
+            float a = (float)((int64_t)(g_show_ns - t0) - (int64_t)LAG_NS) / (float)period;
             extra(a > 1 ? 1 : a < -1 ? -1 : a);
             shown = 1, k++;
             continue;
