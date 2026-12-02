@@ -467,21 +467,23 @@ seen: each of its letters and digits is drawn in each face, fitted to the
 glyph's box, and the texels both fill are counted against those either fills.
 In the first city and the menus:
 
-- The HUD's rounded number font takes Arial Rounded (0.77, against 0.61 and
+- The area's name and the pager take Arial Rounded (0.77, against 0.59 and
   0.71).
-- One HUD font takes Verdana Bold (0.69, against 0.58 and 0.60).
-- The menus' and the score's square fonts take Krungthep (0.63 to 0.74,
-  against 0.51 to 0.68 for the others; for one small menu font the two
-  nearest were within 0.002). Krungthep's O stands in for its slashed zero.
+- The multiplier and the lives take Verdana Bold (0.69, against 0.58 and
+  0.61).
+- The menus' three fonts and the score's take Krungthep (0.63 to 0.70,
+  against 0.51 to 0.68 for the others). For the main menu's large font Arial
+  Rounded is within 0.004. Krungthep's O stands in for its slashed zero.
 
 A glyph's texels are split into the letter and the dark ones by Otsu's
-threshold on their luminance. The dark ones are drawn as the effect they fit:
-an outline a texel round the letter (the HUD's), or a shadow down and right
-of it (the menus'), and neither when they fit both badly. The shape is
-fitted to the box the letter's texels fill: as tall as it, and as wide within
-0.8 to 1.6 times that scale. It is then filled row by row with the colours of
-the letter's own rows, so it keeps the game's gradient. A glyph with no shape
-in the face is left as the game drew it.
+threshold on their luminance. A font's dark ones are an outline a texel round
+its letters or a shadow right and down of them, whichever they fit best over
+all its letters and digits (the HUD's four fonts an outline, fitting
+exactly; the menus' three a shadow, 0.81 to 0.89), and each letter is drawn
+with that. The shape is fitted to the box the letter's texels fill: as tall
+as it, and as wide within 0.8 to 1.25 times that scale. It is then filled row
+by row with the colours of the letter's own rows, so it keeps the game's
+gradient. A glyph with no shape in the face is left as the game drew it.
 
 **The menus** (640x480, 16-bit) draw their text with two other blitters,
 `sub_004898AC` and its clipped twin `sub_00489904`. They draw into the
@@ -497,8 +499,14 @@ the frame as screen.c would first enlarge it:
   their prescale takes;
 - smooth: bilinear, to the size shown (at most 6 times).
 
-It draws the letters over that, then hands it on, so the scaling that
-follows is as before. The 8-bit front end's blitters are not hooked.
+It draws the letters over that and hands it on to screen.c's scaling. The
+picture's effects, sharpening and FXAA among them, are applied to the frame
+at its own size before it is enlarged, as without HD text, and to the letters
+at theirs. Two things differ from the menus without HD text: the blurred bars
+beside the picture are made from the enlarged frame, and a window more than
+6 times 640x480 is enlarged by 6 first. The scaler (Lanczos, MetalFX) leaves
+the menus' letters as the game drew them, as do the 8-bit front end's
+blitters, which are not hooked.
 
 Checked:
 
@@ -515,11 +523,17 @@ Checked:
   city, 426 blocks with it and 427 without, flat; the menus' enlarged frames
   are let go when the city starts.
 - **The menus:** over about 1300 menu frames (the main menu, the player and
-  the map screens), every glyph taken was in the frame as drawn, but for one
-  frame at a change of screen, which was left as drawn. With
-  `GTA1_PRESENT_CHECK=1` and HD text on, 20 menu frames came out as screen.c's
-  in every pixel: the frame itself is unchanged, and the letters are drawn
-  only into its enlargement.
+  the map screens), every glyph taken was in the frame as drawn, but for the
+  frame where the city starts loading, which was left as drawn.
+  `GTA1_PRESENT_CHECK=1` also compares the enlarged menu with the frame as it
+  is drawn without HD text, effects and all, and then enlarged, outside the
+  letters' cells (grown by 2 pixels, 9 with FXAA). 108 menu frames at
+  1920x1440 and 2274x1706 had no pixel differing (at most 1 level in smooth):
+  sharp alone and with Remastered and gamma 1.4, nearest with FXAA, integer
+  with Enhanced, crt with Remastered and FXAA, smooth with Remastered. The
+  same check found 70% of those pixels differing with Remastered when the
+  effects were applied to the enlarged menu, and 91% with FXAA. What screen.c
+  does after it is its own code, read and not captured.
 
 **Any resolution** (`--res`, F10's Resolution, which now lists 3840x1080,
 5120x1440 and 5120x2880 too). GTA1 knows the modes of eight records in its

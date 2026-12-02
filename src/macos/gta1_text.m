@@ -43,10 +43,10 @@
  *   - fitted to the box the letter's texels fill, as tall as it and as wide
  *     within limits, centred;
  *   - coloured as the glyph is: its texels split into the letter and the
- *     dark ones (Otsu's threshold on luminance). When the dark ones are an
- *     outline round the letter or a shadow down and right of it, they are
- *     drawn as that; the letter's colours, row by row, are a gradient down
- *     it.
+ *     dark ones (Otsu's threshold on luminance). Where a font's dark ones
+ *     are an outline round its letters or a shadow down and right of them
+ *     (measured with its face), each letter has that; the letter's colours,
+ *     row by row, are a gradient down it.
  *
  * Each letter is made once (CoreText into a bitmap, K pixels a texel) for
  * its texels and colours, and kept. A glyph that cannot be made is left as
@@ -77,7 +77,7 @@ typedef struct {
     int x, y, w, h, cl, cr;                  /* the cell in the frame; columns not drawn */
     uint32_t page, src, lut, dst;            /* dst: its first column drawn */
     int fe;                                  /* coloured by the front end's palette, not a CLUT */
-    int face;                                /* the face its letter is drawn in (k_faces) */
+    int face, fx;                            /* its font's: the face (k_faces) and effect (k_fx) its letter is drawn with */
     uint16_t ch;
     uint64_t key;
     size_t bg;                               /* its pixels under it, in the list's bg: (w - cl - cr) x h */
@@ -126,7 +126,7 @@ static uint16_t char_of(uint32_t f, int idx) {
     }
     return (uint16_t)ch;
 }
-static int face_of(uint32_t font, const glyph_t *g);
+static void style_of(uint32_t font, glyph_t *g);
 
 /* The glyph about to be drawn into L, if it is a letter of the current font:
  * its texels at src, w x h, its first column drawn at dst, rows pitch bytes
@@ -154,10 +154,10 @@ static glyph_t *record(list_t *L, int fe, uint32_t src, int w, int h, uint32_t d
     g->x = -1, g->y = -1, g->w = w, g->h = h, g->cl = cl, g->cr = cr;
     g->src = src, g->lut = lut, g->dst = dst, g->fe = fe, g->bg = L->bg_n;
     g->ch = char_of(f, idx);
-    g->face = face_of(f, g);
+    style_of(f, g);
     uint64_t k = fnv(0xCBF29CE484222325ull, &g->w, sizeof g->w * 2);
     k = fnv(k, &g->ch, sizeof g->ch);
-    k = fnv(k, &g->face, sizeof g->face);
+    k = fnv(k, &g->face, sizeof g->face), k = fnv(k, &g->fx, sizeof g->fx);
     for (int i = 0; i < w * h; i++) {        /* its texels and the colours they are drawn in */
         uint8_t t = MEM8(src + (uint32_t)i);
         uint16_t c = t ? col(g, t) : 0;
@@ -287,23 +287,27 @@ void gta1_text_cell(int i, int *x, int *y, int *w, int *h, int *cl, int *cr) {
 static float lum(const float *c) { return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
 
 /* A glyph's texels read: each 0 (none), 1 (the letter) or 2 (its dark
- * outline or shadow); the letter's box; and the effect the dark ones make:
- * 0 none, 1 an outline a texel wide round the letter, 2 a shadow (ox, oy)
- * texels down and right of it. */
+ * outline or shadow); and the letter's box. */
 typedef struct {
     int w, h;
     uint8_t *m;
     float (*c)[3];
     int bx0, by0, bx1, by1;
-    int fx, ox, oy;
+    int fx, nd;                              /* the font's effect (k_fx); the dark texels */
     float dark[3];
 } shape_t;
+
+/* The effects a font's dark texels may be: 0 none, 1 an outline a texel wide
+ * round the letter, then shadows so many texels right and down of it. */
+static const int k_fx[][2] = { { 0, 0 }, { 0, 0 }, { 1, 1 }, { 1, 0 }, { 0, 1 }, { 2, 2 }, { 2, 1 }, { 1, 2 }, { 2, 0 }, { 0, 2 } };
+#define NFX 10
 
 static void shape_free(shape_t *s) { free(s->m), free(s->c), s->m = NULL, s->c = NULL; }
 
 /* The letter's and the dark texels' split: Otsu's threshold on luminance,
- * taken when the dark side is under half as bright as the light. */
-static int shape_read(shape_t *s, const glyph_t *g, uint32_t src, int w, int h) {
+ * taken when the dark side is under half as bright as the light. With no
+ * effect (fx 0) every texel is the letter's. */
+static int shape_read(shape_t *s, const glyph_t *g, uint32_t src, int w, int h, int fx) {
     int n = w * h;
     memset(s, 0, sizeof *s);
     s->w = w, s->h = h;
@@ -342,36 +346,10 @@ static int shape_read(shape_t *s, const glyph_t *g, uint32_t src, int w, int h) 
         }
     free(l);
     if (nd) s->dark[0] /= nd, s->dark[1] /= nd, s->dark[2] /= nd;
-    /* the effect the dark texels fit best: an outline, a shadow, or neither */
-    float fit = 0;
-    if (nd) {
-        static const int off[8][2] = { { 1, 1 }, { 1, 0 }, { 0, 1 }, { 2, 2 }, { 2, 1 }, { 1, 2 }, { 2, 0 }, { 0, 2 } };
-        for (int k = -1; k < 8; k++) {           /* -1: the outline */
-            int in = 0, model = 0;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++) {
-                    int i = y * w + x, at = 0;
-                    if (s->m[i] == 1) continue;
-                    if (k < 0) {
-                        for (int dy = -1; dy <= 1 && !at; dy++)
-                            for (int dx = -1; dx <= 1 && !at; dx++) {
-                                int xx = x + dx, yy = y + dy;
-                                at = xx >= 0 && yy >= 0 && xx < w && yy < h && s->m[yy * w + xx] == 1;
-                            }
-                    } else {
-                        int xx = x - off[k][0], yy = y - off[k][1];
-                        at = xx >= 0 && yy >= 0 && s->m[yy * w + xx] == 1;
-                    }
-                    model += at, in += at && s->m[i] == 2;
-                }
-            float f1 = model + nd ? 2.0f * in / (float)(model + nd) : 0;
-            if (f1 > fit) fit = f1, s->fx = k < 0 ? 1 : 2, s->ox = k < 0 ? 0 : off[k][0], s->oy = k < 0 ? 0 : off[k][1];
-        }
-        if (fit < 0.6f) {                        /* neither: the dark texels are the letter's too */
-            s->fx = 0;
-            for (int i = 0; i < n; i++) if (s->m[i] == 2) s->m[i] = 1;
-        }
-    }
+    s->nd = nd;
+    s->fx = fx;
+    if (!fx)                                     /* no effect: the dark texels are the letter's too */
+        for (int i = 0; i < n; i++) if (s->m[i] == 2) s->m[i] = 1;
     s->bx0 = w, s->by0 = h, s->bx1 = -1, s->by1 = -1;
     for (int i = 0; i < n; i++) {
         if (s->m[i] != 1) continue;
@@ -385,13 +363,36 @@ static int shape_read(shape_t *s, const glyph_t *g, uint32_t src, int w, int h) 
     return 0;
 }
 
+/* For each effect: the texels it would make of the letter, and those of them
+ * that are dark. */
+static void fx_count(const shape_t *s, int *in, int *model) {
+    int w = s->w, h = s->h;
+    for (int k = 1; k < NFX; k++)
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                int i = y * w + x, at = 0;
+                if (s->m[i] == 1) continue;
+                if (k == 1) {
+                    for (int dy = -1; dy <= 1 && !at; dy++)
+                        for (int dx = -1; dx <= 1 && !at; dx++) {
+                            int xx = x + dx, yy = y + dy;
+                            at = xx >= 0 && yy >= 0 && xx < w && yy < h && s->m[yy * w + xx] == 1;
+                        }
+                } else {
+                    int xx = x - k_fx[k][0], yy = y - k_fx[k][1];
+                    at = xx >= 0 && yy >= 0 && s->m[yy * w + xx] == 1;
+                }
+                model[k] += at, in[k] += at && s->m[i] == 2;
+            }
+}
+
 /* The faces a game font may be drawn in, the one whose letters cover its
  * glyphs best being chosen for it: rounded (the HUD's), square (the menus'). */
 static const char *const k_faces[] = { "ArialRoundedMTBold", "Krungthep", "Verdana-Bold" };
 #define NFACE 3
 static CTFontRef g_face[NFACE];
 static int g_face_none[NFACE];
-static struct { uint32_t font; int face; } g_fonts[32];
+static struct { uint32_t font, first; int n, h, face, fx; } g_fonts[32];   /* first: its first glyph's texels (an address may be reused) */
 static int g_nfonts;
 
 /* The character drawn for ch in face f: Krungthep's zero is slashed and the
@@ -413,7 +414,7 @@ static CTFontRef face(int i) {
 }
 
 /* The character's path in face fc, fitted to the letter's box (texels,
- * k pixels each, y down): as tall as the box, as wide within 0.8 to 1.6
+ * k pixels each, y down): as tall as the box, as wide within 0.8 to 1.25
  * times that scale, centred. NULL if the face has no shape for it. */
 static CGPathRef fitted(CTFontRef fc, uint16_t ch, const shape_t *s, float k) {
     UniChar u = ch;
@@ -432,7 +433,7 @@ static CGPathRef fitted(CTFontRef fc, uint16_t ch, const shape_t *s, float k) {
     CGFloat tx0 = s->bx0 * k, tx1 = (s->bx1 + 1) * k, ty0 = s->by0 * k, ty1 = (s->by1 + 1) * k;
     CGFloat sy = (ty1 - ty0) / pb.size.height, sx = (tx1 - tx0) / pb.size.width;
     if (sx < 0.8 * sy) sx = 0.8 * sy;
-    if (sx > 1.6 * sy) sx = 1.6 * sy;
+    if (sx > 1.25 * sy) sx = 1.25 * sy;      /* wider would thicken its strokes past its neighbours' */
     CGFloat cx = (tx0 + tx1) / 2, cy = (ty0 + ty1) / 2;
     CGAffineTransform t = CGAffineTransformMake(sx, 0, 0, -sy, cx - sx * CGRectGetMidX(pb), cy + sy * CGRectGetMidY(pb));
     CGPathRef p = CGPathCreateCopyByTransformingPath(shape, &t);
@@ -470,22 +471,37 @@ static void cover(CTFontRef fc, uint16_t ch, const shape_t *s, int *both, int *e
     if (p) CGPathRelease(p);
 }
 
-/* The face game font `font` is drawn in: chosen the first time it is seen,
- * from its letters and digits (their texels coloured as g's are). */
-static int face_of(uint32_t font, const glyph_t *g) {
-    for (int i = 0; i < g_nfonts; i++) if (g_fonts[i].font == font) return g_fonts[i].face;
-    int both[NFACE] = { 0 }, either[NFACE] = { 0 }, n = MEM8(font), h = g->h;
+/* The style game font `font` is drawn in, into g: the effect its dark texels
+ * make and the face, chosen the first time it is seen from its letters and
+ * digits (their texels coloured as g's are). */
+static void style_of(uint32_t font, glyph_t *g) {
+    int n = MEM8(font), h = g->h;
+    uint32_t first = MEM32(font + 0x10);
+    for (int i = 0; i < g_nfonts; i++)
+        if (g_fonts[i].font == font && g_fonts[i].first == first && g_fonts[i].n == n && g_fonts[i].h == h) {
+            g->face = g_fonts[i].face, g->fx = g_fonts[i].fx;
+            return;
+        }
+    int both[NFACE] = { 0 }, either[NFACE] = { 0 }, in[NFX] = { 0 }, model[NFX] = { 0 }, nd = 0, fx = 0;
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    for (int i = 0; i < n; i++) {
-        uint16_t ch = char_of(font, i);
-        if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))) continue;
-        int w = MEM8(font + 0xC + 8u * (uint32_t)i);
-        uint32_t src = MEM32(font + 0x10 + 8u * (uint32_t)i);
-        if (w <= 0 || w > 128 || !src) continue;
-        shape_t s;
-        if (shape_read(&s, g, src, w, h) != 0) continue;
-        for (int f = 0; f < NFACE; f++) if (face(f)) cover(face(f), shown(f, ch), &s, &both[f], &either[f]);
-        shape_free(&s);
+    for (int pass = 0; pass < 2; pass++) {       /* the effect, then the face of what is left */
+        for (int i = 0; i < n; i++) {
+            uint16_t ch = char_of(font, i);
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))) continue;
+            int w = MEM8(font + 0xC + 8u * (uint32_t)i);
+            uint32_t src = MEM32(font + 0x10 + 8u * (uint32_t)i);
+            if (w <= 0 || w > 128 || !src) continue;
+            shape_t s;
+            if (shape_read(&s, g, src, w, h, pass ? fx : 1) != 0) continue;
+            if (!pass) fx_count(&s, in, model), nd += s.nd;
+            else for (int f = 0; f < NFACE; f++) if (face(f)) cover(face(f), shown(f, ch), &s, &both[f], &either[f]);
+            shape_free(&s);
+        }
+        float fit = 0.6f;                        /* fitted worse than this: no effect */
+        for (int k = 1; !pass && nd && k < NFX; k++) {
+            float f1 = 2.0f * in[k] / (float)(model[k] + nd);
+            if (f1 > fit) fit = f1, fx = k;
+        }
     }
     int best = 0;
     float bs = -1;
@@ -493,11 +509,17 @@ static int face_of(uint32_t font, const glyph_t *g) {
         float sc = either[f] ? (float)both[f] / either[f] : -1;
         if (face(f) && sc > bs) bs = sc, best = f;
     }
-    if (g_nfonts < (int)(sizeof g_fonts / sizeof *g_fonts)) g_fonts[g_nfonts].font = font, g_fonts[g_nfonts++].face = best;
-    fprintf(stderr, "[text] font %08x: %s", font, k_faces[best]);
+    g->face = best, g->fx = fx;
+    int at = g_nfonts < (int)(sizeof g_fonts / sizeof *g_fonts) ? g_nfonts++ : (int)(font >> 4) % 32;
+    g_fonts[at].font = font, g_fonts[at].first = first, g_fonts[at].n = n, g_fonts[at].h = h;
+    g_fonts[at].face = best, g_fonts[at].fx = fx;
+    fprintf(stderr, "[text] font %08x (%d glyphs %d high from code %d, first drawn '%c'): %s", font, n, h, MEM16(font + 2),
+            g->ch >= 0x20 && g->ch < 0x7F ? g->ch : '?', k_faces[best]);
     for (int f = 0; f < NFACE; f++) if (either[f]) fprintf(stderr, "%s %s %.3f", f ? "," : " (texels covered:", k_faces[f], (double)both[f] / either[f]);
-    fprintf(stderr, "), %.1f ms\n", (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6);
-    return best;
+    fprintf(stderr, "%s, %s", either[0] ? ")" : "", fx == 0 ? "no effect" : fx == 1 ? "an outline" : "a shadow");
+    if (fx > 1) fprintf(stderr, " %d,%d", k_fx[fx][0], k_fx[fx][1]);
+    if (fx) fprintf(stderr, " (fit %.2f)", 2.0 * in[fx] / (double)(model[fx] + nd));
+    fprintf(stderr, ", %.1f ms\n", (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e6);
 }
 
 /* The glyph's letter in HD: w * K x h * K, premultiplied RGBA. nil if it has
@@ -505,7 +527,7 @@ static int face_of(uint32_t font, const glyph_t *g) {
 static id<MTLTexture> make(id<MTLDevice> dev, const glyph_t *g) {
     if (!g->ch) return nil;
     shape_t s;
-    if (shape_read(&s, g, g->src, g->w, g->h) != 0) return nil;
+    if (shape_read(&s, g, g->src, g->w, g->h, g->fx) != 0) return nil;
     int w = g->w, h = g->h;
     id<MTLTexture> tex = nil;
     /* the letter's colour row by row; a row with none takes the nearest's */
@@ -544,14 +566,14 @@ static id<MTLTexture> make(id<MTLDevice> dev, const glyph_t *g) {
         CGContextScaleCTM(ctx, 1, -1);
         CGContextSetRGBFillColor(ctx, s.dark[0], s.dark[1], s.dark[2], 1);
         CGContextSetRGBStrokeColor(ctx, s.dark[0], s.dark[1], s.dark[2], 1);
-        if (s.fx == 1) {                     /* the outline: a texel out from the letter's edge */
+        if (s.fx == 1 && s.nd) {                     /* the outline: a texel out from the letter's edge */
             CGContextAddPath(ctx, p);
             CGContextSetLineWidth(ctx, 2 * K);
             CGContextSetLineJoin(ctx, kCGLineJoinRound);
             CGContextStrokePath(ctx);
-        } else if (s.fx == 2) {              /* the shadow: the letter again, down and right */
+        } else if (s.fx > 1 && s.nd) {              /* the shadow: the letter again, down and right */
             CGContextSaveGState(ctx);
-            CGContextTranslateCTM(ctx, s.ox * K, s.oy * K);
+            CGContextTranslateCTM(ctx, k_fx[s.fx][0] * K, k_fx[s.fx][1] * K);
             CGContextAddPath(ctx, p);
             CGContextFillPath(ctx);
             CGContextRestoreGState(ctx);
