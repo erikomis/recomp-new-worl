@@ -45,8 +45,9 @@
  * GTA1_PRESENT_GPU=1 takes the GPU path with no effect at all,
  * GTA1_PRESENT_CHECK=1 compares what it draws with screen.c's conversion of
  * the same frame, and GTA1_PRESENT_SHOTS=DIR writes what it draws (effects
- * included, before any resampling) as PPMs, every two seconds: all three are
- * for tests. Built without ARC.
+ * included, before any resampling) as PPMs, every two seconds (and a menu
+ * enlarged with its letters in HD as feNNN.ppm, before the effects): all
+ * three are for tests. Built without ARC.
  */
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -84,7 +85,18 @@ static const uint16_t *g_world_px;
 static const void *g_world_page;
 static int g_world_w, g_world_h, g_world_new;
 static id<MTLTexture> g_wsrc[RING_MAX], g_wt[RING_MAX], g_comp[RING_MAX];   /* city 565, city widened (processed), composed */
-static id<MTLRenderPipelineState> g_pipe_widen, g_pipe_compose, g_pipe_hud;
+static id<MTLRenderPipelineState> g_pipe_widen, g_pipe_compose, g_pipe_hud, g_pipe_fe;
+/* The front end with HD text: the frame without the game's letters (fesrc),
+ * enlarged as it will be shown with the letters drawn anew over it (fe). */
+#define FE_MAX 6                                     /* at most 3840x2880 */
+static id<MTLTexture> g_fesrc[RING_MAX], g_fe[RING_MAX];
+static int g_fe_n[RING_MAX];                         /* the entry's letters to draw anew, 0 none */
+static int g_fe_for = -1, g_fe_W, g_fe_H;            /* the entry and size its g_fe holds */
+static uint16_t *g_fe_px;
+static size_t g_fe_px_n;
+static uint64_t g_fe_frames, g_fe_made;
+static int g_fe_held;                                /* front-end textures made since the city last ran */
+static uint32_t g_fe_shot_last;
 /* The HUD enlarged: 1 (as drawn), 2..4, or 0 for the size it had at 640x480. */
 #define HUD_CELL 8
 #define HUD_MAX 64
@@ -331,6 +343,21 @@ static const char *k_g1_src =
 "    return B == D && B != A && D != C ? D : P;\n"
 "}\n"
 "static float4 c565(uint v) { return float4(wide(uint3(v >> 11, (v >> 5) & 63u, v & 31u)), 1); }\n"
+/* The front end enlarged as screen.c would show it: whole pixels (sharp, crt,
+ * nearest, integer: an integer scale, as their prescale) or bilinear on the
+ * widened pixels (smooth), sc being the frame's size over the target's. */
+"struct FeP { float2 sc; uint lin; uint pad; };\n"
+"static float3 fpx(texture2d<float, access::read> f, int2 q) {\n"
+"    q = clamp(q, int2(0), int2(f.get_width(), f.get_height()) - 1);\n"
+"    return wide(q565(f.read(uint2(q)).rgb));\n"
+"}\n"
+"fragment float4 g1_fe(VO in [[stage_in]], texture2d<float, access::read> f [[texture(0)]], constant FeP &p [[buffer(0)]]) {\n"
+"    if (p.lin == 0) return float4(fpx(f, int2(floor(in.pos.xy * p.sc))), 1);\n"
+"    float2 s = in.pos.xy * p.sc - 0.5f, i0 = floor(s), t = s - i0;\n"
+"    int2 a = int2(i0);\n"
+"    float3 c = mix(mix(fpx(f, a), fpx(f, a + int2(1, 0)), t.x), mix(fpx(f, a + int2(0, 1)), fpx(f, a + int2(1, 1)), t.x), t.y);\n"
+"    return float4(c, 1);\n"
+"}\n"
 "fragment float4 g1_hud(VO in [[stage_in]], texture2d<float, access::read> f [[texture(0)]],\n"
 "                       texture2d<float, access::read> w [[texture(1)]], texture2d<float, access::read> a [[texture(2)]],\n"
 "                       texture2d<ushort, access::read> lab [[texture(3)]],\n"
@@ -363,9 +390,9 @@ static int make_pipes(void) {
     id<MTLLibrary> lib = [g_dev newLibraryWithSource:[NSString stringWithUTF8String:k_g1_src] options:nil error:&err];
     if (!lib) { fprintf(stderr, "[present] GTA1's world passes: %s\n", err ? err.localizedDescription.UTF8String : "?"); return -1; }
     id<MTLFunction> vs = [lib newFunctionWithName:@"g1_vs"];
-    id<MTLRenderPipelineState> *out[3] = { &g_pipe_widen, &g_pipe_compose, &g_pipe_hud };
-    NSString *names[3] = { @"g1_widen", @"g1_compose", @"g1_hud" };
-    for (int i = 0; i < 3; i++) {
+    id<MTLRenderPipelineState> *out[4] = { &g_pipe_widen, &g_pipe_compose, &g_pipe_hud, &g_pipe_fe };
+    NSString *names[4] = { @"g1_widen", @"g1_compose", @"g1_hud", @"g1_fe" };
+    for (int i = 0; i < 4; i++) {
         id<MTLFunction> fs = [lib newFunctionWithName:names[i]];
         MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
         d.vertexFunction = vs, d.fragmentFunction = fs, d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -373,6 +400,7 @@ static int make_pipes(void) {
         [d release], [fs release];
     }
     [vs release], [lib release];
+    if (!g_pipe_fe) fprintf(stderr, "[present] the front end's HD text: not available\n");
     return g_pipe_widen && g_pipe_compose && g_pipe_hud ? 0 : -1;
 }
 static id<MTLTexture> tex_of(id<MTLTexture> t, MTLPixelFormat f, int w, int h, MTLTextureUsage u, MTLStorageMode m) {
@@ -617,6 +645,127 @@ static void check(id<MTLTexture> t, const uint32_t bits[3], const uint8_t *px, i
     }
 }
 
+/* Entry e is a 16-bit front-end frame (px): its letters drawn since the frame
+ * before, and the frame without them, if HD text is on. */
+static void fe_take(int e, const uint8_t *px, int w, int h, int pitch) {
+    g_fe_n[e] = 0;
+    if (g_fe_for == e) g_fe_for = -1;
+    if (!gta1_text_on() || !g_pipe_fe || !gta1_text_fe_count(px, w, h, pitch)) return;
+    size_t n = (size_t)w * h;
+    if (g_fe_px_n < n) {
+        uint16_t *b = realloc(g_fe_px, n * 2);
+        if (!b) return;
+        g_fe_px = b, g_fe_px_n = n;
+    }
+    for (int y = 0; y < h; y++) memcpy(g_fe_px + (size_t)y * w, px + (size_t)y * pitch, (size_t)w * 2);
+    int k = gta1_text_fe_unpaint(g_dev, g_fe_px, w);
+    if (!k) return;
+    g_fesrc[e] = tex_of(g_fesrc[e], MTLPixelFormatB5G6R5Unorm, w, h, MTLTextureUsageShaderRead, MTLStorageModeShared);
+    if (!g_fesrc[e]) return;
+    g_fe_held = 1;
+    [g_fesrc[e] replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0
+                    withBytes:g_fe_px bytesPerRow:(NSUInteger)w * 2];
+    g_fe_n[e] = k, g_fe_frames++;
+}
+/* The city again: the front end's textures are let go (made anew in the menus). */
+static void fe_release(void) {
+    for (int e = 0; e < RING_MAX; e++) {
+        [g_fesrc[e] release], [g_fe[e] release];
+        g_fesrc[e] = g_fe[e] = nil, g_fe_n[e] = 0;
+    }
+    g_fe_for = -1, g_fe_held = 0;
+}
+/* The current entry's front end enlarged with its letters, W x H; 0, or -1. */
+static int fe_compose(int e, int w, int h, int W, int H, int lin) {
+    MTLTextureUsage rt = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    g_fe[e] = tex_of(g_fe[e], MTLPixelFormatBGRA8Unorm, W, H, rt, MTLStorageModeShared);
+    if (!g_fe[e] || !g_fesrc[e]) return -1;
+    static float *out;
+    static int out_n;
+    int ng = gta1_text_fe_select();                      /* its cells, in the frame's pixels */
+    if (out_n < ng) {
+        float *o = realloc(out, (size_t)ng * 4 * sizeof *o);
+        if (!o) return -1;
+        out = o, out_n = ng;
+    }
+    float sx = (float)W / w, sy = (float)H / h;
+    for (int i = 0; i < ng; i++) {
+        int x, y, gw, gh, cl, cr;
+        gta1_text_cell(i, &x, &y, &gw, &gh, &cl, &cr);
+        out[4 * i] = sx * x, out[4 * i + 1] = sy * y, out[4 * i + 2] = sx * (x + gw), out[4 * i + 3] = sy * (y + gh);
+    }
+    id<MTLCommandBuffer> c = [g_q commandBuffer];
+    MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
+    pd.colorAttachments[0].texture = g_fe[e];
+    pd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pd.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> en = [c renderCommandEncoderWithDescriptor:pd];
+    struct { float sc[2]; uint32_t lin, pad; } p = { { (float)w / W, (float)h / H }, (uint32_t)lin, 0 };
+    [en setRenderPipelineState:g_pipe_fe];
+    [en setFragmentTexture:g_fesrc[e] atIndex:0];
+    [en setFragmentBytes:&p length:sizeof p atIndex:0];
+    [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [en endEncoding];
+    if (ng && gta1_text_draw(c, g_fe[e], out) != 0) {
+        static int told;
+        if (!told) told = 1, fprintf(stderr, "[present] the front end's HD text could not be drawn\n");
+    }
+    [c commit];
+    [c waitUntilCompleted];                              /* ready before SDL's queue reads it */
+    if (c.status != MTLCommandBufferStatusCompleted) return -1;
+    g_fe_made++;
+    uint32_t now = hle_ticks_ms();
+    if (g_shots && now - g_fe_shot_last >= 2000) {       /* what is shown, letters and all (effects not yet) */
+        static int k;
+        char path[1024];
+        g_fe_shot_last = now;
+        snprintf(path, sizeof path, "%s/fe%03d.ppm", g_shots, k++);
+        uint32_t *px = malloc((size_t)W * H * 4);
+        FILE *f = px ? fopen(path, "wb") : NULL;
+        if (f) {
+            [g_fe[e] getBytes:px bytesPerRow:(NSUInteger)W * 4 fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)W, (NSUInteger)H) mipmapLevel:0];
+            fprintf(f, "P6\n%d %d\n255\n", W, H);
+            for (size_t i = 0; i < (size_t)W * H; i++) {
+                uint8_t rgb[3] = { (uint8_t)(px[i] >> 16), (uint8_t)(px[i] >> 8), (uint8_t)px[i] };
+                fwrite(rgb, 1, 3, f);
+            }
+            fclose(f);
+        }
+        free(px);
+    }
+    return 0;
+}
+/* size_hook's part for the front end: the frame at the size screen.c's
+ * scaling would first make of it, so it shows as before, the letters in HD. */
+static int fe_size(int w, int h, int dw, int dh, int *tw, int *th) {
+    int e = g_cur;
+    if (e < 0 || !g_fe_n[e] || g_draw != g_ent[e]) return 0;
+    SDL_Window *win = hle_screen_sdl_window();
+    SDL_Renderer *ren = win ? SDL_GetRenderer(win) : NULL;
+    int ww = 0, wh = 0;
+    if (!ren || SDL_GetRendererOutputSize(ren, &ww, &wh) != 0) return 0;
+    const char *mode = hle_screen_settings(NULL, NULL);
+    int lin = mode && !strcmp(mode, "smooth"), W, H;
+    if (lin) {                                           /* bilinear to the size shown, at most FE_MAX times */
+        W = dw, H = dh;
+        if (W > FE_MAX * w || H > FE_MAX * h) W = FE_MAX * w, H = FE_MAX * h;
+    } else {                                             /* the whole multiple sharp's prescale and integer take */
+        int k = ww / w < wh / h ? ww / w : wh / h;
+        if (k > FE_MAX) k = FE_MAX;
+        W = w * k, H = h * k;
+    }
+    if (W <= w || H <= h) return 0;                      /* no larger: the game's letters */
+    if (g_fe_for != e || g_fe_W != W || g_fe_H != H) {
+        g_fe_for = -1;
+        if (fe_compose(e, w, h, W, H, lin) != 0) return 0;
+        g_fe_for = e, g_fe_W = W, g_fe_H = H;
+    }
+    g_draw = g_fe[e], g_draw_w = W, g_draw_h = H;
+    g_draw_bits[0] = g_draw_bits[1] = g_draw_bits[2] = 8;
+    *tw = W, *th = H;
+    return 1;
+}
+
 /* (NULL, w, h): with an effect on, the frame becomes a texture here. */
 static int gpu_hook(void *encoder, int w, int h) {
     if (!g_on) return 0;
@@ -646,8 +795,11 @@ static int gpu_hook(void *encoder, int w, int h) {
                         g_ent[e] = g_comp[e];
                         g_ent_bits[e][0] = g_ent_bits[e][1] = g_ent_bits[e][2] = 8;
                         g_world_new = 0, g_split++;
+                        if (g_fe_held) fe_release();
                     } else g_unsplit++;
                 }
+                if (bpp == 16 && g_ent[e] == g_ring[e]) fe_take(e, px, w, h, pitch);   /* the front end */
+                else g_fe_n[e] = 0;
             }
             uint32_t now = hle_ticks_ms();
             if ((g_check || g_shots) && now - g_check_last >= 2000)
@@ -676,7 +828,11 @@ static int gpu_hook(void *encoder, int w, int h) {
 /* With the scaler on, the frame is resampled to the size it is shown at
  * (dw x dh), once per frame and size, and drawn at that size. */
 static int size_hook(int w, int h, int dw, int dh, int *tw, int *th) {
-    if (!g_on || !g_draw || !gta2_metal_present_scaler_on()) { gta2_metal_present_scale_to(0, 0); return 0; }
+    if (!g_on || !g_draw) { gta2_metal_present_scale_to(0, 0); return 0; }
+    if (!gta2_metal_present_scaler_on()) {
+        gta2_metal_present_scale_to(0, 0);
+        @autoreleasepool { return fe_size(w, h, dw, dh, tw, th); }
+    }
     gta2_metal_present_scale_to(dw, dh);
     if (dw == w && dh == h) return 0;
     id<MTLTexture> t = g_ent[g_cur];
@@ -744,6 +900,8 @@ void gta1_present_report(void) {
                                       (unsigned long long)g_split, (unsigned long long)g_unsplit);
     if (g_hud_frames) fprintf(stderr, "; %llu with the HUD enlarged (%.1f elements each%s)", (unsigned long long)g_hud_frames,
                               (double)g_hud_elems / (double)g_hud_frames, g_hud_over ? ", some past the limit, as drawn" : "");
+    if (g_fe_frames) fprintf(stderr, "; %llu front-end frames with HD text, %llu enlarged", (unsigned long long)g_fe_frames,
+                             (unsigned long long)g_fe_made);
     if (g_check_frames) fprintf(stderr, "; checked %llu frames, %llu with differences", (unsigned long long)g_check_frames,
                                 (unsigned long long)g_check_bad);
     fputc('\n', stderr);

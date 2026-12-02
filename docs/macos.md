@@ -84,7 +84,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--gamma 1.4` | the picture's gamma, 0.5..3.0 (F10's Gamma; `1`: the original) |
 | `--hud auto` | the HUD enlarged in whole pixels: `auto` as large as at 640x480, or `2`, `3`, `4` (F10's HUD size; `original`: as drawn) |
 | `--hud-filter smooth` | the HUD enlarged by Scale2x and Scale3x instead of whole pixels (F10's HUD filter; `sharp`: whole pixels) |
-| `--hud-text hd` | the HUD's letters drawn anew from a font, sharp at any size (F10's HUD text; `original`: the game's) |
+| `--hud-text hd` | the HUD's and the menus' letters drawn anew from a font, sharp at any size (F10's HUD text; `original`: the game's) |
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
 | `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (F10's City renderer; off: the original) |
 | `--filter smooth` | with `--gpu-city`, the textures smoothed (F10's Texture filtering; `off`: the game's texels) |
@@ -459,12 +459,46 @@ element's scale, after the HUD.
 
 A letter is made once for each set of texels and colours, and kept (1024 at
 most, begun again when three quarters full). It is drawn with Core Text at
-8 times the glyph's size, in Arial Rounded MT Bold, a font that comes with
-macOS, so nothing is shipped. The shape is fitted to the box the glyph's
-texels fill. When the glyph's edge is much darker than its inside, the shape
-is stroked in the edge's colour first. It is then filled row by row with the
-colours of the glyph's own rows, so the letter keeps the game's gradient. A
-glyph with no shape in the font is left as the game drew it.
+8 times the glyph's size, in one of three faces that come with macOS, so
+nothing is shipped: Arial Rounded MT Bold, Krungthep (square, as the menus'
+letters are) and Verdana Bold. Each of the game's fonts takes the face whose
+letters cover its own best. This is measured the first time the font is
+seen: each of its letters and digits is drawn in each face, fitted to the
+glyph's box, and the texels both fill are counted against those either fills.
+In the first city and the menus:
+
+- The HUD's rounded number font takes Arial Rounded (0.77, against 0.61 and
+  0.71).
+- One HUD font takes Verdana Bold (0.69, against 0.58 and 0.60).
+- The menus' and the score's square fonts take Krungthep (0.63 to 0.74,
+  against 0.51 to 0.68 for the others; for one small menu font the two
+  nearest were within 0.002). Krungthep's O stands in for its slashed zero.
+
+A glyph's texels are split into the letter and the dark ones by Otsu's
+threshold on their luminance. The dark ones are drawn as the effect they fit:
+an outline a texel round the letter (the HUD's), or a shadow down and right
+of it (the menus'), and neither when they fit both badly. The shape is
+fitted to the box the letter's texels fill: as tall as it, and as wide within
+0.8 to 1.6 times that scale. It is then filled row by row with the colours of
+the letter's own rows, so it keeps the game's gradient. A glyph with no shape
+in the face is left as the game drew it.
+
+**The menus** (640x480, 16-bit) draw their text with two other blitters,
+`sub_004898AC` and its clipped twin `sub_00489904`. They draw into the
+menus' own page, an MGL memory DC's surface (`[0x511904]`) copied whole to
+the frame, and colour each texel from a 16-bit table at `[0x51156C]`. Their
+glyphs are recorded in a list of their own and taken with each 16-bit frame
+not composed from a city. A glyph still in the frame as it was drawn keeps
+its place; one drawn over since is left as the game drew it. The presenter
+puts back the pixels each glyph changed, the last drawn first, and enlarges
+the frame as screen.c would first enlarge it:
+
+- sharp, crt, nearest and integer: whole pixels, to the whole multiple
+  their prescale takes;
+- smooth: bilinear, to the size shown (at most 6 times).
+
+It draws the letters over that, then hands it on, so the scaling that
+follows is as before. The 8-bit front end's blitters are not hooked.
 
 Checked:
 
@@ -477,10 +511,15 @@ Checked:
   smooth, 60 frames a second either way: 3.2 to 3.4 ms drawn a frame with
   it, 3.1 to 3.8 without.
 - **Memory:** `leaks` counted the same 427 blocks (20176 bytes) with it and
-  without it, none growing over two minutes.
-
-The front end's letters at 640x480 are drawn by other blitters and stay as
-the game draws them.
+  without it, none growing over two minutes. Through the menus into the
+  city, 426 blocks with it and 427 without, flat; the menus' enlarged frames
+  are let go when the city starts.
+- **The menus:** over about 1300 menu frames (the main menu, the player and
+  the map screens), every glyph taken was in the frame as drawn, but for one
+  frame at a change of screen, which was left as drawn. With
+  `GTA1_PRESENT_CHECK=1` and HD text on, 20 menu frames came out as screen.c's
+  in every pixel: the frame itself is unchanged, and the letters are drawn
+  only into its enlargement.
 
 **Any resolution** (`--res`, F10's Resolution, which now lists 3840x1080,
 5120x1440 and 5120x2880 too). GTA1 knows the modes of eight records in its

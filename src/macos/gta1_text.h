@@ -25,4 +25,17 @@ void gta1_text_unpaint(void *frame);
 int gta1_text_draw(void *cmdbuf, void *target, const float *out);
 void gta1_text_report(void);
 
+/* The front end's (the menus at 640x480, 16-bit): the glyphs drawn since the
+ * frame taken before, those still in this frame (`page`, w x h, pitch bytes
+ * a row) as drawn. Returns how many there are (cells as gta1_text_cell's, now
+ * of these), 0 when off or none; unpaint and draw then use these. */
+int gta1_text_fe_count(const void *page, int w, int h, int pitch);
+/* The pixels each of them changed put back in px (a copy of the frame,
+ * pitch_px pixels a row), the last drawn first. Returns how many will be
+ * drawn anew; device is the id<MTLDevice> their letters are made on. */
+int gta1_text_fe_unpaint(void *device, uint16_t *px, int pitch_px);
+/* The front end's list made the one gta1_text_cell and gta1_text_draw use;
+ * its length. */
+int gta1_text_fe_select(void);
+
 #endif

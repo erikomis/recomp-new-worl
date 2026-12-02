@@ -62,6 +62,9 @@ HOOKS = {   # function -> the line put at its top (GTA1 addresses)
     # host records it to draw the letter anew in HD (src/macos/gta1_text.m)
     'sub_00489683': 'extern void gta1_text_glyph(int); gta1_text_glyph(0);',
     'sub_004896D8': 'extern void gta1_text_glyph(int); gta1_text_glyph(1);',
+    # the same for the front end's text in 16 bits (the menus, 640 pixels a row)
+    'sub_004898AC': 'extern void gta1_text_fe_glyph(int); gta1_text_fe_glyph(0);',
+    'sub_00489904': 'extern void gta1_text_fe_glyph(int); gta1_text_fe_glyph(1);',
 }
 
 LINES = {   # instruction address -> its replacement
