@@ -175,10 +175,12 @@ is not done: it held the city at 42 frames a second where 60 were shown.
 the menus: no fault, no wrong tile, `.data` and the HUD's letters as drawn in
 every check, leaks at 427 blocks at all eight readings, the footprint
 1148-1237 MB, 23.05 steps a second. The frame rate was 44 on average, in
-spells of 40 and of 57; three runs each of the builds before and after the
-pace's change, alternated, showed 59.2-59.8 before and 59.5, 57.8 and 40.0
-after, and three more 58.8-59.9. What brings the spells of 40 is not known
-(one was seen before the change too).
+spells of 40 and of 57. At the same settings in short runs that day, the
+build before the pace's change showed 59.1, 59.6 and 59.8, and 40.0 once; with
+it, 43.1, 57.4 and 58.2, then 40.0, 47.3, 57.8 and 59.5, then 56.5, 58.6 and
+59.5 and, last, 58.8, 59.7 and 59.9. What brings the spells of 40 is not
+known. They come with both builds, but more were seen with the new one, so it
+is not cleared of them.
 
 - **Measured at 60:** 720p, and 1080p with Remastered and SMAA, showed 59-60
   frames a second over 22 steps.

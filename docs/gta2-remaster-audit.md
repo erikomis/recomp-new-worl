@@ -2829,3 +2829,26 @@ pager, inclusive o texto colorido por remap (o azul da fala e o dourado de
 números do HUD (dinheiro, multiplicador) não mudam: são as tiras de dígitos
 que o jogo redesenha, não texto de fonte.
 Os **10 testes** passam. O alvo `gta2` também recompilou em `build-codex`.
+
+## Reconferência em 2 de dezembro de 2026
+
+Depois do trabalho no GTA1 (que divide `gta_menu.c`, `gta_hooks.c` e as cópias
+de `screen.c` e `ddraw.c`), oito cenários com a build atual (`work/gta2-recheck/`),
+todos aprovados pelo runner: `classic-controls`, `replay-walk` a 30 e a 60 FPS,
+`classic-driving` em Metal, em software e com Remastered e SMAA,
+`temple-save-load` e `window-modes`. O runner não julga a aparência.
+
+Conferência contra a especificação, pelo que a matriz e as seções acima
+registram; nada além dos oito cenários foi rodado de novo:
+
+| Fase da especificação | Situação |
+|---|---|
+| 0, auditoria | Feita, com matriz e roteiro |
+| 1, renderer Metal | Feito; em `classic-driving`, Metal e software diferem por um degrau de 565. Sem cena de explosão, partículas e fogo; atlas global e instancing não existem no GTA2 |
+| 2, resolução e imagem | Feita, menos MetalFX temporal (faltam dados do motor) e troca de monitor, não testada |
+| 3, texturas e assets | O sistema de pack está feito (tiles, sprites, fontes, deltas, remaps); falta arte HD real |
+| 4, luz e efeitos | Luz por pixel, sombras suaves, AO, bloom, LUT, gamma e cores feitos. Chuva e reflexos não se aplicam. Faróis, luzes de emergência e explosões: sem cena fixa para conferir |
+| 4, presets | Classic, Enhanced e Remastered feitos; nenhum traz texturas HD (não há arte HD) nem partículas novas |
+| 5, 60 e 120 FPS | Feita; a lógica é idêntica por tick. A cópia da especificação desta máquina acaba no início desta fase: o que vinha depois não foi conferido |
+
+Não validados: missões, gamepad físico, áudio de ouvido, multiplayer.
