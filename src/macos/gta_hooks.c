@@ -191,7 +191,10 @@ int gta_frame_wait(void) {
     if (gta_frame_hook) gta_frame_hook();        /* every city frame, the timer's first ones included */
     if (!MEM8(0x502F34) || !MEM32(0x775584)) return 0;   /* the original returns at once */
     if (gta_frame_extra && gta_frame_extra(n)) {
-        MEM32(0x775580) = 0;
+        /* a frame being shown may outlast the step by a tick or two: taken from
+         * the next (a longer stop is not made up, as in the original) */
+        uint32_t over = MEM32(0x775580) - n;
+        MEM32(0x775580) = over <= 2 ? over : 0;
         return 1;
     }
     hle_block_begin();                           /* the timer's thread runs guest code: let it */

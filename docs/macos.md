@@ -135,12 +135,36 @@ last two steps, so the picture is a step behind the logic:
 
 Each such frame is a transaction. `.data` (`0x4AB000`-`0x791000`, the
 globals and the object pools) is copied before it and put back after it, all
-but the 70 Hz timer's count, which another thread keeps. A test drew such a
+but the 70 Hz timer's count, which another thread keeps, and the table of the
+game's cache of turned tiles. A test drew such a
 frame inside the game's own frame and then that frame again. 59 times out of
 59, the frame and every word of `.data` came out as they had without it.
 `GTA1_FPS_CHECK=1` compares `.data` after every frame of ours: no differences
 in any run, at 60 and 120, with and without Remastered and SMAA. These frames
 need the GPU presenter: they are shown from the drawing page.
+
+**The broken ground.** The ground could be drawn as noise: a tile's pixels in
+another tile's colours. The game keeps turned tiles in a cache of 8
+(`sub_00497DFC`). The table of which tile is where is in `.data`
+(`0x78C114`, `0x78C120`-`0x78C724`, nodes at `0x78C740`); their pixels are
+not. A frame of ours turned tiles into the cache, the table was then put back
+alone, and it named tiles that were no longer there. The table is now left as
+the frame left it. `GTA1_FPS_CHECK=1` compares each cached tile with the tile
+it stands for: 5 of the 8 wrong within seconds before, none after, at 60 and
+120. Outside `.data`, the stack and the page, a frame of ours wrote only to
+that cache's cells (the rest of the game's memory compared, 130 frames).
+
+**The pace.** A frame of ours could still be on its way to the screen when
+the next step was due. The time lost was dropped with the timer's count, so
+the game ran slow at 60, and the blend went by when each step came to be
+drawn, so the camera moved unevenly. The time lost is now taken from the next
+wait (two ticks at most; a longer stop is not made up, as in the original).
+The blend goes by an even clock of steps, a tick of the timer (14 ms) further
+behind, so that the step it blends to is there. Measured on one route with
+Remastered and SMAA: 22.3 steps a second at 1080p and 22.2 at 4K before,
+23.3 at both after (23.1 to 23.3 at 30, without frames of ours). The picture
+was off a steady motion by 7.0 ms (1080p) and 6.8 ms (4K) a frame shown
+before, 2.8 and 2.2 after.
 
 - **Measured at 60:** 720p, and 1080p with Remastered and SMAA, showed 59-60
   frames a second over 22 steps.
