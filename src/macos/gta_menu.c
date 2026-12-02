@@ -24,7 +24,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -104,6 +104,11 @@ static int g_hudf;
 static hle_menu_item_t g_hudfm[2];
 int gta_menu_hud_smooth(void) { return g_hudf; }
 void gta_menu_set_hud_smooth(int on) { g_hudf = on != 0; }
+/* GTA1: the HUD's letters as the game drew them (0) or drawn anew in HD (1), at once. */
+static int g_hudt;
+static hle_menu_item_t g_hudtm[2];
+int gta_menu_hud_text(void) { return g_hudt; }
+void gta_menu_set_hud_text(int on) { g_hudt = on != 0; }
 /* GTA1: the picture's gamma (gta1_present.m), at once; it has none of its own. */
 static const float k_gamma[] = { 1.0f, 1.2f, 1.4f, 1.6f, 0.8f };
 static const char *const k_gamma_label[] = { "1.0 (original)", "1.2 (brighter)", "1.4", "1.6", "0.8 (darker)" };
@@ -119,7 +124,7 @@ static hle_menu_item_t g_gviewm[4];
 static char g_gview_label[4][32];
 int gta_menu_gta2_view(void) { return g_gta2 ? g_gview : 100; }
 void gta_menu_gta2_set_view(int pct) { if (pct >= 100 && pct <= 150) g_gview = pct; }   /* --view too: any step */
-static hle_menu_item_t g_main[16], g_scale[SCALE_COUNT], g_res[NRES], g_view[5], g_sound[2], g_fpsm[3], g_picm[3];
+static hle_menu_item_t g_main[18], g_scale[SCALE_COUNT], g_res[NRES], g_view[5], g_sound[2], g_fpsm[3], g_picm[3];
 static char g_fps_label[3][24];
 static char g_res_label[NRES][40], g_view_label[5][24];
 
@@ -209,6 +214,7 @@ static void save_all(void) {
         ini_set("present", "bloom", key);
         for (int k = 0; k < NHUD; k++) if (g_hud == k_hud[k]) ini_set("present", "hud", k_hud_key[k]);
         ini_set("present", "hudfilter", g_hudf ? "smooth" : "sharp");
+        ini_set("present", "hudtext", g_hudt ? "hd" : "original");
         snprintf(v, sizeof v, "%.2f", g_gamma);
         ini_set("present", "gamma", v);
     }
@@ -243,6 +249,7 @@ static void menu_chosen(int id) {
     else if (id >= ID_BLOOM && id < ID_BLOOM + NBLOOM) g_bloom = k_bloom[id - ID_BLOOM];
     else if (id >= ID_HUD && id < ID_HUD + NHUD) g_hud = k_hud[id - ID_HUD];
     else if (id == ID_HUDF || id == ID_HUDF + 1) g_hudf = id - ID_HUDF;
+    else if (id == ID_HUDT || id == ID_HUDT + 1) g_hudt = id - ID_HUDT;
     else if (id >= ID_GAMMA && id < ID_GAMMA + NGAMMA) g_gamma = k_gamma[id - ID_GAMMA];
     else if (id == ID_SOUND) {
         g_muted = !g_muted;
@@ -325,6 +332,10 @@ static void menu_open(void) {
     g_hudfm[1].label = "Smooth (Scale2x, Scale3x)", g_hudfm[1].id = ID_HUDF + 1, g_hudfm[1].checked = g_hudf;
     g_main[n].label = "HUD filter"; g_main[n].hint = g_hud == 1 ? "with HUD size" : NULL;
     g_main[n].sub = g_hudfm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+    g_hudtm[0].label = "The game's letters", g_hudtm[0].id = ID_HUDT, g_hudtm[0].checked = !g_hudt;
+    g_hudtm[1].label = "Drawn anew in HD", g_hudtm[1].id = ID_HUDT + 1, g_hudtm[1].checked = g_hudt;
+    g_main[n].label = "HUD text"; g_main[n].hint = NULL;
+    g_main[n].sub = g_hudtm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
     for (int k = 0; k < NGAMMA; k++)
         g_gammam[k].label = k_gamma_label[k], g_gammam[k].id = ID_GAMMA + k, g_gammam[k].checked = fabsf(g_gamma - k_gamma[k]) < 0.005f;
     g_main[n].label = "Gamma"; g_main[n].hint = NULL;
@@ -418,6 +429,7 @@ void gta_menu_start(void) {
         if (!g_gta2 && ini_get("present", "hud", v, sizeof v))
             for (int k = 0; k < NHUD; k++) if (!strcasecmp(v, k_hud_key[k])) g_hud = k_hud[k];
         if (!g_gta2 && ini_get("present", "hudfilter", v, sizeof v)) g_hudf = !strcasecmp(v, "smooth");
+        if (!g_gta2 && ini_get("present", "hudtext", v, sizeof v)) g_hudt = !strcasecmp(v, "hd");
         if (!g_gta2 && ini_get("present", "gamma", v, sizeof v)) {
             char *end;
             double g = strtod(v, &end);

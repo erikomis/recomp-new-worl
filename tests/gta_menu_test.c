@@ -1,4 +1,4 @@
-/* gta_menu.c's GTA1 picture items (Bloom, HUD size and filter, Gamma), chosen as the
+/* gta_menu.c's GTA1 picture items (Bloom, HUD size, filter and text, Gamma), chosen as the
  * F10 popup would choose them, saved to the ini and read back. The host is
  * stubbed: the popup hands the items and the callback to the test, and the
  * program's path puts gta-macos.ini in a temporary folder. */
@@ -30,8 +30,9 @@ SDL_Keymod SDL_GetModState(void) { return KMOD_NONE; }
 
 void gta_menu_start(void), gta_menu_open(void);
 float gta_menu_bloom(void), gta_menu_gamma(void);
-int gta_menu_hud(void), gta_menu_hud_smooth(void);
+int gta_menu_hud(void), gta_menu_hud_smooth(void), gta_menu_hud_text(void);
 void gta_menu_set_bloom(float), gta_menu_set_gamma(float), gta_menu_set_hud(int), gta_menu_set_hud_smooth(int);
+void gta_menu_set_hud_text(int);
 
 static const hle_menu_item_t *item(const char *label) {
     for (int i = 0; i < g_n; i++) if (!strcmp(g_items[i].label, label)) return &g_items[i];
@@ -119,6 +120,24 @@ int main(void) {
         CHECK(gta_menu_hud_smooth() == k);
     }
 
+    /* HUD text: the game's letters with no ini; HD chosen, saved and read back */
+    remove(g_ini);
+    gta_menu_set_hud_text(0), gta_menu_start();
+    gta_menu_open();
+    CHECK(item("HUD text") && item("HUD text")->nsub == 2 && ticked("HUD text") == 0);
+    for (int k = 1; k >= 0; k--) {
+        choose("HUD text", k);
+        CHECK(gta_menu_hud_text() == k && ticked("HUD text") == k);
+        gta_menu_set_hud_text(!k), gta_menu_start();
+        CHECK(gta_menu_hud_text() == k);
+    }
+    ini_is("[present]\nhudtext=HD\n");
+    gta_menu_set_hud_text(0), gta_menu_start();
+    CHECK(gta_menu_hud_text() == 1);
+    ini_is("[present]\nhudtext=big\n");
+    gta_menu_set_hud_text(1), gta_menu_start();
+    CHECK(gta_menu_hud_text() == 0);                   /* not "hd": the game's letters */
+
     /* Gamma: 1.0 with no ini; each item saved and read back */
     remove(g_ini);
     gta_menu_set_gamma(1), gta_menu_start();
@@ -143,6 +162,6 @@ int main(void) {
     remove(g_ini);
     rmdir(d);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
-    printf("gta_menu: Bloom, HUD size, HUD filter and Gamma chosen, saved and read back\n");
+    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text and Gamma chosen, saved and read back\n");
     return 0;
 }

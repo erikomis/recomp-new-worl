@@ -147,3 +147,4 @@ int gta1_raster_wall(void) { return 0; }
 int gta1_raster_poly(void) { return 0; }
 void gta1_gpu_city(void) {}
 void gta1_gpu_tile_written(uint32_t dst) { (void)dst; }
+void gta1_text_glyph(int clipped) { (void)clipped; }

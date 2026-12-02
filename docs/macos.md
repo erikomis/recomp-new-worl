@@ -84,6 +84,7 @@ build-macos/bin/gta1 --run --fullscreen    # borderless
 | `--gamma 1.4` | the picture's gamma, 0.5..3.0 (F10's Gamma; `1`: the original) |
 | `--hud auto` | the HUD enlarged in whole pixels: `auto` as large as at 640x480, or `2`, `3`, `4` (F10's HUD size; `original`: as drawn) |
 | `--hud-filter smooth` | the HUD enlarged by Scale2x and Scale3x instead of whole pixels (F10's HUD filter; `sharp`: whole pixels) |
+| `--hud-text hd` | the HUD's letters drawn anew from a font, sharp at any size (F10's HUD text; `original`: the game's) |
 | `--fps 60` | frames drawn between the city's 23.3 steps: `60` or `120` (`30`: the original) |
 | `--gpu-city` | the city drawn on the GPU in place of the game's fills, the same to the pixel (F10's City renderer; off: the original) |
 | `--filter smooth` | with `--gpu-city`, the textures smoothed (F10's Texture filtering; `off`: the game's texels) |
@@ -441,6 +442,46 @@ source pixel and the remainder for the part of it, a being the anchor.
 Checked against a reference in Python: 2x, 3x and 4x smooth and 2x sharp,
 three frames each (1080p, 1440p, 4K), the same in every pixel.
 
+**F10's HUD text** (`--hud-text hd`): the HUD's letters (the area's name, the
+score, the multiplier and lives, the pager's messages) drawn anew from a
+font, so that they stay sharp at any HUD size, in the style of the game's own:
+rounded and bold, with the dark outline and the colour running down each
+letter as the game's have. `src/macos/gta1_text.m` hooks the game's two glyph
+blitters (`sub_00489683`, and `sub_004896D8` for a glyph clipped at the
+sides; `tools/patch_gen.py`). Each glyph they draw is recorded: where it lands,
+its texels, the colour table it is drawn through, the pixels it covers, and
+its character. The character comes from the current font's first code. The
+number fonts begin at 0 (0-9, then x), and the codes past 0x7F are
+Windows-1252. The presenter puts the covered pixels back in the uploaded
+frame, the last glyph drawn first, so the HUD is laid out and enlarged
+without them. It then draws each letter into its glyph's cell, at the
+element's scale, after the HUD.
+
+A letter is made once for each set of texels and colours, and kept (1024 at
+most, begun again when three quarters full). It is drawn with Core Text at
+8 times the glyph's size, in Arial Rounded MT Bold, a font that comes with
+macOS, so nothing is shipped. The shape is fitted to the box the glyph's
+texels fill. When the glyph's edge is much darker than its inside, the shape
+is stroked in the edge's colour first. It is then filled row by row with the
+colours of the glyph's own rows, so the letter keeps the game's gradient. A
+glyph with no shape in the font is left as the game drew it.
+
+Checked:
+
+- **Placement:** with `GTA1_TEXT_CHECK=1`, each recorded glyph's texels,
+  through its colour table, are compared with the frame (pixels drawn over by
+  a later glyph are skipped). No pixel differed in about 3800 frames at 1080p
+  (the quit prompt included) or in a run at 4K. So the recording is the
+  glyph the game drew, and what is put back is what lay under it.
+- **The cost:** at 4K and 60 FPS with Remastered, SMAA, the HUD at auto and
+  smooth, 60 frames a second either way: 3.2 to 3.4 ms drawn a frame with
+  it, 3.1 to 3.8 without.
+- **Memory:** `leaks` counted the same 427 blocks (20176 bytes) with it and
+  without it, none growing over two minutes.
+
+The front end's letters at 640x480 are drawn by other blitters and stay as
+the game draws them.
+
 **Any resolution** (`--res`, F10's Resolution, which now lists 3840x1080,
 5120x1440 and 5120x2880 too). GTA1 knows the modes of eight records in its
 SciTech MGL tables, made the widescreen sizes 1280x720 to 3840x2160
@@ -478,13 +519,13 @@ through the same table: at 1.4, 30 frames (the 8-bit and 16-bit front end at
 every pixel; at 1.0, 23 frames identical to screen.c's.
 
 `tests/gta_menu_test.c` (CTest `gta_menu_picture_items`, with
-`-DGTA2_BUILD_TESTS=ON`) chooses each of F10's Bloom, HUD size and Gamma items
+`-DGTA2_BUILD_TESTS=ON`) chooses each of F10's Bloom, HUD size, HUD filter, HUD text and Gamma items
 as the popup would, with the host stubbed, and reads each back from the ini;
 values out of range in the ini are refused.
 
 In the game: F10 settings (fn+F10, or Cmd+M on a Mac keyboard), F11
 fullscreen, F12 scaling; F10's Picture, Anti-aliasing, Resampling, Frame rate, City renderer,
-Texture filtering, Bloom, HUD size, HUD filter and Gamma take effect at once. The settings are remembered in `gta-macos.ini`
+Texture filtering, Bloom, HUD size, HUD filter, HUD text and Gamma take effect at once. The settings are remembered in `gta-macos.ini`
 beside the program. A controller maps to the game's keys: the stick and
 dpad steer, A is the vehicle, B attacks, X brakes, Y is special, the
 shoulders change weapon, Start is Esc.

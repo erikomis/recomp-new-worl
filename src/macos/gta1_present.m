@@ -61,6 +61,7 @@
 #include "gta2_metal_present.h"
 #include "gta2_cube.h"
 #include "gta1_present.h"
+#include "gta1_text.h"
 
 #define RING_MAX 8
 static int g_on;                                     /* the presenter is up on SDL's Metal device */
@@ -136,12 +137,12 @@ int gta1_present_scaler_of(const char *name) {
 
 static void apply(void);
 static float bloom_now(void) { return g_bloom_set >= 0 ? g_bloom_set : k_presets[g_preset].bloom[0]; }
-static int wanted(void) { return g_force || g_need || g_preset > 0 || g_aa || g_scaler || g_lut || bloom_now() > 0 || g_hud != 1 || g_gamma != 1; }
+static int wanted(void) { return g_force || g_need || g_preset > 0 || g_aa || g_scaler || g_lut || bloom_now() > 0 || g_hud != 1 || g_gamma != 1 || gta1_text_on(); }
 int gta1_present_on(void) { return g_on; }
 void gta1_present_need(int on) { g_need = on != 0; }
 void gta1_present_override(const uint8_t *px, int pitch) { g_ov_px = px, g_ov_pitch = pitch; }
 /* The world alone wanted: SMAA, bloom or the HUD enlarged (or GTA1_PRESENT_SPLIT, for tests). */
-static int world_effects(void) { return g_on && g_pipe_compose && (g_aa == 2 || bloom_now() > 0 || g_hud != 1 || g_force_split); }
+static int world_effects(void) { return g_on && g_pipe_compose && (g_aa == 2 || bloom_now() > 0 || g_hud != 1 || gta1_text_on() || g_force_split); }
 /* The HUD's scale in a frame h high: auto is the 640x480 frame's, in whole pixels. */
 static int hud_scale(int h) {
     if (g_hud) return g_hud;
@@ -491,6 +492,9 @@ static int split(int e, int w, int h, const uint8_t *px, int pitch) {
     int s = hud_scale(h), n = 0;
     hud_rect_t rects[HUD_MAX];
     if (s > 1 && (n = hud_layout(px, pitch, w, h, s, rects)) < 0) s = 1, n = 0;
+    /* HD text: the HUD without its letters, which are drawn anew below */
+    int nt = gta1_text_count(px, w, h);
+    if (nt) gta1_text_unpaint(g_ring[e]);
     if (s > 1) {
         int cw = (w + HUD_CELL - 1) / HUD_CELL, ch = (h + HUD_CELL - 1) / HUD_CELL;
         g_hud_tex = tex_of(g_hud_tex, MTLPixelFormatR16Uint, cw, ch, MTLTextureUsageShaderRead, MTLStorageModeShared);
@@ -517,6 +521,33 @@ static int split(int e, int w, int h, const uint8_t *px, int pitch) {
         [en endEncoding];
         g_hud_frames++, g_hud_elems += (uint64_t)n;
     } else pass(c, g_comp[e], g_pipe_compose, g_ring[e], g_wsrc[e], g_wt[e]);
+    if (nt) {                                            /* each letter where its element went */
+        static float *out;
+        static int out_n;
+        if (out_n < nt) { float *o = realloc(out, (size_t)nt * 4 * sizeof *o); if (o) out = o, out_n = nt; }
+        if (out_n >= nt) {
+            int cw = (w + HUD_CELL - 1) / HUD_CELL;
+            for (int i = 0; i < nt; i++) {
+                int x, y, gw, gh, cl, cr, el = -1;
+                gta1_text_cell(i, &x, &y, &gw, &gh, &cl, &cr);
+                for (int yy = y; s > 1 && el < 0 && yy < y + gh; yy += HUD_CELL)   /* the element it is in */
+                    for (int xx = x + cl; el < 0 && xx < x + gw - cr; xx += HUD_CELL) {
+                        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                        uint16_t l = g_hud_lab[(size_t)(yy / HUD_CELL) * cw + xx / HUD_CELL];
+                        if (l >= 1 && l <= n) el = l - 1;
+                    }
+                float k = 1, ox = 0, oy = 0;
+                if (el >= 0) {
+                    const hud_rect_t *r = &rects[el];
+                    k = (float)r->s, ox = r->dx - r->a2x * (k - 1) / 2, oy = r->dy - r->a2y * (k - 1) / 2;
+                }
+                out[4 * i] = ox + k * x, out[4 * i + 1] = oy + k * y;
+                out[4 * i + 2] = ox + k * (x + gw), out[4 * i + 3] = oy + k * (y + gh);
+            }
+            static int told;
+            if (gta1_text_draw(c, g_comp[e], out) != 0 && !told) told = 1, fprintf(stderr, "[present] HD text could not be drawn\n");
+        }
+    }
     if (gta2_metal_present_bloom_frame(c, g_comp[e], e, b8) != 0 && !told_bl)
         told_bl = 1, fprintf(stderr, "[present] bloom: a frame's levels could not be made; shown without it\n");
     [c commit];

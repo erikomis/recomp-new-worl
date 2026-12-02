@@ -37,6 +37,7 @@
 #include "pe_loader.h"
 #include "host.h"
 #include "gta1_present.h"
+#include "gta1_text.h"
 
 #include "../remaster/remaster.h"   /* g_rm (defined in gta_hooks.c) */
 
@@ -229,6 +230,7 @@ void gta1_world_drawn(void) {
     const uint32_t *pal;
     int w, h, pitch, bpp;
     gta1_gpu_city_done();                                /* GTA1_GPU_CHECK: the city drawn on the GPU too */
+    gta1_text_begin();                                   /* the HUD's letters, from here on (HD text) */
     if (!gta1_present_world_wanted()) return;
     if (!hle_dd_frame(&px, &w, &h, &pitch, &bpp, &pal, NULL) || bpp != 16 || w <= 0 || h <= 0) return;
     if (n < (size_t)w * h) {
@@ -251,13 +253,13 @@ extern void gta1_gpu_filter(int on);
 extern float gta_menu_bloom(void);
 extern int gta_menu_hud(void);
 extern float gta_menu_gamma(void);
-extern int gta_menu_hud_smooth(void);
+extern int gta_menu_hud_smooth(void), gta_menu_hud_text(void);
 static void picture_from_menu(void) {
     static int pic = -1, aa = -1, scl = -1, fps = -1, gpu = -1, filt = -1;
     static float bloom = -2;
     static int hud = -1;
     static float gamma = -1;
-    static int hudf = -1;
+    static int hudf = -1, hudt = -1;
     if (gta_menu_gpu_city() != gpu) gta1_gpu_set(gpu = gta_menu_gpu_city());
     if (gta_menu_filter() != filt) gta1_gpu_filter(filt = gta_menu_filter());
     if (gta_menu_fps() != fps) gta1_fps_set(fps = gta_menu_fps());
@@ -267,6 +269,7 @@ static void picture_from_menu(void) {
     if (gta_menu_hud() != hud) gta1_present_hud(hud = gta_menu_hud());
     if (gta_menu_gamma() != gamma) gta1_present_gamma(gamma = gta_menu_gamma());
     if (gta_menu_hud_smooth() != hudf) gta1_present_hud_smooth(hudf = gta_menu_hud_smooth());
+    if (gta_menu_hud_text() != hudt) gta1_text_set(hudt = gta_menu_hud_text());
     if (gta_menu_scaler() != scl) scl = gta1_present_scaler(gta_menu_scaler());
 }
 
@@ -322,7 +325,7 @@ int main(int argc, char **argv) {
     char game_buf[PATH_MAX];
     const char *game = "game";
     const char *scale = NULL, *lut = NULL;
-    int run = 0, preset = -1, aa = -1, scaler = -1, fps = -1, gpu_city = 0, filter = -1, hud = -1, hudf = -1;
+    int run = 0, preset = -1, aa = -1, scaler = -1, fps = -1, gpu_city = 0, filter = -1, hud = -1, hudf = -1, hudt = -1;
     const char *hd_dir = NULL, *dump_dir = NULL;
     float lut_strength = 1.0f, bloom = -1, gamma = -1;
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -384,6 +387,11 @@ int main(int argc, char **argv) {
             if (strcmp(m, "sharp") && strcmp(m, "smooth")) { fprintf(stderr, "--hud-filter sharp|smooth\n"); return 1; }
             hudf = !strcmp(m, "smooth");
         }
+        else if (!strcmp(argv[i], "--hud-text") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strcmp(m, "original") && strcmp(m, "hd")) { fprintf(stderr, "--hud-text original|hd\n"); return 1; }
+            hudt = !strcmp(m, "hd");
+        }
         else if (!strcmp(argv[i], "--gamma") && i + 1 < argc) {
             char *end;
             double g = strtod(argv[++i], &end);
@@ -406,7 +414,7 @@ int main(int argc, char **argv) {
             printf("usage: gta1 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer]\n"
                    "            [--res WxH] [--view 25..100] [--classic] [--pacing frame|even|all] [--game DIR]\n"
                    "            [--join ADDR[:PORT]] [--port N] [--mute] [--watchdog S] [--trace]\n"
-                   "            [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--bloom 0..2] [--hud original|auto|2|3|4] [--hud-filter sharp|smooth] [--gamma 0.5..3.0]\n"
+                   "            [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--bloom 0..2] [--hud original|auto|2|3|4] [--hud-filter sharp|smooth] [--hud-text original|hd] [--gamma 0.5..3.0]\n"
                    "            [--scaler off|lanczos|metalfx] [--lut FILE.cube] [--lut-strength 0..1]\n"
                    "            [--fps 30|60|120] [--gpu-city] [--filter off|smooth] [--hd DIR] [--dump-tiles DIR]\n"
                    "\n"
@@ -552,6 +560,8 @@ int main(int argc, char **argv) {
         if (hud >= 0) gta_menu_set_hud(hud);
         extern void gta_menu_set_hud_smooth(int);
         if (hudf >= 0) gta_menu_set_hud_smooth(hudf);
+        extern void gta_menu_set_hud_text(int);
+        if (hudt >= 0) gta_menu_set_hud_text(hudt);
         extern void gta_menu_set_gamma(float);
         if (gamma > 0) gta_menu_set_gamma(gamma);
         extern int gta1_hd_start(const char *, const char *);
@@ -569,7 +579,7 @@ int main(int argc, char **argv) {
     if (!g_headless && gta1_present_start() == 0) {
         if (lut) gta1_present_lut(lut, lut_strength);
         atexit(gta1_present_report);
-        { extern void gta1_hd_report(void); atexit(gta1_hd_report); }
+        { extern void gta1_hd_report(void); atexit(gta1_hd_report); atexit(gta1_text_report); }
     }
     gta_pad_start();                      /* a controller maps to the game's keys */
     if (g_pacing_even) {

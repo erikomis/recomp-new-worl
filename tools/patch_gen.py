@@ -58,6 +58,10 @@ HOOKS = {   # function -> the line put at its top (GTA1 addresses)
     'sub_004389F0': 'extern void gta1_gpu_city(void); gta1_gpu_city();',
     # a tile copied into the cache of turned tiles: the GPU's copy of it is stale
     'sub_0049B044': 'extern void gta1_gpu_tile_written(uint32_t); gta1_gpu_tile_written(MEM32(0x004B8C5Cu));',
+    # a glyph of the HUD's text blitted, 16-bit, whole or clipped: the macOS
+    # host records it to draw the letter anew in HD (src/macos/gta1_text.m)
+    'sub_00489683': 'extern void gta1_text_glyph(int); gta1_text_glyph(0);',
+    'sub_004896D8': 'extern void gta1_text_glyph(int); gta1_text_glyph(1);',
 }
 
 LINES = {   # instruction address -> its replacement
