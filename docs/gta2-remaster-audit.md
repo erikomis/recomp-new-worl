@@ -261,7 +261,7 @@ resultados posteriores estão separados nas seções de evidências e correçõe
 | Substituição atômica de saves | Implementada e validada | Implementada, mas não validada | Temporário + fsync + rename + fsync do diretório; morte antes do rename preserva o save anterior byte a byte |
 | Multiplayer GTA2 | Implementada, mas não validada | Ausente | Local shims TCP; referência retorna indisponível |
 | Traduções opcionais | Ausente | Implementada, mas não validada | Auditar fontes e licenças separadamente |
-| Preservação GTA1 e London | Implementada parcialmente | Ausente | GTA1 usa screen.c original e passou smoke de 30 s na cidade; sem lifts London locais ou regressão completa de pacing |
+| Preservação GTA1 e London | Implementada parcialmente | Ausente | GTA1 usa as cópias corrigidas de `screen.c` e `ddraw.c`, com os ganchos desligados até um efeito ser escolhido, e tem conferências próprias em `docs/macos.md`; sem lifts London locais ou regressão completa de pacing |
 
 ## Evidências de execução e profiling
 
@@ -2039,7 +2039,7 @@ renderer por uma diferença invisível, e não foi feita.
 | Fase 1 | Otimizar lotes e recursos conforme profiling | Nenhuma reordenação visível; limites de memória e lifetime estáveis em sessão longa |
 | Fase 2 em parte | Modos de vídeo e Retina | 640x480 a 5K, custom, tela cheia, janela, tamanhos, Retina, escala da UI e distância da câmera validados; falta troca de display |
 | Fase 2 em parte | Widescreen | Hor+ opcional feito, com mudança intencional da área lógica; falta replay por ticks para provar física/RNG idênticos com a opção desligada além do autoteste |
-| Fase 2 em parte | Filtros opcionais Classic/Enhanced | FXAA, SMAA 1x, CAS, Lanczos (supersampling) e MetalFX espacial feitos e opcionais; anisotropia não se aplica à amostragem atual; MetalFX temporal só com dados confiáveis |
+| Fase 2 em parte | Filtros opcionais Classic/Enhanced | FXAA, SMAA 1x, CAS, Lanczos (supersampling) e MetalFX espacial feitos e opcionais; anisotropia opcional feita depois (`--aniso`, ver "Filtragem anisotrópica"); MetalFX temporal só com dados confiáveis |
 | Fase 3 realizado | Resolver assets por IDs estáveis | Manifesto `gta2-assets` v1 (frente paralela) e pack v1 com identidade do jogo para tiles |
 | Fase 3 em parte | Packs HD externos | Tiles, sprites, fontes e deltas (padrão e remaps exportados) e limite de memória medido; falta arte HD real |
 | Fase 4 em parte | Efeitos um a um e presets | Nitidez, contraste, saturação, vibrance, vinheta, LUT e FXAA testados contra CPU; Classic exato; bloom só do mundo, iluminação dinâmica por pixel, SMAA, sombras suaves e oclusão ambiental feitos depois; chuva e reflexos molhados não se aplicam (o GTA2 não tem chuva) |

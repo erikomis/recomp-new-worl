@@ -139,7 +139,8 @@ in the middle of another instruction (0x401921 is inside the `mov` at
 - [x] DirectDraw shim: our own COM vtables, 75 slots
 - [x] Registry shim for `HKLM\SOFTWARE\DMA Design\Grand Theft Auto`
 - [x] Remaster: D3D11 presenter, 720p-4K Hor+, XInput pad, F10 settings (docs/remaster.md)
-- [ ] Cross-platform SDL2 windowing and input
+- [x] SDL2 windowing and input on macOS (the native hosts of GTA1 and GTA2)
+- [ ] SDL2 windowing and input elsewhere (Windows is Win32 and D3D11)
 
 ## Phase 5: Build and run
 
@@ -168,11 +169,11 @@ in the middle of another instruction (0x401921 is inside the `mov` at
 - [x] City map and style loading through the game's own path
 - [x] Gameplay loop: walking, stealing a car, driving, traffic, the score
 - [x] Quit prompt, results screen, back to the menu, clean exit
-- [ ] Joystick
+- [ ] Joystick: the code is there (`src/macos/gta_pad.c`, `src/remaster/pad.c`); no physical controller tried on macOS
 - [x] Sound effects play (verified by mixer peak level)
 - [x] Music plays: front-end theme and car radio (verified against the track files, correlation 1.000)
 - [ ] Audio verified against the original
-- [ ] Save games
+- [x] GTA1's progress saves, on macOS (above); not rechecked on Windows
 
 ## Known gaps
 
@@ -186,8 +187,10 @@ served from them the way GTA1's WAV streams are.
 (`mov eax,[g] / inc eax / mov [g],eax / ret`); any other is reported and does
 not run, since lifted code cannot run on a second thread.
 
-**Rendering path.** Frames reach the screen through `StretchDIBits`, not the
-OpenGL renderer the project is aiming at. Correct, and not fast.
+**Rendering path.** On Windows frames go through the remaster's D3D11
+presenter, and through `StretchDIBits` if Direct3D fails (docs/remaster.md). On
+macOS they go through SDL's Metal renderer, with the city on the GPU as an
+option (docs/macos.md).
 
 **GTA2** is wrapped by TAC. pcrecomp's `emu_unpack.py` (branch `gta`) now
 unwraps it by emulating the wrapper in Unicorn, without running it; the game
