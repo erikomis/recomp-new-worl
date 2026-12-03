@@ -101,9 +101,12 @@ prioridade implícita entre packs ou regra por prefixo de ID.
 }
 ```
 
-O hash de PNG acima é um marcador explicativo; um exemplo sintético com
-arquivo e hash reais está em `work/codex-hd-pack-review/sample-pack/`.
-Ele demonstra o contrato, sem pretender ser arte HD utilizável.
+O hash de PNG acima é um marcador explicativo. Havia em
+`work/codex-hd-pack-review/sample-pack/` um exemplo sintético com arquivo e
+hash reais. Ele foi apagado em 3 de dezembro de 2026, na limpeza das pastas de
+teste. Para refazê-lo, basta um PNG qualquer: `image.sha256` é o SHA-256 dos
+bytes do PNG. O exemplo demonstrava o contrato, sem pretender ser arte HD
+utilizável.
 
 Todos os campos mostrados são obrigatórios; campos desconhecidos são erro
 na v1. `revision` é inteiro positivo; hashes são SHA256 hex minúsculo de

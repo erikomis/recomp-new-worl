@@ -269,6 +269,28 @@ Arquivos privados desta máquina ficam em `work/gta2-audit-2026-11-27/`,
 ignorado pelo Git. Não adicionar capturas, PEs, áudio ou C traduzido ao Git.
 Logs iniciais também estão em `/private/tmp/gta2-audit-*`.
 
+**Limpeza de 3 de dezembro de 2026.** As pastas de teste de `work/` foram
+apagadas para liberar disco. Eram 225 pastas e o `du` contava 74 GB. Como as
+cópias do jogo eram clones APFS, a liberação real foi de cerca de 20 GB.
+
+- **O que saiu:** capturas PPM/PNG, cópias do jogo por cenário, logs e
+  relatórios `result.json`.
+- **Onde ficaram os resultados:** os números, hashes e contagens de cada
+  execução continuam transcritos nesta auditoria, em `docs/macos.md` e em
+  `docs/PROGRESS.md`. Os caminhos `work/...` citados daqui em diante dizem onde
+  a evidência foi gravada, não onde ela está hoje.
+- **Como refazer:** para ver uma captura de novo, rode o mesmo cenário outra
+  vez. O comando de cada um está na seção correspondente, por exemplo
+  `tools/audit_gta2_macos.py` e `work/scripts/gta1run.sh`.
+- **O que ficou em `work/`:**
+  - `scripts/` e `cam/`: as ferramentas de execução e medição do GTA1;
+  - `codex-assets/`: os assets extraídos por `tools/gta2_assets.py`;
+  - `archive/`;
+  - os `*.functions.json` e `*.lift_stats.json` do lift;
+  - `gta2_pe.json`;
+  - os executáveis de teste soltos `gta2-gamma-asan`, `gta2-gamma-pure-asan`
+    e `gta2-gamma-ubsan`.
+
 1. `cmake --build build-macos --target gta2 gta1 -j 6`: sem trabalho pendente,
    ambos os targets disponíveis. Isso confirma consistência incremental;
    não é um build limpo reproduzido do zero.
