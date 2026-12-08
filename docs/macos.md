@@ -961,6 +961,12 @@ the 3D city, drawn with the game's own projection, against the game's 2D
 picture every ten frames (`GTA2_3D_TOPDOWN_DUMP=DIR`, `GTA2_3D_TOPDOWN_DUMP_AT=a,b`
 write the pictures); its results and the regions that still differ are in
 [the GTA2 remaster audit](gta2-remaster-audit.md#vista-3d-conferência-de-cima-tarefa-5).
+In 3D a car is a box under its own sprite, 0.3 block high (an approximation:
+the game keeps no height for a car), its sides the sprite's edge darkened, with
+a shadow under it; its second image is drawn unlit on top, as the game draws
+it. People and every other object stand upright facing the camera
+(the game has no field that tells a decal from an object). The top-down check
+also compares the car tops (people are left out of it).
 
 Bring-up levers, both hosts: `GTA_KEYS="15:enter,19:enter,40:up*3"` plays a
 key script (seconds from launch, `*S` holds a key S seconds; `--autotap S`

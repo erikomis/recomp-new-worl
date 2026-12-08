@@ -11,7 +11,11 @@
  * on its way out) is the sprite's: its shadow (the soft shadows'
  * recognition) is dropped, its first quad is the sprite's image, whose
  * texels are copied, in the command stream's order, into a per-frame atlas,
- * and any further quad is counted and dropped. Every other triangle of the
+ * a car's second quad (its second image) likewise, and any other quad is
+ * counted and dropped; the 3D pass draws what was captured (draw_sprites).
+ * Nothing is dropped unless the 3D pass will draw: without the city, its
+ * pipelines or the atlas no hook is set and the frame stays 2D, sprites
+ * and all. Every other triangle of the
  * phase is a tile. (The window is the call itself, not "until the next
  * sprite": the game draws its layers in turn, so a layer's tiles follow the
  * sprites of the layer below; and sprites are drawn with the perspective
@@ -50,7 +54,22 @@
  * The quads, from sub_004BE060: the shadow (0x004BE43B, flags 0x2180,
  * colour 0xA0000000), the sprite (0x004BE458), and for a car with
  * [0x595011] set one more quad of another sprite (0x004BE50B, flags 0x80),
- * which is counted among the other draws and not kept.
+ * kept as the car's second image (see v3d_sprite_t). The sprite's flags come
+ * from sub_004BAC60 by [sprite+0x2C] & 3: 0x80 (0x004BACEA), 0x2180
+ * (0x004BACDC, with the vertex alpha it sets from [sprite+0x2C] >> 3 << 27)
+ * or 0x2280 (0x004BACA6), with the light bit of sub_004B9BA0 - the brief's
+ * 0x80/0x100 alpha and 0x200 additive. The 3D view does not decode them: it
+ * draws each sprite with the blend state the hook saw on its draw (D3DBLEND
+ * source and destination), as d3d_metal.m maps it, and multiplies the image
+ * by the colour d3ddll gave its vertices. Seen (work/t6/r5): cars, peds and
+ * objects alike come blended 5/6 (SRCALPHA, INVSRCALPHA) at a vertex alpha
+ * of 1, which spr_solid draws as solid.
+ *
+ * What the 3D pass makes of them (gta2_view3d_spr.h): a car is a box on the
+ * game's own corners, a ped or any other object an upright quad facing the
+ * camera. No decal: no sprite type or field was found that the game draws
+ * lying on the ground apart from the rest (every sprite is drawn flat, seen
+ * from above, by this one function), so objects stand up, as logged.
  */
 #import <Metal/Metal.h>
 #include <mach/mach.h>
@@ -67,6 +86,7 @@
 #include "gta2_view3d_cam.h"
 #include "gta2_view3d_map.h"
 #include "gta2_view3d_shaders.metal.h"
+#include "gta2_view3d_spr.h"
 
 #define GAME_VA 0x005EB4FCu                  /* nonzero in a game */
 
@@ -92,23 +112,38 @@ void gta2_view3d_toggle(void) {
 
 /* ---- what moves: the sprites of a frame ---- */
 typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 3 decal */
-                 uint16_t atlas_rect[4]; float uv[4][2]; uint32_t flags; float shade; int blend; } v3d_sprite_t;
+                 uint16_t atlas_rect[4]; float uv[4][2]; uint32_t flags; float shade[4]; int blend;
+                 float corner[4][3]; float part[4]; uint16_t over_rect[4]; float over_uv[4][2]; float over_shade[4]; } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_DECAL };
 /* flags: the image is mirrored on screen (the game's corners map it with the
- * other handedness); the draw uses the colour key; a car's second image is
- * composited over it (V3D_OVERLAID: sub_004BE060 draws a second quad on the
- * same corners, 0x004BE466..0x004BE50B, when [0x595011] is set: a sprite
- * from sub_0044B0C0(car+8), remapped by the car's colours, turned into a
- * texture by sub_004C2BA0, the car's deltas - damage, doors, lights. It is
- * copied over the body's rect where it shows, so a car is one rect as the
- * game shows it; the body's shade applies to both, while the game draws the
- * second unlit). atlas_rect: x, y, w, h in the atlas. The atlas outside a
+ * other handedness); the draw uses the colour key; a car has a second image
+ * (V3D_OVERLAID: sub_004BE060 draws a second quad on the same corners,
+ * 0x004BE466..0x004BE50B, when [0x595011] is set: a sprite from
+ * sub_0044B0C0(car+8), remapped by the car's colours, turned into a texture
+ * by sub_004C2BA0, the car's deltas - damage, doors, lights). It has its own
+ * rect (over_rect, over_uv) and its own shade, drawn over the body's top:
+ * the game draws it with flags 0x80 alone (0x004BE506), without the light
+ * bit the body takes from sub_004B9BA0 ([0x67358C] unless [sprite+0x2C] & 4),
+ * and the top-down check read it at 1.000 where the bodies were 0.50..0.67
+ * (work/t6/r2): composited under the body's shade it would be that much too
+ * dark. atlas_rect: x, y, w, h in the atlas. The atlas outside a
  * frame's atlas_rects holds stale texels of earlier frames (it is never
  * cleared, nor the texel gaps between rects): sample inside atlas_rect only,
  * nearest or half a texel in. uv: the atlas's
  * coordinates (0..1) of the game's texture corners top-left, top-right,
  * bottom-right, bottom-left of the image. blend: 0 opaque, else the draw's
- * D3DBLEND source | destination << 8. shade: the corners' mean colour, 0..1. */
+ * D3DBLEND source | destination << 8. shade: the corners' mean colour (r, g,
+ * b, a), 0..1, as d3ddll lit them; over_shade: the second image's.
+ * corner: the world corners (blocks) the game puts the image's corners
+ * top-left, top-right, bottom-right, bottom-left on, read at the draw:
+ * [[sprite+4]+0x0C + 8k], x and y in Q14 (sub_004BBD40 writes them,
+ * 0x004BBE55..0x004BBEBE; sub_004BE060 projects them at 0x004BE17C..
+ * 0x004BE1E5 through sub_004BA4D0, onto the vertices 0x66FE18 + 0x20k, whose
+ * UVs sub_004B9BC0 sets top-left, top-right, bottom-right, bottom-left), at
+ * the sprite's z rounded as sub_004B9C70 does it: (z + 0x80) & ~0xFF.
+ * part: the image's part that shows (s0, t0, s1, t1, fractions along the
+ * corners 0 to 1 and 0 to 3): the box of a car and the upright quad of the
+ * rest stand on it, not on the image's see-through margins (opaque_part). */
 #define V3D_MIRRORED 1u
 #define V3D_KEYED 2u
 #define V3D_OVERLAID 4u
@@ -157,6 +192,7 @@ static void tint_take(void) {
     g_tint_sum[0] = g_tint_sum[1] = g_tint_sum[2] = 0, g_tint_n = 0;
 }
 static v3d_sprite_t g_pend;                          /* the sprite called last */
+static uint32_t g_pend_va;                           /* ...its guest address */
 static int g_body = -1;                                 /* its entry in g_spr, -1 none */
 static float g_body_xy[2];                           /* its quad's first corner on the screen */
 static surf_t *g_over_tex;                           /* a car's second quad, being drawn */
@@ -179,7 +215,7 @@ static int check_on(void) {
 
 static int kind_of_type(uint32_t t) {
     static int said_user, said_unknown, said_decal;
-    if (!said_decal) said_decal = 1, fprintf(stderr, "[3d] kind: no field tells a decal from an object; decals are drawn as objects\n");
+    if (!said_decal) said_decal = 1, fprintf(stderr, "[3d] kind: no field tells a decal from an object; no decal kind, every object stands upright\n");
     switch (t) {
     case 2: return K_CAR;
     case 3: return K_PED;
@@ -195,6 +231,28 @@ static int kind_of_type(uint32_t t) {
 }
 
 static float minf3(float a, float b, float c) { return fminf(a, fminf(b, c)); }
+static void mean_rgba(const rvert_t *a, const rvert_t *b, const rvert_t *c, float o[4]) {
+    o[0] = (a->r + b->r + c->r) / 3, o[1] = (a->g + b->g + c->g) / 3, o[2] = (a->b + b->b + c->b) / 3, o[3] = (a->a + b->a + c->a) / 3;
+}
+static int g_spr_bilinear;                           /* the sprites' filter, from their draws */
+/* Each kind's blend states, as the hook saw them on the draws, said once each (the game's flags: see the file comment). */
+static void blend_note(const v3d_sprite_t *s) {
+    static int seen[4][8], said_more;
+    static const char *names[4] = { "an object", "a car", "a ped", "a decal" };
+    for (int i = 0; i < 8; i++) {
+        if (seen[s->kind][i] == s->blend + 1) return;
+        if (seen[s->kind][i]) continue;
+        seen[s->kind][i] = s->blend + 1;
+        if (s->blend) fprintf(stderr, "[3d] sprites: %s drawn blended %d/%d (D3DBLEND source/destination), vertex alpha %.2f\n",
+                              names[s->kind], s->blend & 0xFF, s->blend >> 8, s->shade[3]);
+        else fprintf(stderr, "[3d] sprites: %s drawn without blending\n", names[s->kind]);
+        return;
+    }
+    if (!said_more) said_more = 1, fprintf(stderr, "[3d] sprites: more than 8 blend states for %s\n", names[s->kind]);
+}
+static void corner_check(const v3d_sprite_t *s, const rvert_t *a, const rvert_t *b, const rvert_t *c);
+static void over_note(const v3d_sprite_t *s);
+static int topdown_on(void);
 static float maxf3(float a, float b, float c) { return fmaxf(a, fmaxf(b, c)); }
 
 /* The sprite's quad, its first triangle: three corners of an axis-aligned
@@ -231,61 +289,126 @@ static void trace_edge(const rstate_t *st, const rvert_t *a, const rvert_t *b, c
             W, H, a->x, a->y, b->x, b->y, c->x, c->y, a->u, a->v, b->u, b->v, c->u, c->v);
 }
 
-static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
-    surf_t *t = st->tex;
-    texrect_t r = tex_rect(t, a, b, c);
-    int x0 = r.x0, y0 = r.y0, w = r.w, h = r.h;
-    float u0 = r.u0, u1 = r.u1, v0 = r.v0, v1 = r.v1;
-    trace_edge(st, a, b, c);
-    if (w <= 0 || h <= 0) { g_ck_noimg++; return; }
-    if (g_full) { g_ck_skipped++; return; }
-    if (g_ax + w > ATLAS) g_ax = 0, g_ay += g_arow + 1, g_arow = 0;   /* a texel apart: no bleeding between them */
-    if (w > ATLAS || g_ay + h > ATLAS || g_nspr == MAX_SPRITES) { g_full = 1, g_ck_skipped++; return; }
-    if (hle_metal_copy_texels(t, x0, y0, w, h, g_atlas, g_ax, g_ay)) {
+/* The part of an image that shows (see v3d_sprite_t), from the texture's
+ * texels as d3d_raster_prepare cached them for this draw (argb, and keyed:
+ * the colour key's), shown as the atlas copy shows them: not keyed, alpha
+ * at least half. The whole image when the cache is not this draw's (said
+ * once) or nothing shows. */
+static void opaque_part(const surf_t *t, const texrect_t *r, float f[4]) {
+    f[0] = f[1] = 0, f[2] = f[3] = 1;
+    if (!t->argb || t->argb_gen != t->gen || t->argb_w != t->w || t->argb_h != t->h) {
         static int said;
-        if (!said) said = 1, fprintf(stderr, "[3d] capture: a sprite's texels could not be copied (%dx%d at %d,%d of %dx%d); left out\n",
-                                     w, h, x0, y0, t->w, t->h);
-        g_ck_copyfail++;
+        if (!said) said = 1, fprintf(stderr, "[3d] sprites: a texture's texels are not at hand; its sprite stands on the whole image\n");
         return;
     }
-    g_body = g_nspr, g_body_xy[0] = a->x, g_body_xy[1] = a->y;
-    v3d_sprite_t *s = &g_spr[g_nspr++];
-    *s = g_pend;
-    s->atlas_rect[0] = (uint16_t)g_ax, s->atlas_rect[1] = (uint16_t)g_ay, s->atlas_rect[2] = (uint16_t)w, s->atlas_rect[3] = (uint16_t)h;
-    float au0 = ((float)g_ax + u0 * (float)t->w - (float)x0) / ATLAS, au1 = ((float)g_ax + u1 * (float)t->w - (float)x0) / ATLAS;
-    float av0 = ((float)g_ay + v0 * (float)t->h - (float)y0) / ATLAS, av1 = ((float)g_ay + v1 * (float)t->h - (float)y0) / ATLAS;
-    s->uv[0][0] = au0, s->uv[0][1] = av0, s->uv[1][0] = au1, s->uv[1][1] = av0;
-    s->uv[2][0] = au1, s->uv[2][1] = av1, s->uv[3][0] = au0, s->uv[3][1] = av1;
-    float ds = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
-    float dt = (b->u - a->u) * (c->v - a->v) - (b->v - a->v) * (c->u - a->u);
-    s->flags = (ds * dt < 0 ? V3D_MIRRORED : 0) | (st->colorkey ? V3D_KEYED : 0);
-    s->shade = (a->r + a->g + a->b + b->r + b->g + b->b + c->r + c->g + c->b) / 9.0f;
-    s->blend = st->blend ? (st->srcblend | st->dstblend << 8) : 0;
+    int x0 = r->w, y0 = r->h, x1 = -1, y1 = -1;
+    for (int y = 0; y < r->h; y++)
+        for (int x = 0; x < r->w; x++) {
+            size_t i = (size_t)(r->y0 + y) * (size_t)t->w + (size_t)(r->x0 + x);
+            if ((t->keyed && t->keyed[i]) || t->argb[i] >> 24 < 0x80) continue;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    if (x1 < 0) return;
+    /* texel edges to fractions of the UVs' span (the game's corners carry u0..u1, v0..v1) */
+    float U0 = r->u0 * (float)t->w - (float)r->x0, U1 = r->u1 * (float)t->w - (float)r->x0;
+    float V0 = r->v0 * (float)t->h - (float)r->y0, V1 = r->v1 * (float)t->h - (float)r->y0;
+    if (U1 - U0 < 1e-3f || V1 - V0 < 1e-3f) return;
+    f[0] = fmaxf(0, ((float)x0 - U0) / (U1 - U0)), f[2] = fminf(1, ((float)x1 + 1 - U0) / (U1 - U0));
+    f[1] = fmaxf(0, ((float)y0 - V0) / (V1 - V0)), f[3] = fminf(1, ((float)y1 + 1 - V0) / (V1 - V0));
+}
+
+/* A quad's texels, from its first triangle, into the atlas at the next free
+ * place: its rect there and the atlas UVs of the image's corners top-left,
+ * top-right, bottom-right, bottom-left. 0 ok; -1 no image, -2 the atlas is
+ * full, -3 the copy failed (each counted). */
+static int atlas_put(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c, uint16_t rect[4], float uv[4][2]) {
+    surf_t *t = st->tex;
+    texrect_t r = tex_rect(t, a, b, c);
+    int w = r.w, h = r.h;
+    if (w <= 0 || h <= 0) { g_ck_noimg++; return -1; }
+    if (g_full) { g_ck_skipped++; return -2; }
+    if (g_ax + w > ATLAS) g_ax = 0, g_ay += g_arow + 1, g_arow = 0;   /* a texel apart: no bleeding between them */
+    if (w > ATLAS || g_ay + h > ATLAS) { g_full = 1, g_ck_skipped++; return -2; }
+    if (hle_metal_copy_texels(t, r.x0, r.y0, w, h, g_atlas, g_ax, g_ay)) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] capture: a sprite's texels could not be copied (%dx%d at %d,%d of %dx%d); left out\n",
+                                     w, h, r.x0, r.y0, t->w, t->h);
+        g_ck_copyfail++;
+        return -3;
+    }
+    rect[0] = (uint16_t)g_ax, rect[1] = (uint16_t)g_ay, rect[2] = (uint16_t)w, rect[3] = (uint16_t)h;
+    float au0 = ((float)g_ax + r.u0 * (float)t->w - (float)r.x0) / ATLAS, au1 = ((float)g_ax + r.u1 * (float)t->w - (float)r.x0) / ATLAS;
+    float av0 = ((float)g_ay + r.v0 * (float)t->h - (float)r.y0) / ATLAS, av1 = ((float)g_ay + r.v1 * (float)t->h - (float)r.y0) / ATLAS;
+    uv[0][0] = au0, uv[0][1] = av0, uv[1][0] = au1, uv[1][1] = av0;
+    uv[2][0] = au1, uv[2][1] = av1, uv[3][0] = au0, uv[3][1] = av1;
     g_ax += w + 1;
     if (h > g_arow) g_arow = h;
     g_used_px += (uint64_t)w * (uint64_t)h;
+    return 0;
+}
+
+static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
+    trace_edge(st, a, b, c);
+    if (g_nspr == MAX_SPRITES) { g_full = 1, g_ck_skipped++; return; }
+    v3d_sprite_t *s = &g_spr[g_nspr];
+    *s = g_pend;
+    if (atlas_put(st, a, b, c, s->atlas_rect, s->uv) != 0) return;
+    g_body = g_nspr++, g_body_xy[0] = a->x, g_body_xy[1] = a->y;
+    texrect_t r = tex_rect(st->tex, a, b, c);
+    opaque_part(st->tex, &r, s->part);
+    float ds = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
+    float dt = (b->u - a->u) * (c->v - a->v) - (b->v - a->v) * (c->u - a->u);
+    s->flags = (ds * dt < 0 ? V3D_MIRRORED : 0) | (st->colorkey ? V3D_KEYED : 0);
+    mean_rgba(a, b, c, s->shade);
+    s->blend = st->blend ? (st->srcblend | st->dstblend << 8) : 0;
+    blend_note(s);
+    uint32_t shape = MEM32(g_pend_va + 4);           /* the corners: see v3d_sprite_t */
+    float z = (float)(((int32_t)MEM32(g_pend_va + 0x1C) + 0x80) & ~0xFF) / 16384.0f;
+    for (int k = 0; k < 4; k++) {
+        s->corner[k][0] = (float)(int32_t)MEM32(shape + 0x0C + 8u * (uint32_t)k) / 16384.0f;
+        s->corner[k][1] = (float)(int32_t)MEM32(shape + 0x10 + 8u * (uint32_t)k) / 16384.0f;
+        s->corner[k][2] = z;
+    }
+    g_spr_bilinear = st->bilinear;
+    corner_check(s, a, b, c);
     g_ck_kind[s->kind]++;
 }
 
-/* A car's second quad, on the body's corners: its texels over the body's rect. */
+/* A car's second quad, on the body's corners: its own rect in the atlas and its own shade (see v3d_sprite_t). */
 static void capture_over(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
     v3d_sprite_t *s = &g_spr[g_body];
-    texrect_t r = tex_rect(st->tex, a, b, c);
-    if (r.w != s->atlas_rect[2] || r.h != s->atlas_rect[3]) {
-        static int said;
-        if (!said) said = 1, fprintf(stderr, "[3d] capture: a car's second image is %dx%d, its body %dx%d; left out\n", r.w, r.h,
-                                     s->atlas_rect[2], s->atlas_rect[3]);
-        g_ck_over_lost++;
-        return;
-    }
-    if (hle_metal_copy_texels_over(st->tex, r.x0, r.y0, r.w, r.h, g_atlas, s->atlas_rect[0], s->atlas_rect[1])) {
-        static int said;
-        if (!said) said = 1, fprintf(stderr, "[3d] capture: a car's second image could not be copied; left out\n");
-        g_ck_over_lost++;
-        return;
-    }
+    if (atlas_put(st, a, b, c, s->over_rect, s->over_uv) != 0) { g_ck_over_lost++; return; }
     s->flags |= V3D_OVERLAID;
+    mean_rgba(a, b, c, s->over_shade);
+    over_note(s);
     g_ck_over++;
+}
+
+/* A triangle drawn inside a sprite's call: what it is, the capture done
+ * (the image's texels into the atlas, a car's second image over them). */
+enum { R_SHADOW, R_IMAGE, R_IMAGE2, R_OVER, R_OVER2, R_OTHER };
+static int sprite_tri(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
+    if (hle_metal_is_sprite_shadow(st, a, b, c)) { g_ck_shadows++; return R_SHADOW; }
+    if (g_state == 1 && st->tex) {
+        g_pend_tex = st->tex, g_state = 2;
+        capture(st, a, b, c);
+        return R_IMAGE;
+    }
+    if (g_state == 2 && st->tex == g_pend_tex) { g_state = 3; return R_IMAGE2; }   /* the quad's other half */
+    /* A car's second quad (0x004BE50B): another texture on the body's corners
+     * (the same vertices, 0x66FE18), once the body is in the atlas. */
+    if (g_state == 3 && g_body >= 0 && g_spr[g_body].kind == K_CAR && st->tex && st->tex != g_pend_tex &&
+        a->x == g_body_xy[0] && a->y == g_body_xy[1]) {
+        g_over_tex = st->tex, g_state = 4;
+        capture_over(st, a, b, c);
+        return R_OVER;
+    }
+    if (g_state == 4 && st->tex == g_over_tex) { g_state = 5; return R_OVER2; }  /* its other half */
+    g_ck_other++;
+    return R_OTHER;
 }
 
 /* Every triangle of the world phase: none is drawn (1). */
@@ -311,23 +434,7 @@ static int tri_hook(const void *vst, const void *va, const void *vb, const void 
         if (!tile_overlay(st, a, b, c)) tint_note(a, b, c);
         return !g_dump_frame;
     }
-    if (hle_metal_is_sprite_shadow(st, a, b, c)) { g_ck_shadows++; return 1; }
-    if (g_state == 1 && st->tex) {
-        g_pend_tex = st->tex, g_state = 2;
-        capture(st, a, b, c);
-        return 1;
-    }
-    if (g_state == 2 && st->tex == g_pend_tex) { g_state = 3; return 1; }   /* the quad's other half */
-    /* A car's second quad (0x004BE50B): another texture on the body's corners
-     * (the same vertices, 0x66FE18), once the body is in the atlas. */
-    if (g_state == 3 && g_body >= 0 && g_spr[g_body].kind == K_CAR && st->tex && st->tex != g_pend_tex &&
-        a->x == g_body_xy[0] && a->y == g_body_xy[1]) {
-        g_over_tex = st->tex, g_state = 4;
-        capture_over(st, a, b, c);
-        return 1;
-    }
-    if (g_state == 4 && st->tex == g_over_tex) { g_state = 5; return 1; }  /* its other half */
-    g_ck_other++;
+    sprite_tri(st, a, b, c);                         /* the 3D pass draws what was captured */
     return 1;
 }
 
@@ -483,7 +590,11 @@ static MTLCullMode g_cull = MTLCullModeBack;         /* GTA2_3D_CULL=front|none:
 static id<MTLRenderPipelineState> g_pp[2][2];        /* [check: with the class target][alpha test] */
 static id<MTLRenderPipelineState> g_mask_pp, g_shade_pp;
 static id<MTLComputePipelineState> g_cmp_pp;
-static id<MTLDepthStencilState> g_ds_on, g_ds_off;
+static id<MTLDepthStencilState> g_ds_on, g_ds_off, g_ds_test;   /* test and write; neither; test only */
+static id<MTLRenderPipelineState> g_spr_pp[2];       /* what moves, solid: [check: with the class target] */
+static id<MTLFunction> g_spr_vs, g_spr_bfs;          /* ...blended: a pipeline per blend state the game uses, made as met */
+#define SPR_BLENDS 8
+static struct { int used, key; id<MTLRenderPipelineState> p; } g_spr_bp[SPR_BLENDS];   /* p nil: could not be made */
 static id<MTLSamplerState> g_smp[2][2];              /* [bilinear][mipmapped] */
 static id<MTLTexture> g_depth, g_ck_color, g_ck_id, g_ck_depth, g_ck_shade, g_ck_shade_b;
 static int g_city = 0;                               /* 1 made, -1 could not be */
@@ -713,6 +824,59 @@ static void tiles_update(void) {
 }
 
 /* ---- pipelines ---- */
+/* D3DBLEND to Metal, as d3d_metal.m maps the game's own draws. */
+static MTLBlendFactor blend_factor(int f) {
+    switch (f) {
+    case 1: return MTLBlendFactorZero;
+    case 3: return MTLBlendFactorSourceColor;
+    case 4: return MTLBlendFactorOneMinusSourceColor;
+    case 5: return MTLBlendFactorSourceAlpha;
+    case 6: return MTLBlendFactorOneMinusSourceAlpha;
+    case 7: return MTLBlendFactorDestinationAlpha;
+    case 8: return MTLBlendFactorOneMinusDestinationAlpha;
+    case 9: return MTLBlendFactorDestinationColor;
+    case 10: return MTLBlendFactorOneMinusDestinationColor;
+    case 11: return MTLBlendFactorSourceAlphaSaturated;
+    default: return MTLBlendFactorOne;
+    }
+}
+/* A pipeline for what moves: solid (blend 0) or with the game's blend state (D3DBLEND src | dst << 8). */
+static id<MTLRenderPipelineState> make_spp(id<MTLDevice> dev, id<MTLFunction> v, id<MTLFunction> f, int check, int blend) {
+    MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
+    d.vertexFunction = v, d.fragmentFunction = f;
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    if (check) d.colorAttachments[1].pixelFormat = MTLPixelFormatR8Uint;
+    d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    if (blend) {
+        int src = blend & 0xFF, dst = blend >> 8 & 0xFF;
+        MTLBlendFactor s = blend_factor(src), t = blend_factor(dst);
+        if (src == 12) s = MTLBlendFactorSourceAlpha, t = MTLBlendFactorOneMinusSourceAlpha;   /* BOTHSRCALPHA */
+        if (src == 13) s = MTLBlendFactorOneMinusSourceAlpha, t = MTLBlendFactorSourceAlpha;   /* BOTHINVSRCALPHA */
+        d.colorAttachments[0].blendingEnabled = YES;
+        d.colorAttachments[0].sourceRGBBlendFactor = d.colorAttachments[0].sourceAlphaBlendFactor = s;
+        d.colorAttachments[0].destinationRGBBlendFactor = d.colorAttachments[0].destinationAlphaBlendFactor = t;
+    }
+    NSError *err = nil;
+    id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+    if (!p) fprintf(stderr, "[3d] pipeline %s (blend %d/%d): %s\n", f.name.UTF8String, blend & 0xFF, blend >> 8,
+                    err ? err.localizedDescription.UTF8String : "?");
+    [d release];
+    return p;
+}
+/* The blended pipeline for the game's blend state, nil if it cannot be made (said once). */
+static id<MTLRenderPipelineState> spr_blend_pp(int blend) {
+    for (int i = 0; i < SPR_BLENDS; i++) if (g_spr_bp[i].used && g_spr_bp[i].key == blend) return g_spr_bp[i].p;
+    for (int i = 0; i < SPR_BLENDS; i++) {
+        if (g_spr_bp[i].used) continue;
+        g_spr_bp[i].used = 1, g_spr_bp[i].key = blend;   /* tried once: a failure is not tried again each frame */
+        g_spr_bp[i].p = make_spp(g_spr_vs.device, g_spr_vs, g_spr_bfs, 0, blend);
+        if (g_spr_bp[i].p) return g_spr_bp[i].p;
+        break;
+    }
+    static int said;
+    if (!said) said = 1, fprintf(stderr, "[3d] sprites: no pipeline for blend %d/%d; those sprites are left out\n", blend & 0xFF, blend >> 8);
+    return nil;
+}
 static id<MTLRenderPipelineState> make_pp(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *vs, NSString *fs, int check, int mask) {
     MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
     id<MTLFunction> v = [lib newFunctionWithName:vs], f = [lib newFunctionWithName:fs];
@@ -749,6 +913,12 @@ static int city_init(void) {
         g_pp[1][1] = make_pp(dev, lib, @"v3d_vs", @"v3d_fs_id_alpha", 1, 0);
         g_mask_pp = make_pp(dev, lib, @"v3d_mask_vs", @"v3d_mask_fs", 1, 1);
         g_shade_pp = make_pp(dev, lib, @"v3d_shade_vs", @"v3d_shade_fs", 0, 2);
+        g_spr_vs = [lib newFunctionWithName:@"v3d_spr_vs"], g_spr_bfs = [lib newFunctionWithName:@"v3d_spr_fs_blend"];
+        for (int c = 0; c < 2; c++) {
+            id<MTLFunction> f = [lib newFunctionWithName:c ? @"v3d_spr_fs_id" : @"v3d_spr_fs"];
+            g_spr_pp[c] = g_spr_vs && f ? make_spp(dev, g_spr_vs, f, c, 0) : nil;
+            [f release];
+        }
         id<MTLFunction> k = [lib newFunctionWithName:@"v3d_cmp"];
         g_cmp_pp = k ? [dev newComputePipelineStateWithFunction:k error:&err] : nil;
         [k release], [lib release];
@@ -757,6 +927,8 @@ static int city_init(void) {
         g_ds_on = [dev newDepthStencilStateWithDescriptor:dd];
         dd.depthCompareFunction = MTLCompareFunctionAlways, dd.depthWriteEnabled = NO;
         g_ds_off = [dev newDepthStencilStateWithDescriptor:dd];
+        dd.depthCompareFunction = MTLCompareFunctionLess;
+        g_ds_test = [dev newDepthStencilStateWithDescriptor:dd];
         [dd release];
         for (int b = 0; b < 2; b++)
             for (int m = 0; m < 2; m++) {
@@ -769,7 +941,8 @@ static int city_init(void) {
             }
     }
     for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) if (!g_pp[i][j]) return -1;
-    if (!g_mask_pp || !g_shade_pp || !g_cmp_pp || !g_ds_on || !g_ds_off) return -1;
+    if (!g_mask_pp || !g_shade_pp || !g_cmp_pp || !g_ds_on || !g_ds_off || !g_ds_test) return -1;
+    if (!g_spr_pp[0] || !g_spr_pp[1] || !g_spr_bfs) return -1;   /* what moves cannot be drawn: the world stays 2D */
     g_city = 1;
     return 0;
 }
@@ -873,6 +1046,124 @@ static void draw_city(id<MTLRenderCommandEncoder> e, int check, const float vp[1
     }
 }
 
+/* ---- what moves: the frame's captured sprites, drawn after the city ----
+ * A car is a box on the game's corners, a ped or another object an upright
+ * quad facing the camera (gta2_view3d_spr.h). The solid ones are drawn with
+ * the depth written, the cars' shadows and the blended ones (the game's
+ * blend state, far to near) over them, tested but not written. */
+static v3d_svert_t *g_sv;                            /* the frame's sprite vertices, grown as needed */
+static size_t g_sv_cap;
+static v3d_svert_t *sv_room(size_t n) {
+    if (n <= g_sv_cap) return g_sv;
+    free(g_sv);
+    g_sv_cap = n + n / 2 + 64;
+    g_sv = malloc(sizeof *g_sv * g_sv_cap);
+    if (!g_sv) g_sv_cap = 0;
+    return g_sv;
+}
+/* Where a sprite's image may be sampled: its texels, half a texel in. */
+static void rect_of(const uint16_t a[4], float r[4]) {
+    r[0] = ((float)a[0] + 0.5f) / ATLAS, r[1] = ((float)a[1] + 0.5f) / ATLAS;
+    r[2] = ((float)(a[0] + a[2]) - 0.5f) / ATLAS, r[3] = ((float)(a[1] + a[3]) - 0.5f) / ATLAS;
+}
+static void spr_rect(const v3d_sprite_t *s, float r[4]) { rect_of(s->atlas_rect, r); }
+/* The box's sides take the image's outermost texels: the game's UVs are 0.3 of a texel in (sub_004B9BC0's 0.3), half a texel more. */
+#define SIDE_BORDER (0.5f / ATLAS)
+#define SHADOW_GROW 0.08f                            /* blocks */
+/* A car's second image: its own quad on the same corners, lift blocks over the plane at height h (the game draws it after the body, on the same vertices). */
+static int over_geom(v3d_svert_t *o, const v3d_sprite_t *s, float h, float lift, uint32_t info) {
+    if (!(s->flags & V3D_OVERLAID)) return 0;
+    float c[4][3], rect[4];
+    for (int k = 0; k < 4; k++) c[k][0] = s->corner[k][0], c[k][1] = s->corner[k][1], c[k][2] = s->corner[k][2] + h + lift;
+    rect_of(s->over_rect, rect);
+    return v3d_spr_box(o, c, 0, s->over_uv, rect, s->over_shade, 0, info);
+}
+#define SPR_VERTS (V3D_BOX_VERTS + 6)                 /* the most a sprite takes: a car's box and its second image */
+static int spr_geom(v3d_svert_t *o, const v3d_sprite_t *s, const float right[2]) {
+    float rect[4], c[4][3], uv[4][2];
+    spr_rect(s, rect);
+    v3d_spr_part(s->corner, s->uv, s->part, c, uv);
+    if (s->kind == K_CAR) {
+        int n = v3d_spr_box(o, c, V3D_CAR_HEIGHT, uv, rect, s->shade, SIDE_BORDER, 0);
+        return n + over_geom(o + n, s, V3D_CAR_HEIGHT, 0.005f, 0);
+    }
+    float w = (s->part[2] - s->part[0]) * (float)s->atlas_rect[2] / V3D_PX_PER_BLOCK;
+    float h = (s->part[3] - s->part[1]) * (float)s->atlas_rect[3] / V3D_PX_PER_BLOCK;
+    return v3d_spr_billboard(o, s->pos, w, h, right, (s->flags & V3D_MIRRORED) != 0, uv, rect, s->shade, 0);
+}
+/* Drawn solid (the depth written, the box's faces hiding each other): no
+ * blend, or the game's alpha blend (SRCALPHA, INVSRCALPHA) at a vertex alpha
+ * of 1, which on the atlas's texels (opaque, or cut to alpha 0) gives the
+ * same picture. */
+static int spr_solid(const v3d_sprite_t *s) { return !s->blend || (s->blend == (5 | 6 << 8) && s->shade[3] >= 0.999f); }
+typedef struct { float d; int i; } spr_far_t;
+static int far_first(const void *a, const void *b) {
+    float x = ((const spr_far_t *)a)->d, y = ((const spr_far_t *)b)->d;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], const float eye[3], const v3d_uni_t *u) {
+    if (!g_nspr || !g_atlas) return;
+    static int said_h;
+    if (!said_h) said_h = 1, fprintf(stderr, "[3d] sprites: a car is a box %.1f block high, an approximation (the game keeps no height for it); "
+                                     "people and objects stand upright facing the camera\n", V3D_CAR_HEIGHT);
+    float right[2] = { view[0], view[4] }, rl = hypotf(right[0], right[1]);   /* the view's x row: the camera's right */
+    if (rl < 1e-4f) right[0] = 1, right[1] = 0;
+    else right[0] /= rl, right[1] /= rl;
+    int ncar = 0;
+    for (int i = 0; i < g_nspr; i++) ncar += g_spr[i].kind == K_CAR;
+    v3d_svert_t *o = sv_room((size_t)g_nspr * SPR_VERTS + (size_t)ncar * 6), *p = o;
+    if (!o) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] sprites: no memory for their vertices; left out\n");
+        return;
+    }
+    static spr_far_t far[MAX_SPRITES];
+    static int start[MAX_SPRITES + 1];
+    int nb = 0;
+    for (int i = 0; i < g_nspr; i++)
+        if (spr_solid(&g_spr[i])) p += spr_geom(p, &g_spr[i], right);
+        else far[nb].d = hypotf(hypotf(g_spr[i].pos[0] - eye[0], g_spr[i].pos[1] - eye[1]), g_spr[i].pos[2] - eye[2]), far[nb++].i = i;
+    int nsolid = (int)(p - o);
+    static const float shadow[4] = { 0, 0, 0, 0.35f };   /* the cars' (Task 6: alpha 0.35), a little past the box so that it shows */
+    for (int i = 0; i < g_nspr; i++)
+        if (g_spr[i].kind == K_CAR) {
+            float c[4][3], uv[4][2];
+            v3d_spr_part(g_spr[i].corner, g_spr[i].uv, g_spr[i].part, c, uv);
+            p += v3d_spr_ground(p, c, c[0][2] + 0.01f, SHADOW_GROW, shadow, 0);
+        }
+    int nshadow = (int)(p - o) - nsolid;
+    qsort(far, (size_t)nb, sizeof far[0], far_first);
+    for (int k = 0; k < nb; k++) start[k] = (int)(p - o), p += spr_geom(p, &g_spr[far[k].i], right);
+    start[nb] = (int)(p - o);
+    if (p == o) return;
+    id<MTLBuffer> vb = [g_atlas.device newBufferWithBytes:o length:sizeof *o * (size_t)(p - o) options:MTLResourceStorageModeShared];
+    if (!vb) return;
+    [e setCullMode:MTLCullModeNone];
+    [e setVertexBuffer:vb offset:0 atIndex:0];
+    [e setVertexBytes:u length:sizeof *u atIndex:1];
+    [e setFragmentBytes:u length:sizeof *u atIndex:0];
+    [e setFragmentTexture:g_atlas atIndex:0];
+    [e setFragmentSamplerState:g_smp[g_spr_bilinear != 0][0] atIndex:0];
+    if (nsolid) {
+        [e setRenderPipelineState:g_spr_pp[0]];
+        [e setDepthStencilState:g_ds_on];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:(NSUInteger)nsolid];
+    }
+    [e setDepthStencilState:g_ds_test];
+    id<MTLRenderPipelineState> sp = nshadow ? spr_blend_pp(5 | 6 << 8) : nil;   /* SRCALPHA, INVSRCALPHA */
+    if (sp) {
+        [e setRenderPipelineState:sp];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)nsolid vertexCount:(NSUInteger)nshadow];
+    }
+    for (int k = 0; k < nb; k++) {
+        id<MTLRenderPipelineState> bp = spr_blend_pp(g_spr[far[k].i].blend);
+        if (!bp) continue;
+        [e setRenderPipelineState:bp];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)start[k] vertexCount:(NSUInteger)(start[k + 1] - start[k])];
+    }
+    [vb release];
+}
+
 /* The tiles' upload and mip levels, before the first pass that samples them. */
 static void tiles_blit(id<MTLCommandBuffer> c) {
     if (!g_tiles_mips || !g_tiles || !g_tiles_stage) return;
@@ -899,11 +1190,19 @@ static void tiles_blit(id<MTLCommandBuffer> c) {
  * dimmed) as PPMs, twice a run: 15 s and 40 s after the check's first
  * frame, or at GTA2_3D_TOPDOWN_DUMP_AT=a,b seconds. */
 #define TD_EVERY 10
-#define TD_CLASSES 21
+#define TD_CLASSES 22                                 /* 0 none, 1..20 the faces, 21 a car's top */
 #define MAX_MASK 16384
 static float g_mask[MAX_MASK][3][2];
 static int g_nmask, g_mask_lost;
+/* The cars compared, in the game's order among the masked triangles: car
+ * spr is drawn after the first mask_at of them, so that what the game drew
+ * last at a pixel is what the check keeps there. */
+#define MAX_TD_CARS 512
+static struct { int spr, mask_at; } g_td_cars[MAX_TD_CARS];
+static int g_ntd_cars;
 #define TD_WORDS (2 + TD_CLASSES * 5)
+#define TD_CAR 21
+static uint64_t g_td_ncars;
 static uint64_t g_td_acc[TD_WORDS], g_td_checks;   /* added from completion handlers (atomic) */
 static uint32_t g_td_t0, g_td_frames;
 static int g_td_dumps;
@@ -915,6 +1214,68 @@ static float g_shade_b[MAX_SHADE / 4][3][5];         /* ...and the blended ones,
 static int g_nshade, g_nshade_b, g_shade_lost;
 static uint64_t g_td_cut[2][2][2];                    /* [wall][blend][colour key] tile triangles */
 static uint64_t g_td_over, g_td_opaque, g_td_keyed;   /* tile-phase triangles: see-through overlays, opaque, blended but solid */
+/* GTA2_3D_CHECK=topdown, what moves: the corners read against the quad the
+ * game drew (their projection by sub_004BA4D0: sx = [cam+0x70] + (x - camx)
+ * * S / d, sy likewise from +0x74 and y, d = 8 - z + camz, as
+ * topdown_matrix; the first triangle's vertices are the quad's 0, 1, 2), a
+ * car's second image's shade against its body's, and the cars' place. */
+static double g_cc_err, g_cc_sum;
+static uint64_t g_cc_n;
+static double g_os_sum[2][4], g_os_dmax;
+static uint64_t g_os_n;
+static double g_cz[3], g_cfoot[2];                   /* cars: z min, max, sum; footprint over image / 64, sum of w and h ratios */
+static uint64_t g_cz_n;
+static void corner_check(const v3d_sprite_t *s, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
+    uint32_t cam = MEM32(RENDER_CAM_VA);
+    if (!topdown_on() || !cam) return;
+    float cx = (float)(int32_t)MEM32(cam + 0x98) / 16384.0f, cy = (float)(int32_t)MEM32(cam + 0x9C) / 16384.0f;
+    float cz = (float)(int32_t)MEM32(cam + 0xA0) / 16384.0f, S = (float)(int32_t)MEM32(cam + 0x60) / 16384.0f;
+    float ox = (float)MEM32(cam + 0x70), oy = (float)MEM32(cam + 0x74);
+    const rvert_t *v[3] = { a, b, c };
+    for (int k = 0; k < 3; k++) {
+        float d = 8.0f - s->corner[k][2] + cz;
+        float sx = ox + (s->corner[k][0] - cx) * S / d, sy = oy + (s->corner[k][1] - cy) * S / d;
+        double e = fmax(fabs(sx - v[k]->x), fabs(sy - v[k]->y));
+        g_cc_sum += e;
+        if (e > g_cc_err) g_cc_err = e;
+    }
+    g_cc_n++;
+    if (s->kind != K_CAR) return;
+    float z = s->pos[2];
+    if (!g_cz_n || z < g_cz[0]) g_cz[0] = z;
+    if (!g_cz_n || z > g_cz[1]) g_cz[1] = z;
+    g_cz[2] += z;
+    float w = hypotf(s->corner[1][0] - s->corner[0][0], s->corner[1][1] - s->corner[0][1]);
+    float h = hypotf(s->corner[3][0] - s->corner[0][0], s->corner[3][1] - s->corner[0][1]);
+    g_cfoot[0] += w * V3D_PX_PER_BLOCK / (float)s->atlas_rect[2], g_cfoot[1] += h * V3D_PX_PER_BLOCK / (float)s->atlas_rect[3];
+    g_cz_n++;
+}
+static void over_note(const v3d_sprite_t *s) {
+    if (!topdown_on()) return;
+    for (int i = 0; i < 4; i++) {
+        g_os_sum[0][i] += s->shade[i], g_os_sum[1][i] += s->over_shade[i];
+        if (i < 3 && fabs(s->shade[i] - s->over_shade[i]) > g_os_dmax) g_os_dmax = fabs(s->shade[i] - s->over_shade[i]);
+    }
+    g_os_n++;
+}
+static void sprite_report(void) {
+    if (g_cc_n)
+        fprintf(stderr, "[3d] topdown sprites: the game's corners, projected, land on its quads' vertices within %.3f px (mean %.3f, %llu quads)\n",
+                g_cc_err, g_cc_sum / (3.0 * (double)g_cc_n), (unsigned long long)g_cc_n);
+    if (g_cz_n)
+        fprintf(stderr, "[3d] topdown sprites: cars' z %.3f..%.3f (mean %.3f); footprint over image / 64: %.3f x %.3f (%llu cars)\n", g_cz[0],
+                g_cz[1], g_cz[2] / (double)g_cz_n, g_cfoot[0] / (double)g_cz_n, g_cfoot[1] / (double)g_cz_n, (unsigned long long)g_cz_n);
+    if (g_os_n) {
+        double n = (double)g_os_n;
+        fprintf(stderr, "[3d] topdown sprites: cars' second images: their shade %.3f %.3f %.3f a %.3f, their bodies' %.3f %.3f %.3f a %.3f "
+                "(mean of %llu; largest channel difference %.3f)\n", g_os_sum[1][0] / n, g_os_sum[1][1] / n, g_os_sum[1][2] / n,
+                g_os_sum[1][3] / n, g_os_sum[0][0] / n, g_os_sum[0][1] / n, g_os_sum[0][2] / n, g_os_sum[0][3] / n,
+                (unsigned long long)g_os_n, g_os_dmax);
+    }
+    g_cc_err = g_cc_sum = 0, g_cc_n = 0, g_cz_n = 0, g_os_n = 0, g_os_dmax = 0;
+    memset(g_cz, 0, sizeof g_cz), memset(g_cfoot, 0, sizeof g_cfoot), memset(g_os_sum, 0, sizeof g_os_sum);
+}
+
 static int tri_hook_topdown(const void *vst, const void *va, const void *vb, const void *vc) {
     const rstate_t *st = vst;
     const rvert_t *v[3] = { va, vb, vc };
@@ -947,6 +1308,18 @@ static int tri_hook_topdown(const void *vst, const void *va, const void *vb, con
         if (b) g_nshade_b++; else g_nshade++;
         return 0;
     }
+    /* A sprite's: captured as for the 3D view, and drawn in 2D. A car's image
+     * and its second one are compared (its top, drawn by the 3D's own code);
+     * the rest is masked: the shadow (the 3D has its own), a ped or an
+     * object (upright in the 3D, nothing a picture from above can match). */
+    int r = sprite_tri(st, v[0], v[1], v[2]);
+    int car = g_body >= 0 && g_spr[g_body].kind == K_CAR;
+    if (car && r == R_IMAGE) {
+        if (g_ntd_cars < MAX_TD_CARS) g_td_cars[g_ntd_cars].spr = g_body, g_td_cars[g_ntd_cars++].mask_at = g_nmask;
+        else g_mask_lost++;
+        return 0;
+    }
+    if (car && (r == R_IMAGE2 || r == R_OVER || r == R_OVER2)) return 0;
     if (g_nmask == MAX_MASK) { g_mask_lost++; return 0; }
     for (int i = 0; i < 3; i++) g_mask[g_nmask][i][0] = v[i]->x, g_mask[g_nmask][i][1] = v[i]->y;
     g_nmask++;
@@ -988,7 +1361,7 @@ static void td_dump(id<MTLCommandBuffer> c, id<MTLTexture> color, int n) {
                 const __fp16 *sh = ps + 4 * i;               /* R G B A */
                 uint8_t b[3], rgb[3];                        /* the 3D picture lit by the game's shade, B G R */
                 for (int j = 0; j < 3; j++) {
-                    float v = (float)b3[j] * (float)sh[2 - j];
+                    float v = (float)b3[j] * (pi[i] == 64 ? 1.0f : (float)sh[2 - j]);   /* a car's top: lit by its own shade */
                     b[j] = (uint8_t)(v > 255 ? 255 : v < 0 ? 0 : v + 0.5f);
                 }
                 if (k == 0) rgb[0] = a[2], rgb[1] = a[1], rgb[2] = a[0];
@@ -997,7 +1370,7 @@ static void td_dump(id<MTLCommandBuffer> c, id<MTLTexture> color, int n) {
                     int d = 0;
                     for (int j = 0; j < 3; j++) d |= abs((int)a[j] - (int)b[j]) > 24;
                     if (pi[i] == 255) rgb[0] = 0, rgb[1] = 0, rgb[2] = 160;
-                    else if ((float)sh[3] < 0.5f) rgb[0] = 255, rgb[1] = 230, rgb[2] = 0;
+                    else if (pi[i] != 64 && (float)sh[3] < 0.5f) rgb[0] = 255, rgb[1] = 230, rgb[2] = 0;
                     else if (pi[i] == 0) rgb[0] = 255, rgb[1] = 0, rgb[2] = 255;
                     else if (d) rgb[0] = 255, rgb[1] = 0, rgb[2] = 0;
                     else rgb[0] = a[2] / 3, rgb[1] = a[1] / 3, rgb[2] = a[0] / 3;
@@ -1036,7 +1409,7 @@ static void td_report(void) {
                      px ? 100.0 * (double)z[0] / (double)px : 0.0, z[0] ? 100.0 * (double)z[1] / (double)z[0] : 0.0);
     const uint64_t *l0 = a + 2 + 1 * 5;                      /* lid, light 0 */
     double s0 = l0[0] ? (double)l0[2] / (double)l0[0] : 0;
-    for (int k = 1; k < TD_CLASSES && n < (int)sizeof line - 160; k++) {
+    for (int k = 1; k < TD_CAR && n < (int)sizeof line - 160; k++) {
         const uint64_t *q = a + 2 + k * 5;
         if (!q[0] || q[0] * 1000 < px) continue;             /* under 0.1% of the picture: left out of the line */
         double sh = (double)q[2] / (double)q[0];
@@ -1046,6 +1419,13 @@ static void td_report(void) {
                       (double)q[4] / (double)q[0]);
     }
     fprintf(stderr, "%s\n", line);
+    const uint64_t *q = a + 2 + TD_CAR * 5;
+    fprintf(stderr, "[3d] topdown cars: their tops %.2f%% of the picture, %.2f%% of those pixels differ by > 24/255 (luma game %.1f 3D %.1f; "
+            "%llu car tops drawn in the compared frames)\n", px ? 100.0 * (double)q[0] / (double)px : 0.0,
+            q[0] ? 100.0 * (double)q[1] / (double)q[0] : 0.0, q[0] ? (double)q[3] / (double)q[0] : 0.0, q[0] ? (double)q[4] / (double)q[0] : 0.0,
+            (unsigned long long)g_td_ncars);
+    g_td_ncars = 0;
+    sprite_report();
     fprintf(stderr, "[3d] topdown: the game's tile triangles: %llu opaque, %llu blended with solid vertices (their light not taken as the shade), %llu see-through "
             "overlays (shadows, light pools) masked\n", (unsigned long long)g_td_opaque, (unsigned long long)g_td_keyed,
             (unsigned long long)g_td_over);
@@ -1089,20 +1469,52 @@ static void topdown_check(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     float eye[3] = { cam[0], cam[1], 8.0f + cam[2] };
     uniforms(&u, vp, eye, 0, 0);                             /* unlit: the game's own lighting is applied in v3d_cmp */
     draw_city(e, 1, vp, eye, 0, &u);
-    if (g_nmask) {                                           /* the sprites' pixels: not compared */
-        [e setRenderPipelineState:g_mask_pp];
-        [e setDepthStencilState:g_ds_off];
-        [e setCullMode:MTLCullModeNone];
-        float size[2] = { (float)color.width, (float)color.height };
-        size_t bytes = sizeof(float) * 6 * (size_t)g_nmask;
-        id<MTLBuffer> mb = [color.device newBufferWithBytes:g_mask length:bytes options:MTLResourceStorageModeShared];
-        if (mb) {
+    /* The masked triangles (not compared) and the cars' tops, in the game's
+     * order. A car's top is the 3D view's own geometry (v3d_spr_box, the
+     * game's corners and UVs) at the plane the game draws it at, its z (the
+     * 3D box stands V3D_CAR_HEIGHT above it), a thousandth of a block up so
+     * that the road under it does not hide it; lit by its own shade. */
+    id<MTLBuffer> mb = g_nmask ? [color.device newBufferWithBytes:g_mask length:sizeof(float) * 6 * (size_t)g_nmask
+                                                          options:MTLResourceStorageModeShared] : nil;
+    v3d_svert_t *cv = g_ntd_cars && g_atlas ? sv_room((size_t)g_ntd_cars * 12) : NULL;
+    static int cstart[MAX_TD_CARS + 1];
+    int nv = 0;
+    for (int i = 0; cv && i < g_ntd_cars; i++) {           /* a car's top, then its second image over it */
+        const v3d_sprite_t *sp = &g_spr[g_td_cars[i].spr];
+        float c[4][3], uv[4][2], rect[4];
+        v3d_spr_part(sp->corner, sp->uv, sp->part, c, uv);
+        for (int k = 0; k < 4; k++) c[k][2] += 0.001f;
+        spr_rect(sp, rect);
+        cstart[i] = nv;
+        nv += v3d_spr_box(cv + nv, c, 0, uv, rect, sp->shade, 0, 64);
+        nv += over_geom(cv + nv, sp, 0, 0.002f, 64);
+    }
+    cstart[g_ntd_cars] = nv;
+    id<MTLBuffer> cb = cv ? [color.device newBufferWithBytes:cv length:sizeof *cv * (size_t)nv options:MTLResourceStorageModeShared] : nil;
+    float size[2] = { (float)color.width, (float)color.height };
+    [e setCullMode:MTLCullModeNone];
+    for (int i = 0, m = 0; i <= g_ntd_cars; i++) {
+        int upto = i < g_ntd_cars ? g_td_cars[i].mask_at : g_nmask;
+        if (upto > m && mb) {
+            [e setRenderPipelineState:g_mask_pp];
+            [e setDepthStencilState:g_ds_off];
             [e setVertexBuffer:mb offset:0 atIndex:0];
             [e setVertexBytes:size length:sizeof size atIndex:1];
-            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:(NSUInteger)g_nmask * 3];
-            [mb release];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)m * 3 vertexCount:(NSUInteger)(upto - m) * 3];
         }
+        m = upto;
+        if (i == g_ntd_cars || !cb) continue;
+        [e setRenderPipelineState:g_spr_pp[1]];
+        [e setDepthStencilState:g_ds_test];
+        [e setVertexBuffer:cb offset:0 atIndex:0];
+        [e setVertexBytes:&u length:sizeof u atIndex:1];
+        [e setFragmentBytes:&u length:sizeof u atIndex:0];
+        [e setFragmentTexture:g_atlas atIndex:0];
+        [e setFragmentSamplerState:g_smp[g_spr_bilinear != 0][0] atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)cstart[i] vertexCount:(NSUInteger)(cstart[i + 1] - cstart[i])];
     }
+    [mb release], [cb release];
+    g_td_ncars += (uint64_t)g_ntd_cars;
     [e endEncoding];
     /* The game's lighting: its tile triangles, with their vertex colours, in its order. */
     /* Two of them: the opaque tiles' and the blended tiles'. The compare takes the blended one where the
@@ -1213,6 +1625,7 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
         v3d_uni_t u;
         uniforms(&u, vp, g_cam.eye, 1, 1);
         draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
+        draw_sprites(e, view, g_cam.eye, &u);
     }
     [e endEncoding];
 }
@@ -1241,6 +1654,7 @@ static void city_free(void) {
     [g_ck_color release], [g_ck_id release], [g_ck_depth release], [g_ck_shade release], [g_ck_shade_b release];
     g_ck_color = g_ck_id = g_ck_depth = g_ck_shade = g_ck_shade_b = nil;
     memset(&g_cam, 0, sizeof g_cam), g_cam_t = 0;
+    free(g_sv), g_sv = NULL, g_sv_cap = 0;
 }
 
 void gta2_view3d_draw_begin(void) {
@@ -1269,11 +1683,6 @@ void gta2_view3d_draw_begin(void) {
     tint_take();
     if (!city_ready()) return;                       /* no map or no tiles (said once): the world stays 2D */
     if (getenv("GTA2_3D_CULL")) g_cull = !strcmp(getenv("GTA2_3D_CULL"), "front") ? MTLCullModeFront : MTLCullModeNone;
-    if (topdown_on()) {                              /* the check: everything drawn in 2D, the sprites' triangles noted */
-        g_nmask = g_nshade = g_nshade_b = 0, g_state = 0, g_phase = 1;
-        hle_metal_tri_hook = tri_hook_topdown;
-        return;
-    }
     if (!g_atlas) {
         id<MTLDevice> dev = (id<MTLDevice>)hle_metal_device();
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -1292,6 +1701,11 @@ void gta2_view3d_draw_begin(void) {
         dump_chosen = 1, g_dump_frame = 1;
     g_nspr = 0, g_state = 0, g_ax = g_ay = g_arow = g_full = 0, g_used_px = 0;
     g_phase = 1;
+    if (topdown_on()) {                              /* the check: everything drawn in 2D, the sprites captured and noted */
+        g_nmask = g_nshade = g_nshade_b = g_ntd_cars = 0, g_dump_frame = 0;
+        hle_metal_tri_hook = tri_hook_topdown;
+        return;
+    }
     hle_metal_tri_hook = tri_hook;
 }
 
@@ -1329,6 +1743,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     for (int i = 0; i < 3; i++) g_pend.pos[i] = (float)(int32_t)MEM32(spr + 0x14 + 4 * (uint32_t)i) / 16384.0f;
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));
     g_pend.kind = kind_of_type(type);
+    g_pend_va = spr;
     g_pend_tex = g_over_tex = NULL, g_body = -1;
     g_ck_calls++, g_ck_types[type <= 8 ? type : 9]++;
     if (g_tr == 1 && g_tr_lines++ < 1500)

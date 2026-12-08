@@ -22,6 +22,16 @@
  * draw the game's tile triangles with their vertex colours (the game's
  * lighting, pixel by pixel); v3d_cmp compares the game's own picture with
  * the 3D one lit by it, by class.
+ *
+ * What moves (v3d_spr_*): v3d_svert_t of gta2_view3d_spr.h. The image comes
+ * from the atlas, clamped to its rect, times the game's shade of the sprite
+ * (col); V3D_SPR_FLAT (0x100) is untextured (a car's shadow), V3D_SPR_SIDE
+ * (0x200) a box's side, which looks into the image (bits 10-11) for the
+ * first texel that shows, up to 32. v3d_spr_fs is
+ * the solid draw (the colour key's texels cut), v3d_spr_fs_blend the
+ * blended one (the game's blend state on the pipeline; its fog thins it),
+ * v3d_spr_fs_id the top-down check's, writing class info & 0xFF (64: a
+ * car's top, compared without the tiles' shade: its own is in col).
  */
 #ifndef GTA2_VIEW3D_SHADERS_METAL_H
 #define GTA2_VIEW3D_SHADERS_METAL_H
@@ -87,8 +97,48 @@ static const char *k_v3d_src =
 "    SO o; o.pos = float4(p.x / size.x * 2 - 1, 1 - p.y / size.y * 2, 0, 1); o.c = float3(a.c); return o;\n"
 "}\n"
 "fragment float4 v3d_shade_fs(SO in [[stage_in]]) { return float4(in.c, 1); }\n"
+/* What moves. */
+"struct SPV { packed_float3 p; packed_float2 uv; packed_float4 rect; packed_float4 col; uint info; };\n"
+"struct SPO { float4 pos [[position]]; float2 uv; float4 rect [[flat]]; float4 col; float dist; uint info [[flat]]; };\n"
+"vertex SPO v3d_spr_vs(uint vid [[vertex_id]], const device SPV *v [[buffer(0)]], constant U &u [[buffer(1)]]) {\n"
+"    SPV a = v[vid]; float3 p = float3(a.p);\n"
+"    SPO o; o.pos = u.vp * float4(p, 1); o.uv = float2(a.uv); o.rect = float4(a.rect); o.col = float4(a.col);\n"
+"    o.dist = distance(p, u.eye.xyz); o.info = a.info; return o;\n"
+"}\n"
+"static float4 spr_tex(SPO in, texture2d<float> t, sampler s) {\n"
+"    if ((in.info & 0x100u) != 0u) return float4(1);\n"
+"    float4 x = t.sample(s, clamp(in.uv, in.rect.xy, in.rect.zw));\n"
+"    if ((in.info & 0x200u) == 0u || x.a >= 0.5f) return x;\n"
+"    uint d = (in.info >> 10) & 3u;\n"
+"    float2 step = float2(d == 0u ? 1.0f : d == 1u ? -1.0f : 0.0f, d == 2u ? 1.0f : d == 3u ? -1.0f : 0.0f) /\n"
+"                  float2(t.get_width(), t.get_height());\n"
+"    float2 uv = in.uv;\n"
+"    for (int i = 0; i < 32; i++) {\n"
+"        uv += step;\n"
+"        if (any(uv < in.rect.xy) || any(uv > in.rect.zw)) break;\n"
+"        x = t.sample(s, uv);\n"
+"        if (x.a >= 0.5f) return x;\n"
+"    }\n"
+"    return x;\n"
+"}\n"
+"static float spr_fog(SPO in, constant U &u) { return u.fog.z > 0 ? saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)) : 0.0f; }\n"
+"fragment float4 v3d_spr_fs(SPO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float4 x = spr_tex(in, t, s);\n"
+"    if (x.a < 0.5f) discard_fragment();\n"
+"    return float4(mix(x.rgb * in.col.rgb, u.sky.rgb, spr_fog(in, u)), 1);\n"
+"}\n"
+"fragment float4 v3d_spr_fs_blend(SPO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float4 x = spr_tex(in, t, s);\n"
+"    if (x.a < 0.5f / 255.0f) discard_fragment();\n"
+"    float4 c = x * in.col; c.a *= 1 - spr_fog(in, u); return c;\n"
+"}\n"
+"fragment FO v3d_spr_fs_id(SPO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float4 x = spr_tex(in, t, s);\n"
+"    if (x.a < 0.5f) discard_fragment();\n"
+"    FO o; o.c = float4(x.rgb * in.col.rgb, 1); o.id = in.info & 0xFFu; return o;\n"
+"}\n"
 /* c[0]: pixels masked; c[1]: pixels where the game drew no tile; then per
- * class k (0..20), 5 words: pixels, pixels differing by more than 24/255 in
+ * class k (0..20, 21 a car's top), 5 words: pixels, pixels differing by more than 24/255 in
  * a channel, and sums (0..255 a pixel) of the game's shade's luminance, of
  * the game's picture's and of the 3D one's (unlit, times the game's shade). */
 "kernel void v3d_cmp(texture2d<float, access::read> a [[texture(0)]], texture2d<float, access::read> b [[texture(1)]],\n"
@@ -99,9 +149,10 @@ static const char *k_v3d_src =
 "    uint k = id.read(g).r;\n"
 "    if (k == 255u) { atomic_fetch_add_explicit(&c[0], 1u, memory_order_relaxed); return; }\n"
 "    float4 s = sh.read(g), sb = shb.read(g);\n"
-"    if (sb.a >= 0.5f && ((k & 32u) != 0u || s.a < 0.5f)) s = sb;\n"
+"    if (k == 64u) s = float4(1);\n"
+"    else if (sb.a >= 0.5f && ((k & 32u) != 0u || s.a < 0.5f)) s = sb;\n"
 "    if (s.a < 0.5f) { atomic_fetch_add_explicit(&c[1], 1u, memory_order_relaxed); return; }\n"
-"    k = min(k & 31u, 20u);\n"
+"    k = k == 64u ? 21u : min(k & 31u, 20u);\n"
 "    float3 x = a.read(g).rgb, y = saturate(b.read(g).rgb * s.rgb);\n"
 "    bool d = any(abs(x - y) * 255.0f > 24.5f);\n"
 "    const float3 w = float3(0.299f, 0.587f, 0.114f);\n"

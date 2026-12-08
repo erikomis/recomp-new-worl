@@ -154,6 +154,7 @@ if(APPLE)
             src/macos/gta2_view3d.m
             src/macos/gta2_view3d_map.c
             src/macos/gta2_view3d_cam.c
+            src/macos/gta2_view3d_spr.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
@@ -253,6 +254,11 @@ if(APPLE)
             target_include_directories(gta2_view3d_cam_test PRIVATE src/macos)
             target_link_libraries(gta2_view3d_cam_test PRIVATE m)
             add_test(NAME gta2_view3d_cam COMMAND gta2_view3d_cam_test)
+            # GTA2 in 3D's cars, people and objects as geometry: pure C.
+            add_executable(gta2_view3d_spr_test tests/gta2_view3d_spr_test.c src/macos/gta2_view3d_spr.c)
+            target_include_directories(gta2_view3d_spr_test PRIVATE src/macos)
+            target_link_libraries(gta2_view3d_spr_test PRIVATE m)
+            add_test(NAME gta2_view3d_spr COMMAND gta2_view3d_spr_test)
             add_test(NAME gta2_hd_pack COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_hd_pack.py")
             add_test(NAME gta2_replay_compare COMMAND "${Python3_EXECUTABLE}"
