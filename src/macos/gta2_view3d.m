@@ -90,6 +90,7 @@
 #include "gta2_view3d_map.h"
 #include "gta2_view3d_shaders.metal.h"
 #include "gta2_view3d_spr.h"
+#include "gta2_view3d_tiles.h"
 
 #define GAME_VA 0x005EB4FCu                  /* nonzero in a game */
 
@@ -589,7 +590,28 @@ typedef struct { float vp[16]; float eye[4], fog[4], sky[4], lid[4], side[4], mi
  * readings' middles, held fixed: left 1.0, right 0.7, top 0.6, bottom 0.75. */
 static float g_lid_light[4] = { 1.0f, 0.87f, 0.73f, 0.60f };
 static float g_side_shade[4] = { 1.0f, 0.7f, 0.6f, 0.75f };   /* left, right, top, bottom */
-static const float k_sky[3] = { 0.48f, 0.55f, 0.62f };      /* the fog's colour until the level's ambient gives it (Task 9) */
+static const float k_sky[3] = { 0.48f, 0.55f, 0.62f };      /* the fog's colour by day: the level's ambient scales it */
+/* The sky's and the fog's colour now: k_sky times the scene's ambient light
+ * (gta2_lighting.c's gta2_light_ambient: d3ddll's [0xE10838] over 255, set
+ * from the level's ambient each frame while lighting is on), so a night
+ * level's fog is as dark as its unlit streets. */
+extern float gta2_light_ambient(void);
+/* gta2_hd.c: the HD pack on; a tile's scale in it (0 none); its image, if the
+ * pack's indices are the tile's (1; 0 none, -1 refused). */
+extern int gta2_hd_on(void);
+extern int gta2_hd_tile_scale(uint32_t tile);
+extern int gta2_hd_tile_image(uint32_t tile, const uint8_t idx[64 * 64], int *side, const uint8_t **rgba);
+static float g_sky[3] = { 0.48f, 0.55f, 0.62f };
+static void sky_update(void) {
+    float a = gta2_light_ambient();
+    for (int i = 0; i < 3; i++) g_sky[i] = k_sky[i] * a;
+    static float said = -1;
+    if (fabsf(a - said) > 0.02f) {
+        said = a;
+        fprintf(stderr, "[3d] sky: the scene's ambient %.2f (d3ddll's [0xE10838] %.0f of 255): sky and fog %.3f %.3f %.3f\n",
+                a, a * 255.0f, g_sky[0], g_sky[1], g_sky[2]);
+    }
+}
 
 typedef struct { uint64_t hash; int have; id<MTLBuffer> vb; uint32_t nopaque, none, nalpha; } chunk_t;   /* opaque, flat one-sided, flat both sides: the vertices in that order */
 static chunk_t g_ch[NCHUNK];
@@ -603,6 +625,17 @@ static id<MTLTexture> g_tiles;                       /* 64x64 x 1024, BGRA8, mip
 static uint32_t g_tiles_key[5];                      /* style, TILE, PALX, PPAL, level it was made from */
 static int g_tiles_mips;                             /* its upload and mip levels to be made, in the next pass */
 static id<MTLTexture> g_tiles_stage;                 /* ...from here (shared) */
+/* An HD pack's tiles (gta2_hd.c), when one is on and has tiles of the style
+ * in memory: a second array of g_hd_n slices, g_hd_side square, mipmapped;
+ * g_hd_slice[tile] is the tile's slice + 1 (0: the original's). The vertex
+ * shader takes that table at buffer 3. */
+static id<MTLTexture> g_tiles_hd, g_tiles_hd_stage;
+static int g_hd_n, g_hd_side;
+static uint16_t g_hd_slice[V3D_TILES];
+/* The game's tile animation (gta2_view3d_tiles.h): the tile each map tile is
+ * drawn as this frame, read from [[0x670684]+0x40] at the frame's start; the
+ * vertex shader takes it at buffer 2. */
+static uint16_t g_anim[V3D_TILES];
 static MTLCullMode g_cull = MTLCullModeBack;         /* GTA2_3D_CULL=front|none: a diagnostic of the winding */
 static id<MTLRenderPipelineState> g_pp[2][2];        /* [check: with the class target][alpha test] */
 static id<MTLRenderPipelineState> g_mask_pp, g_shade_pp;
@@ -769,7 +802,11 @@ static void map_update(void) {
 }
 
 /* ---- the tiles ---- */
-static void tiles_free(void) { [g_tiles release], g_tiles = nil, memset(g_tiles_key, 0, sizeof g_tiles_key); }
+static void tiles_free(void) {
+    [g_tiles release], g_tiles = nil, memset(g_tiles_key, 0, sizeof g_tiles_key);
+    [g_tiles_hd release], g_tiles_hd = nil, [g_tiles_hd_stage release], g_tiles_hd_stage = nil;
+    g_hd_n = g_hd_side = 0, memset(g_hd_slice, 0, sizeof g_hd_slice);
+}
 /* n bytes of guest memory at va, checked (a page not mapped is not read): 0 ok. */
 static int guest_read(uint32_t va, void *out, size_t n) {
     mach_vm_size_t got = 0;
@@ -806,6 +843,31 @@ static void tiles_update(void) {
     MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
     sd.textureType = MTLTextureType2DArray, sd.arrayLength = 1024, sd.usage = MTLTextureUsageShaderRead, sd.storageMode = MTLStorageModeShared;
     id<MTLTexture> st = [dev newTextureWithDescriptor:sd];
+    /* The HD pack's tiles of this style, if one is on: their count and largest scale first, for the array's size. */
+    double hd_t0 = now_s();
+    int hd_max = 0, hd_want = 0, hd_got = 0, hd_refused = 0;
+    id<MTLTexture> hst = nil;
+    uint8_t *hd_px = NULL, *idx = NULL;
+    if (gta2_hd_on()) {
+        for (uint32_t t = 0; t < ntiles; t++) {
+            int k = gta2_hd_tile_scale(t);
+            if (k) hd_want++, hd_max = k > hd_max ? k : hd_max;
+        }
+        g_hd_side = v3d_hd_side(hd_max);
+        if (hd_want && g_hd_side) {
+            MTLTextureDescriptor *hd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                          width:g_hd_side height:g_hd_side mipmapped:NO];
+            hd.textureType = MTLTextureType2DArray, hd.arrayLength = (NSUInteger)hd_want;
+            hd.usage = MTLTextureUsageShaderRead, hd.storageMode = MTLStorageModeShared;
+            hst = [dev newTextureWithDescriptor:hd];
+            hd_px = malloc((size_t)g_hd_side * g_hd_side * 4), idx = malloc(64 * 64);
+            if (!hst || !hd_px || !idx) {
+                fprintf(stderr, "[3d] HD tiles: no room for %d tiles of %dx%d; the 3D view draws the style's own tiles\n",
+                        hd_want, g_hd_side, g_hd_side);
+                [hst release], hst = nil;
+            }
+        }
+    }
     uint8_t *page = malloc(65536), *ppage = malloc(65536), *rgba = malloc(64 * 64 * 4), pal[256][4];
     int bad_pages = 0, bad_pal = 0;
     int page_ok = 0, ppage_ok = 0;
@@ -829,21 +891,75 @@ static void tiles_update(void) {
                 const uint8_t *src = page + (px & 0xFFFFu);
                 for (int y = 0; y < 64; y++)
                     for (int x = 0; x < 64; x++) memcpy(rgba + 4 * (y * 64 + x), pal[src[y * 256 + x]], 4);
+                if (hst) {                                    /* the pack's image, if its indices are this tile's */
+                    for (int y = 0; y < 64; y++) memcpy(idx + y * 64, src + y * 256, 64);
+                    int side = 0; const uint8_t *img = NULL;
+                    int r = gta2_hd_tile_image(t, idx, &side, &img);
+                    if (r > 0 && hd_got < hd_want) {
+                        v3d_hd_texels(img, side, idx, g_hd_side, hd_px);
+                        [hst replaceRegion:MTLRegionMake2D(0, 0, g_hd_side, g_hd_side) mipmapLevel:0 slice:(NSUInteger)hd_got
+                                 withBytes:hd_px bytesPerRow:(NSUInteger)g_hd_side * 4 bytesPerImage:(NSUInteger)g_hd_side * g_hd_side * 4];
+                        g_hd_slice[t] = (uint16_t)(++hd_got);
+                    } else if (r < 0) hd_refused++;
+                }
             }
         }
         [st replaceRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0 slice:t withBytes:rgba bytesPerRow:256 bytesPerImage:64 * 64 * 4];
     }
     free(ppage);
-    free(page), free(rgba);
-    if (!st) { tiles_free(); fprintf(stderr, "[3d] tiles: no staging texture; no city, the world is drawn in 2D\n"); return; }
+    free(page), free(rgba), free(hd_px), free(idx);
+    if (!st) { [hst release], tiles_free(); fprintf(stderr, "[3d] tiles: no staging texture; no city, the world is drawn in 2D\n"); return; }
     [g_tiles_stage release];
     g_tiles_stage = st, g_tiles_mips = 1;
     memcpy(g_tiles_key, key, sizeof key);
     char name[64];
     fprintf(stderr, "[3d] tiles: %u of the style's tiles for %s (%u physical palettes; %d pages and %d palettes unreadable)\n", ntiles,
             level_name(name, sizeof name), npal, bad_pages, bad_pal);
-    static int said_hd;
-    if (!said_hd) said_hd = 1, fprintf(stderr, "[3d] HD tiles not used yet\n");
+    if (hst && hd_got) {                              /* the HD array: private, mipmapped, filled from hst in the next pass */
+        MTLTextureDescriptor *hd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:g_hd_side height:g_hd_side mipmapped:YES];
+        hd.textureType = MTLTextureType2DArray, hd.arrayLength = (NSUInteger)hd_got;
+        hd.usage = MTLTextureUsageShaderRead, hd.storageMode = MTLStorageModePrivate;
+        g_tiles_hd = [dev newTextureWithDescriptor:hd];
+    }
+    if (g_tiles_hd) {
+        g_tiles_hd_stage = hst, hst = nil, g_hd_n = hd_got;
+        fprintf(stderr, "[3d] HD tiles: %d of the pack's %d tiles of this style in a %dx%d array (%.0f MB with its mip levels); "
+                "%d refused (the pack's indices are not the tile's), %.0f ms\n", hd_got, hd_want, g_hd_side, g_hd_side,
+                (double)hd_got * g_hd_side * g_hd_side * 4 * 4 / 3 / 1048576.0, hd_refused, (now_s() - hd_t0) * 1000.0);
+    } else {
+        memset(g_hd_slice, 0, sizeof g_hd_slice), g_hd_n = g_hd_side = 0;
+        if (hst || hd_want)
+            fprintf(stderr, "[3d] HD tiles: none of the pack's %d tiles of this style taken (%d refused: the pack's indices are not "
+                    "the tile's); the 3D view draws the style's own tiles\n", hd_want, hd_refused);
+        else {
+            static int said_hd;
+            if (!said_hd) said_hd = 1, fprintf(stderr, "[3d] HD tiles: %s; the 3D view draws the style's own tiles\n",
+                                               gta2_hd_on() ? "the HD pack has no tiles of this style" : "no HD pack on");
+        }
+    }
+    [hst release];
+}
+
+/* The tile animation's state at the frame's start (gta2_view3d_tiles.h): the
+ * style's table [[0x670684]+0x40], 1024 words, read whole. */
+static void anim_update(void) {
+    uint32_t style = MEM32(STYLE_VA), tab = style ? MEM32(style + 0x40) : 0;
+    uint16_t game[V3D_TILES];
+    int bad = 0, n = -1;
+    if (tab && guest_read(tab, game, sizeof game) == 0) n = v3d_tile_remap(game, g_anim, &bad);
+    if (n < 0) {
+        for (int t = 0; t < V3D_TILES; t++) g_anim[t] = (uint16_t)t;
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] animated tiles shown still (no table at [[0x670684]+0x40]: style %08X, table %08X)\n",
+                                     style, tab);
+        return;
+    }
+    static int said_on, said_bad;
+    if (n && !said_on)
+        said_on = 1, fprintf(stderr, "[3d] animated tiles: %d of the map's tiles drawn as another now, from the game's table "
+                             "[[0x670684]+0x40] (sub_004BF770)\n", n);
+    if (bad && !said_bad) said_bad = 1, fprintf(stderr, "[3d] animated tiles: %d entries past tile 1023 in the game's table, drawn as themselves\n", bad);
 }
 
 /* ---- pipelines ---- */
@@ -1036,7 +1152,7 @@ static void uniforms(v3d_uni_t *u, const float vp[16], const float eye[3], int f
     memcpy(u->vp, vp, sizeof u->vp);
     u->eye[0] = eye[0], u->eye[1] = eye[1], u->eye[2] = eye[2];
     u->fog[0] = FOG_START, u->fog[1] = FOG_END, u->fog[2] = fog ? 1.0f : 0.0f;
-    u->sky[0] = k_sky[0], u->sky[1] = k_sky[1], u->sky[2] = k_sky[2], u->sky[3] = 1;
+    u->sky[0] = g_sky[0], u->sky[1] = g_sky[1], u->sky[2] = g_sky[2], u->sky[3] = 1;
     for (int i = 0; i < 4; i++) u->lid[i] = lit ? g_lid_light[i] : 1, u->side[i] = lit ? g_side_shade[i] : 1;
     for (int i = 0; i < 3; i++) u->tint[i] = lit ? g_tint[i] : 1;
     u->tint[3] = 1;
@@ -1052,7 +1168,10 @@ static void draw_city(id<MTLRenderCommandEncoder> e, int check, const float vp[1
     [e setFrontFacingWinding:MTLWindingClockwise];
     [e setVertexBytes:u length:sizeof *u atIndex:1];
     [e setFragmentBytes:u length:sizeof *u atIndex:0];
+    [e setVertexBytes:g_anim length:sizeof g_anim atIndex:2];
+    [e setVertexBytes:g_hd_slice length:sizeof g_hd_slice atIndex:3];
     [e setFragmentTexture:g_tiles atIndex:0];
+    [e setFragmentTexture:g_tiles_hd ? g_tiles_hd : g_tiles atIndex:1];   /* no HD: the shader never samples it */
     [e setFragmentSamplerState:g_smp[g_tile_bilinear != 0][!check] atIndex:0];
     uint8_t vis[NCHUNK];
     g_drawn_chunks = 0;
@@ -1227,6 +1346,14 @@ static void tiles_blit(id<MTLCommandBuffer> c) {
     [b generateMipmapsForTexture:g_tiles];
     [b endEncoding];
     [g_tiles_stage release], g_tiles_stage = nil, g_tiles_mips = 0;
+    if (g_tiles_hd && g_tiles_hd_stage) {
+        b = [c blitCommandEncoder];
+        [b copyFromTexture:g_tiles_hd_stage sourceSlice:0 sourceLevel:0 toTexture:g_tiles_hd destinationSlice:0 destinationLevel:0
+                sliceCount:(NSUInteger)g_hd_n levelCount:1];
+        [b generateMipmapsForTexture:g_tiles_hd];
+        [b endEncoding];
+    }
+    [g_tiles_hd_stage release], g_tiles_hd_stage = nil;
 }
 
 /* ---- GTA2_3D_CHECK=topdown: the 3D city through the game's projection, against its own picture ----
@@ -2172,7 +2299,7 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
     pd.colorAttachments[0].texture = color;
     pd.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pd.colorAttachments[0].clearColor = MTLClearColorMake(k_sky[0], k_sky[1], k_sky[2], 1);
+    pd.colorAttachments[0].clearColor = MTLClearColorMake(g_sky[0], g_sky[1], g_sky[2], 1);
     pd.colorAttachments[0].storeAction = MTLStoreActionStore;
     pd.depthAttachment.texture = g_depth;
     pd.depthAttachment.loadAction = MTLLoadActionClear, pd.depthAttachment.clearDepth = 1.0;
@@ -2249,6 +2376,7 @@ void gta2_view3d_draw_begin(void) {
     g_city_live = 1;
     map_update();
     tiles_update();
+    if (g_tiles) anim_update(), sky_update();
     tint_take();
     if (!city_ready()) return;                       /* no map or no tiles (said once): the world stays 2D */
     if (getenv("GTA2_3D_CULL")) g_cull = !strcmp(getenv("GTA2_3D_CULL"), "front") ? MTLCullModeFront : MTLCullModeNone;

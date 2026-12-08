@@ -157,6 +157,7 @@ if(APPLE)
             src/macos/gta2_view3d_spr.c
             src/macos/gta2_view3d_live.c
             src/macos/gta2_view3d_arrow.c
+            src/macos/gta2_view3d_tiles.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
@@ -251,6 +252,10 @@ if(APPLE)
             # Run from the source tree: the test's default data dir is relative, and an exported GTA2_DATA still wins.
             set_tests_properties(gta2_view3d_map PROPERTIES SKIP_RETURN_CODE 77
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+            # GTA2 in 3D's tiles: the game's animation table read and an HD pack's images made into the 3D array's.
+            add_executable(gta2_view3d_tiles_test tests/gta2_view3d_tiles_test.c src/macos/gta2_view3d_tiles.c)
+            target_include_directories(gta2_view3d_tiles_test PRIVATE src/macos)
+            add_test(NAME gta2_view3d_tiles COMMAND gta2_view3d_tiles_test)
             # GTA2 in 3D's chase camera: pure C and libm.
             add_executable(gta2_view3d_cam_test tests/gta2_view3d_cam_test.c src/macos/gta2_view3d_cam.c)
             target_include_directories(gta2_view3d_cam_test PRIVATE src/macos)

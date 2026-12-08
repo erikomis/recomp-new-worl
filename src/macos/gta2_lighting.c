@@ -142,3 +142,16 @@ void gta2_lighting_report(void) {
         fprintf(stderr, "[light] per pixel: %llu lit polygons, up to %d lights, %llu with more than %d (left to d3ddll)\n",
                 (unsigned long long)g_lit, g_most, (unsigned long long)g_too_many, MAX_LIGHTS);
 }
+
+/* The scene's ambient light, 0..1: d3ddll's 0x00E10838 (0..255, which
+ * sub_00E02A80 adds to every lit corner) over 255. gbh_SetAmbient
+ * (sub_00E01D50) stores its argument times [0xE0D100] there; the game calls
+ * it through [0x5952F4] with 1.0 at a level's start (0x00456BE7) and, each
+ * frame while lighting is on ([0x595011]), with the level's ambient, the Q14
+ * word [[0x6633C8]] (sub_00472110 at 0x00472129: sub_00401B10 is that word
+ * times 1/16384, [0x56E3C4]). The 3D view's sky and fog take their colour
+ * from it (gta2_view3d.m). */
+float gta2_light_ambient(void) {
+    float a = f32(LIGHT_AMBIENT) / 255.0f;
+    return a != a ? 1.0f : a < 0 ? 0 : a > 1 ? 1 : a;
+}

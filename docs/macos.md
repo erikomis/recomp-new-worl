@@ -1002,6 +1002,38 @@ only its triangles are left out of the 2D picture, and only for the arrows the
 3D pass drew in that frame. `GTA2_3D_ARROW_LOG=1` prints the manager's arrows
 and their targets.
 
+The arrows are the only HUD draw tied to a place in the world. The others that
+read the render camera (`[0x5E3CC4]`) read only its screen scale (`+0xA8`):
+the HUD's sprites and text (`sub_004C71B0`, `sub_004C7280`, `sub_0044B490`,
+`sub_004BA2C0` from the HUD at `0x004C9677`), so they stay as drawn. The
+ones that project a world point (`sub_004BA3C0`) are the debug overlays: the
+sprites' boxes (`sub_004BC590`, called at `0x004BE53B` only with the debug
+byte `[0x5EADB1]`), their labels (`sub_004BACF0` and `sub_004BAEF0`, behind
+`[0x5EADA1]` and `[0x5EAD7F]`), `sub_00474530` (behind `[0x5EAD81]`) and
+`sub_004023E0`, which nothing calls. A normal game never draws them, and the
+3D view does not redraw them. The three `sub_00447390` calls in the frame
+(`0x0045A5D4`..`0x0045A5EA`) draw world objects through the sprite path, so
+the 3D view captures them like other sprites.
+
+In 3D the sky and the fog take their colour from the scene's ambient light,
+which the game hands d3ddll each frame (`gbh_SetAmbient`, d3ddll's
+`[0xE10838]`, read by `gta2_lighting.c`). A dark level gets a dark sky, and
+`[3d] sky:` logs each change. GTA2 has no rain (no rain or weather string in
+`gta2.exe` but "train"; the effects table in the audit says the same), so
+there is nothing to draw. Animated tiles (water, signs) show the
+game's current frame. Every face drawer looks its tile up in the style's
+table at `[[0x670684]+0x40]` (`sub_004BF6B0`), the ANIM chunk's animations
+write the frames there each tick (`sub_004BF770`), and the 3D view reads that
+table at the start of each frame. If it cannot read the table, it logs
+`[3d] animated tiles shown still`. With `--hd-pack`, the pack's tiles also go
+into the 3D view. They go into a second texture array with mip levels, at the
+pack's scale up to 256 texels a side, and only for tiles whose indices match
+the pack entry, the same SHA256 check the 2D path makes. The cut texels stay
+the original tile's. `[3d] HD tiles:` logs the count, size and time. Without a
+pack, the 3D view uses the style's own tiles. The 3D city is drawn before the
+picture effects, so SMAA and bloom run over it. Ambient occlusion by distance
+is off in 3D and logged once.
+
 Bring-up levers, both hosts: `GTA_KEYS="15:enter,19:enter,40:up*3"` plays a
 key script (seconds from launch, `*S` holds a key S seconds; `--autotap S`
 is one Enter), `GTA_SHOTS=DIR` writes each sampled frame as a PPM,

@@ -434,6 +434,32 @@ void gta2_hd_tile(uint32_t tile, uint32_t desc) {
     what_note(desc, K_TILE, tile & 0xFFFF, -1);
     tie_desc(desc, emap_find(g_cur_style, K_TILE, tile & 0xFFFF, -1), MEM32(desc + 0x14), 64, 64);
 }
+/* The 3D view's tile array (gta2_view3d.m), which is made from the style's
+ * tiles in memory rather than from d3ddll's uploads: the pack's scale for
+ * tile `tile` of the style in memory, 0 when the pack is off, the style is
+ * not one of its or the tile is not in it. */
+int gta2_hd_tile_scale(uint32_t tile) {
+    if (!g_on) return 0;
+    identify_style(0);
+    if (g_cur_style < 0) return 0;
+    int e = emap_find(g_cur_style, K_TILE, tile & 0xFFFF, -1);
+    return e >= 0 && g_entries[e].w == 64 && g_entries[e].h == 64 ? g_entries[e].scale : 0;
+}
+/* ...and its image: R G B A, *side x *side (64 x the scale), if the tile's
+ * indices (idx, 64 x 64, as the style holds them) are the pack entry's, as
+ * tie_desc checks a registration's. Valid until the next call (the images'
+ * budget may let it go then). 1 given; 0 not in the pack, -1 refused (other
+ * indices) or unreadable. */
+int gta2_hd_tile_image(uint32_t tile, const uint8_t idx[64 * 64], int *side, const uint8_t **rgba) {
+    if (!gta2_hd_tile_scale(tile)) return 0;
+    int e = emap_find(g_cur_style, K_TILE, tile & 0xFFFF, -1);
+    uint8_t got[32];
+    sha256(idx, 64 * 64, got);
+    if (memcmp(got, g_entries[e].sha, 32) || img_load(e) != 0) return -1;
+    *side = 64 * g_entries[e].scale, *rgba = g_entries[e].rgba;
+    return 1;
+}
+int gta2_hd_on(void) { return g_on; }
 /* 0x004C27DD: sprite `abs` (absolute SPRX index; record at `rec`) registered
  * with its default palette as `desc`. */
 void gta2_hd_sprite(uint32_t abs, uint32_t rec, uint32_t desc) {

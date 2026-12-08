@@ -3050,3 +3050,79 @@ blocos, e o olho cai no primeiro quadro já 5 blocos atrás e 2 acima (passo
 seguinte 0,01 bloco): sem varredura. A troca de nível pelo menu (wil → bil no
 mesmo processo, a rota da Tarefa 5, `work/t7/r6`) também salta: `moved (tick
 1818)`, 121 blocos, o olho a 4,27 do alvo no primeiro quadro e parado depois.
+
+## Vista 3D: céu, tiles animados e as regiões restantes (Tarefa 9)
+
+**Código de rampa 62 e 63.** O desenho de blocos do jogo, `sub_00471F20`,
+escolhe pelo byte de rampa & 0xFC (0x00472063..0x004720CC):
+- 1-44 vão para `sub_00471CE0`, 45-48 para `sub_0046EDD0`, 49-52 para
+  `sub_0046EE40` e 53-61 para `sub_00471C30`.
+- O resto (0, 62 e 63) vai para `sub_00471D60`, o bloco comum: os pares de
+  lados e a tampa em z + 1, sem ler o byte de rampa.
+
+A 3D não desenhava nada para 62 e 63; agora desenha um bloco comum. Os
+trilhos de ste em (116-117, 128, 1) são esse caso. Conferência de cima
+depois (75 s, `work/t9/r3.log`, uma linha a cada 5 s):
+
+| Cidade, cenário | Antes (Tarefa 5) | Agora |
+|---|---|---|
+| wil, `classic-driving` | 5,16, 4,79, 2,56, 2,51, 2,27, 3,06, 0,13, 0,11% | 2,25, 0,90, 0,66, 0,65, 0,60, 0,37, 0,12% |
+| ste, `city-ste` | 3,80, 0,59, 0,58% | 1,12, 0,59, 0,58% |
+| bil, `city-bil` | 2,82, 0,64, 0,64% | 1,77, 0,63, 0,63% |
+
+A caminhada até o carro em wil, antes sem explicação (2,27-3,06%), era o
+mesmo caso. As imagens aos 17 s e aos 27 s (`work/t9/r3/dwil`) não têm mais
+pixels sem face 3D e diferem 0,66% e 0,17%. Sem o código 63, essas imagens
+tinham 3,80% e 2,03% de pixels sem face.
+
+**O que resta: o verso de um lado plano.** É o letreiro da igreja em wil,
+(158-160, 133, 5), com a primeira janela em 2,25%, e o verso das rosáceas em
+bil. No bloco comum, `sub_00471D60` não desenha o verso com o desenho do
+outro lado. Ele o passa a ajudantes próprios, com o bit plano somado e dois
+deslocamentos de canto (`[0x663450]`, um bloco, e `[0x6634B4]`):
+- `sub_00470060` e `sub_00470250` para esquerda e direita (0x00471DA2,
+  0x00471DD4);
+- `sub_00470440` e `sub_00470620` para cima e baixo.
+
+Como eles posicionam e mapeiam a face não foi lido. Medido: desenhar o verso
+sem espelho não mudou nada no letreiro (`work/t9/r1`). Nada foi ajustado a
+olho.
+
+**Céu e neblina.** A cor é `k_sky` vezes a luz ambiente da cena, a mesma
+leitura de `gta2_lighting.c`: o `[0xE10838]` do d3ddll sobre 255.
+`gbh_SetAmbient` (`sub_00E01D50`) grava ali o argumento vezes 255. O jogo
+passa 1,0 no início do nível (0x00456BE7) e depois, a cada quadro com a
+opção `lighting` ligada (`[0x595011]`, lida do registro por `sub_004CB1D0`),
+o ambiente do nível `[[0x6633C8]]` em Q14 (`sub_00472110`, 0x00472129). Em
+wil, ste e bil a leitura foi 1,00. Nenhum nível noturno foi alcançado pelos
+cenários, então o céu escuro não foi visto num nível real.
+
+**Chuva.** O GTA2 não tem chuva. No `gta2.exe`, "rain" só aparece dentro de
+"train", e não há "weather".
+
+**Tiles animados.** A tabela `[[0x670684]+0x40]` tem 1024 palavras, uma por
+tile, e é lida a cada quadro:
+- é criada por `sub_004BF7B0`;
+- as animações do ANIM (`sub_00464670`, `sub_00464550`, `sub_004C3470`)
+  escrevem nela a cada tick (`sub_004C3300`, `sub_004C3260`, `sub_004BF770`);
+- todo desenho de face consulta a tabela (`sub_004BF6B0`).
+
+O log mostra `animated tiles: 1 of the map's tiles drawn as another now` nas
+três cidades.
+
+**Pack HD na 3D.** Com `--hd-pack`, cada tile do pack cujos índices batem
+(SHA256, como no 2D) vai para um segundo array com mipmaps, na escala do pack
+até 256 texels por lado. O recorte (índice 0) continua o do tile original.
+Neste computador não há pack, e gerar um está fora de questão; a conversão
+tem teste (`gta2_view3d_tiles_test`).
+
+**HUD presa ao mundo.** Só as setas desenham num lugar do mundo num jogo
+normal, e já são redesenhadas (Tarefa 8). As outras funções que leem a câmera
+de render ficam como estão:
+- as que só usam a escala `+0xA8`: `sub_004C71B0`, `sub_004C7280`,
+  `sub_0044B490` e `sub_004BA2C0`;
+- as de depuração (`sub_004BC590`, `sub_004BACF0`, `sub_004BAEF0` e
+  `sub_00474530`), que dependem de bytes de debug;
+- `sub_004023E0`, que ninguém chama.
+
+A lista com os endereços está em `docs/macos.md`.
