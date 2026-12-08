@@ -96,6 +96,11 @@ LINES = {
                    '{ extern void gta2_fps_step_end(void); RECOMP_REGS_OUT(); gta2_fps_step_end(); RECOMP_REGS_IN(); } ecx = MEM32(0x671E9C);'),
     # sub_0045A5A0, a frame's drawing: the world and its sprites are drawn,
     # the HUD (sub_004CA440) comes next. Bloom takes the world's bright parts here.
+    # sub_004BE060, a sprite's draw: every way out (0x004BE0CB and 0x004BE0D3
+    # jump here, 0x004BE562 falls through) before its one ret, 0x004BE56C.
+    # GTA2 in 3D: the end of the sprite's own quads.
+    '0x004BE563': ('edi = POP32_VAL(esp);',
+                   '{ extern void gta2_view3d_sprite_end(void); RECOMP_REGS_OUT(); gta2_view3d_sprite_end(); RECOMP_REGS_IN(); } edi = POP32_VAL(esp);'),
     '0x0045A619': ('ecx = MEM32(0x672F40);',
                    '{ extern void gta2_view3d_draw_end(void); RECOMP_REGS_OUT(); gta2_view3d_draw_end(); RECOMP_REGS_IN(); } { extern void gta2_world_drawn(void); RECOMP_REGS_OUT(); gta2_world_drawn(); RECOMP_REGS_IN(); } ecx = MEM32(0x672F40);'),
     # sub_004B92B0, screen-space sprites culled at 640 x 480: the real size.

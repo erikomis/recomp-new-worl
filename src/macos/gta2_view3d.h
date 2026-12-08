@@ -29,6 +29,7 @@ void gta2_view3d_toggle(void);      /* F9 */
 void gta2_view3d_draw_begin(void);  /* top of the game's draw, sub_00461960 */
 void gta2_view3d_draw_end(void);    /* after the world is drawn, 0x0045A619, before gta2_world_drawn's work */
 void gta2_view3d_sprite(uint32_t spr); /* sub_004BE060 entry, ecx = the sprite */
+void gta2_view3d_sprite_end(void);  /* sub_004BE060 on its way out, 0x004BE563 */
 int  gta2_view3d_skip_arrows(void); /* 1: skip sub_004C84C0 */
 
 #endif

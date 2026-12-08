@@ -89,4 +89,13 @@ extern void (*hle_metal_free_hook)(struct surf *s);
 extern int hle_metal_lazy_locks;
 int hle_metal_fault(void *addr);
 
+/* d3d_metal.m, GTA2 build: each triangle before it is batched. 1: not drawn. */
+extern int (*hle_metal_tri_hook)(const void *st /* rstate_t* */, const void *a, const void *b, const void *c /* rvert_t* */);
+/* Copies the texels (x,y,w,h) of the surface `tex` (an rstate_t's tex) as they are at this point of the
+   command stream into dst (an id<MTLTexture>, BGRA8) at (dx,dy). 0 ok. */
+int hle_metal_copy_texels(void *tex, int x, int y, int w, int h, void *dst, int dx, int dy);
+/* The soft shadows' recognition, shared: 1 if the triangle is a sprite's
+ * shadow (the sprite's texture, black, alpha 0xA0, blended by its alpha). */
+int hle_metal_is_sprite_shadow(const void *st, const void *a, const void *b, const void *c);
+
 #endif

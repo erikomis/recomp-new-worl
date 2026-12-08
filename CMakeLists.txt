@@ -153,6 +153,7 @@ if(APPLE)
             src/macos/gta2_fps.c
             src/macos/gta2_view3d.m
             src/macos/gta2_view3d_map.c
+            src/macos/gta2_view3d_cam.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
@@ -189,7 +190,8 @@ if(APPLE)
         # Its build-local copy keeps flips on the GPU (gta2_present_hle.m).
         # These files manage their own memory (no ARC).
         set_source_files_properties(${GTA2_HLE_METAL} src/macos/gta2_metal_present.m
-            src/macos/gta2_present_hle.m src/macos/gta2_smaa.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
+            src/macos/gta2_present_hle.m src/macos/gta2_smaa.m src/macos/gta2_view3d.m
+            PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
         set_target_properties(gta2 PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
             OUTPUT_NAME gta2)
