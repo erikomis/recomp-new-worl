@@ -31,5 +31,6 @@ void gta2_view3d_draw_end(void);    /* after the world is drawn, 0x0045A619, bef
 void gta2_view3d_sprite(uint32_t spr); /* sub_004BE060 entry, ecx = the sprite */
 void gta2_view3d_sprite_end(void);  /* sub_004BE060 on its way out, 0x004BE563 */
 int  gta2_view3d_skip_arrows(void); /* 1: skip sub_004C84C0 */
+void gta2_view3d_shutdown(void);    /* the process is leaving (hle_on_exit): the atlas goes */
 
 #endif

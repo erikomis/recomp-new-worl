@@ -312,6 +312,7 @@ void recomp_trace_enter(uint32_t va) {
 uint32_t g_gta2_screen_table;
 extern int g_gta2_ws;                    /* gta2_widescreen.c */
 extern int g_gta2_3d_want;               /* gta2_view3d.m */
+void gta2_view3d_shutdown(void);
 static int cli_3d;
 extern int g_gta2_fps;                   /* gta2_fps.c */
 static const char *g_hd_pack;            /* --hd-pack: a compiled HD pack (gta2_hd.c) */
@@ -428,6 +429,13 @@ static void capture_presented(const uint8_t *px, int w, int h, int pitch, int bp
 }
 
 #define QUIT_GRACE_S 3
+/* ExitProcess (hle_exit), before the process goes: the host's own GPU
+ * resources are released (the 3D view's atlas). */
+static void gta2_on_exit(int code) {
+    (void)code;
+    gta2_view3d_shutdown();
+}
+
 static void *quit_grace(void *arg) {
     (void)arg;
     sleep(QUIT_GRACE_S);
@@ -856,6 +864,7 @@ int main(int argc, char **argv) {
         pthread_detach(t);
     }
     gta_keys_host_hook = host_command;   /* host-fullscreen, host-windowed, host-size=WxH */
+    hle_on_exit = gta2_on_exit;          /* the process leaving: what the host holds goes first */
     gta_keys_start(g_autotap);
     printf("  entering 0x%08X\n\n", entry_va);
     fflush(stdout);

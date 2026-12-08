@@ -91,12 +91,23 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  uint16_t atlas_rect[4]; float uv[4][2]; uint32_t flags; float shade; int blend; } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_DECAL };
 /* flags: the image is mirrored on screen (the game's corners map it with the
- * other handedness); the draw uses the colour key. uv: the atlas's
+ * other handedness); the draw uses the colour key; a car's second image is
+ * composited over it (V3D_OVERLAID: sub_004BE060 draws a second quad on the
+ * same corners, 0x004BE466..0x004BE50B, when [0x595011] is set: a sprite
+ * from sub_0044B0C0(car+8), remapped by the car's colours, turned into a
+ * texture by sub_004C2BA0, the car's deltas - damage, doors, lights. It is
+ * copied over the body's rect where it shows, so a car is one rect as the
+ * game shows it; the body's shade applies to both, while the game draws the
+ * second unlit). atlas_rect: x, y, w, h in the atlas. The atlas outside a
+ * frame's atlas_rects holds stale texels of earlier frames (it is never
+ * cleared, nor the texel gaps between rects): sample inside atlas_rect only,
+ * nearest or half a texel in. uv: the atlas's
  * coordinates (0..1) of the game's texture corners top-left, top-right,
  * bottom-right, bottom-left of the image. blend: 0 opaque, else the draw's
  * D3DBLEND source | destination << 8. shade: the corners' mean colour, 0..1. */
 #define V3D_MIRRORED 1u
 #define V3D_KEYED 2u
+#define V3D_OVERLAID 4u
 #define ATLAS 2048                                   /* BGRA8, row-packed, a frame's sprites */
 #define MAX_SPRITES 2048
 #define SPR_TYPE 0x30u                               /* see the file comment */
@@ -108,6 +119,9 @@ static int g_phase;                                  /* in the world phase, hook
 static int g_state;                                  /* 0 outside a sprite's draw, 1 its quad awaited, 2 its first
                                                         half seen, 3 its quad complete */
 static v3d_sprite_t g_pend;                          /* the sprite called last */
+static int g_body = -1;                                 /* its entry in g_spr, -1 none */
+static float g_body_xy[2];                           /* its quad's first corner on the screen */
+static surf_t *g_over_tex;                           /* a car's second quad, being drawn */
 static surf_t *g_pend_tex;
 static int g_ax, g_ay, g_arow, g_full;               /* the atlas's packing this frame */
 static uint64_t g_used_px;
@@ -116,7 +130,8 @@ static uint64_t g_used_px;
 static int g_check = -1;
 static uint32_t g_ck_t0;
 static uint64_t g_ck_frames, g_ck_spr, g_ck_kind[4], g_ck_tiles, g_ck_shadows, g_ck_other, g_ck_noimg, g_ck_skipped,
-    g_ck_copyfail, g_ck_calls, g_ck_types[10];
+    g_ck_copyfail, g_ck_calls, g_ck_types[10], g_ck_over, g_ck_over_lost;
+static int g_tr_edges;                               /* GTA2_3D_CHECK=trace: quads at the screen's edge logged */
 static double g_ck_used_max;
 
 static int check_on(void) {
@@ -146,17 +161,44 @@ static float maxf3(float a, float b, float c) { return fmaxf(a, fmaxf(b, c)); }
 
 /* The sprite's quad, its first triangle: three corners of an axis-aligned
  * texture rectangle, which already span both of its u and both of its v. */
-static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
-    surf_t *t = st->tex;
-    float u0 = minf3(a->u, b->u, c->u), u1 = maxf3(a->u, b->u, c->u);
-    float v0 = minf3(a->v, b->v, c->v), v1 = maxf3(a->v, b->v, c->v);
-    int x0 = (int)floorf(u0 * (float)t->w + 1e-3f), x1 = (int)ceilf(u1 * (float)t->w - 1e-3f);
-    int y0 = (int)floorf(v0 * (float)t->h + 1e-3f), y1 = (int)ceilf(v1 * (float)t->h - 1e-3f);
+/* The texels a quad's first triangle maps, in its texture: (x0, y0, w, h), and the UVs' extent. */
+typedef struct { int x0, y0, w, h; float u0, u1, v0, v1; } texrect_t;
+static texrect_t tex_rect(const surf_t *t, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
+    texrect_t r;
+    r.u0 = minf3(a->u, b->u, c->u), r.u1 = maxf3(a->u, b->u, c->u);
+    r.v0 = minf3(a->v, b->v, c->v), r.v1 = maxf3(a->v, b->v, c->v);
+    int x0 = (int)floorf(r.u0 * (float)t->w + 1e-3f), x1 = (int)ceilf(r.u1 * (float)t->w - 1e-3f);
+    int y0 = (int)floorf(r.v0 * (float)t->h + 1e-3f), y1 = (int)ceilf(r.v1 * (float)t->h - 1e-3f);
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > t->w) x1 = t->w;
     if (y1 > t->h) y1 = t->h;
-    int w = x1 - x0, h = y1 - y0;
+    r.x0 = x0, r.y0 = y0, r.w = x1 - x0, r.h = y1 - y0;
+    return r;
+}
+
+/* GTA2_3D_CHECK=trace: a sprite's quad with a corner on or past the
+ * target's edge, to see whether quads come clipped (partial UVs). */
+static void trace_edge(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
+    static int on = -1;
+    if (on < 0) on = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "trace");
+    if (!on || g_tr_edges >= 12 || !st->target) return;
+    float W = (float)st->target->w, H = (float)st->target->h;
+    const rvert_t *v[3] = { a, b, c };
+    int edge = 0;
+    for (int i = 0; i < 3; i++) edge |= v[i]->x <= 0 || v[i]->y <= 0 || v[i]->x >= W || v[i]->y >= H;
+    if (!edge) return;
+    g_tr_edges++;
+    fprintf(stderr, "[3d] trace edge: target %.0fx%.0f corners %.1f,%.1f %.1f,%.1f %.1f,%.1f uv %.3f,%.3f %.3f,%.3f %.3f,%.3f\n",
+            W, H, a->x, a->y, b->x, b->y, c->x, c->y, a->u, a->v, b->u, b->v, c->u, c->v);
+}
+
+static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
+    surf_t *t = st->tex;
+    texrect_t r = tex_rect(t, a, b, c);
+    int x0 = r.x0, y0 = r.y0, w = r.w, h = r.h;
+    float u0 = r.u0, u1 = r.u1, v0 = r.v0, v1 = r.v1;
+    trace_edge(st, a, b, c);
     if (w <= 0 || h <= 0) { g_ck_noimg++; return; }
     if (g_full) { g_ck_skipped++; return; }
     if (g_ax + w > ATLAS) g_ax = 0, g_ay += g_arow + 1, g_arow = 0;   /* a texel apart: no bleeding between them */
@@ -168,6 +210,7 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
         g_ck_copyfail++;
         return;
     }
+    g_body = g_nspr, g_body_xy[0] = a->x, g_body_xy[1] = a->y;
     v3d_sprite_t *s = &g_spr[g_nspr++];
     *s = g_pend;
     s->atlas_rect[0] = (uint16_t)g_ax, s->atlas_rect[1] = (uint16_t)g_ay, s->atlas_rect[2] = (uint16_t)w, s->atlas_rect[3] = (uint16_t)h;
@@ -184,6 +227,27 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
     if (h > g_arow) g_arow = h;
     g_used_px += (uint64_t)w * (uint64_t)h;
     g_ck_kind[s->kind]++;
+}
+
+/* A car's second quad, on the body's corners: its texels over the body's rect. */
+static void capture_over(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
+    v3d_sprite_t *s = &g_spr[g_body];
+    texrect_t r = tex_rect(st->tex, a, b, c);
+    if (r.w != s->atlas_rect[2] || r.h != s->atlas_rect[3]) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] capture: a car's second image is %dx%d, its body %dx%d; left out\n", r.w, r.h,
+                                     s->atlas_rect[2], s->atlas_rect[3]);
+        g_ck_over_lost++;
+        return;
+    }
+    if (hle_metal_copy_texels_over(st->tex, r.x0, r.y0, r.w, r.h, g_atlas, s->atlas_rect[0], s->atlas_rect[1])) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] capture: a car's second image could not be copied; left out\n");
+        g_ck_over_lost++;
+        return;
+    }
+    s->flags |= V3D_OVERLAID;
+    g_ck_over++;
 }
 
 /* Every triangle of the world phase: none is drawn (1). */
@@ -212,7 +276,16 @@ static int tri_hook(const void *vst, const void *va, const void *vb, const void 
         return 1;
     }
     if (g_state == 2 && st->tex == g_pend_tex) { g_state = 3; return 1; }   /* the quad's other half */
-    g_ck_other++;                                    /* a car's second quad (0x004BE50B), say */
+    /* A car's second quad (0x004BE50B): another texture on the body's corners
+     * (the same vertices, 0x66FE18), once the body is in the atlas. */
+    if (g_state == 3 && g_body >= 0 && g_spr[g_body].kind == K_CAR && st->tex && st->tex != g_pend_tex &&
+        a->x == g_body_xy[0] && a->y == g_body_xy[1]) {
+        g_over_tex = st->tex, g_state = 4;
+        capture_over(st, a, b, c);
+        return 1;
+    }
+    if (g_state == 4 && st->tex == g_over_tex) { g_state = 5; return 1; }  /* its other half */
+    g_ck_other++;
     return 1;
 }
 
@@ -231,13 +304,13 @@ static void check_tick(void) {
             g_ck_spr / f, g_ck_kind[K_CAR] / f, g_ck_kind[K_PED] / f, (g_ck_kind[K_OBJECT] + g_ck_kind[K_DECAL]) / f,
             g_ck_tiles / f, g_ck_used_max);
     fprintf(stderr, "[3d] capture detail: per frame over %llu frames: %.1f sprite calls, %.1f copies, %.1f shadows dropped, "
-            "%.1f other sprite triangles dropped, %.1f calls without a quad, %.1f skipped (atlas full), %.1f copies failed; "
+            "%.1f car images composited (%.1f left out), %.1f other sprite triangles dropped, %.1f calls without a quad, %.1f skipped (atlas full), %.1f copies failed; "
             "types 2..8: %.1f %.1f %.1f %.1f %.1f %.1f %.1f, other %.1f\n",
-            (unsigned long long)g_ck_frames, g_ck_calls / f, g_ck_spr / f, g_ck_shadows / f, g_ck_other / f, g_ck_noimg / f,
+            (unsigned long long)g_ck_frames, g_ck_calls / f, g_ck_spr / f, g_ck_shadows / f, g_ck_over / f, g_ck_over_lost / f, g_ck_other / f, g_ck_noimg / f,
             g_ck_skipped / f, g_ck_copyfail / f, g_ck_types[2] / f, g_ck_types[3] / f, g_ck_types[4] / f, g_ck_types[5] / f,
             g_ck_types[6] / f, g_ck_types[7] / f, g_ck_types[8] / f, (g_ck_types[0] + g_ck_types[1] + g_ck_types[9]) / f);
     g_ck_t0 = t, g_ck_frames = g_ck_spr = g_ck_tiles = g_ck_shadows = g_ck_other = g_ck_noimg = g_ck_skipped = 0;
-    g_ck_copyfail = g_ck_calls = 0, g_ck_used_max = 0;
+    g_ck_copyfail = g_ck_calls = g_ck_over = g_ck_over_lost = 0, g_ck_used_max = 0;
     memset(g_ck_kind, 0, sizeof g_ck_kind), memset(g_ck_types, 0, sizeof g_ck_types);
 }
 
@@ -288,7 +361,10 @@ void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
     if (g_tr == 1) g_tr = 2;
     if (!g_tr && ++g_tr_frames == 400 && getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "trace")) g_tr = 1;
-    if (!gta2_view3d_on()) { if (g_atlas) atlas_free(); return; }   /* off: no hook, the atlas goes */
+    if (!gta2_view3d_on()) {                         /* off, or not in a game: no hook */
+        if (g_atlas && !g_gta2_3d_want) atlas_free();   /* turned off: the atlas goes (kept across the frontend) */
+        return;
+    }
     if (!g_atlas) {
         id<MTLDevice> dev = (id<MTLDevice>)hle_metal_device();
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -342,7 +418,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     for (int i = 0; i < 3; i++) g_pend.pos[i] = (float)(int32_t)MEM32(spr + 0x14 + 4 * (uint32_t)i) / 16384.0f;
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));
     g_pend.kind = kind_of_type(type);
-    g_pend_tex = NULL;
+    g_pend_tex = g_over_tex = NULL, g_body = -1;
     g_ck_calls++, g_ck_types[type <= 8 ? type : 9]++;
     if (g_tr == 1 && g_tr_lines++ < 1500)
         fprintf(stderr, "[3d] trace sprite %08X type %u pos %.2f %.2f %.2f\n", spr, type, g_pend.pos[0], g_pend.pos[1], g_pend.pos[2]);
@@ -351,6 +427,12 @@ void gta2_view3d_sprite(uint32_t spr) {
 
 void gta2_view3d_sprite_end(void) {
     if (g_phase) sprite_done();
+}
+
+/* The process is leaving (gta2_main.c's hle_on_exit): the atlas goes. */
+void gta2_view3d_shutdown(void) {
+    hle_metal_tri_hook = NULL, g_phase = 0;
+    if (g_atlas) atlas_free();
 }
 
 int gta2_view3d_skip_arrows(void) { if (!gta2_view3d_on()) return 0; return 0; }
