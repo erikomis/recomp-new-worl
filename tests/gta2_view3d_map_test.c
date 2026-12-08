@@ -84,11 +84,11 @@ static void test_flat_pair(void) {
         if (xi >= 0) seen[xi][F[i].tile == T ? 0 : 1]++;
     }
     CHECK(seen[0][0] == 1 && seen[0][1] == 1 && seen[1][0] == 1 && seen[1][1] == 1, "each tile at x and x+1");
-    /* one flat side of two (sub_0046EF10): the flat face at its own edge, one-sided; the other word at its own
-     * edge as it is, and again at the flat side's edge, flat, facing the other way (its reverse) */
+    /* one flat side of two (sub_0046EF10): the flat face at its own edge, one-sided; the other word only at the
+     * flat side's edge, flat, facing the other way (its reverse), not at its own edge (bil's church windows) */
     reset(); blk(1, T | 0x1000, T + 1, 0, 0, 0, 0); put(10, 10, 0, 1);
     n = faces(0, 0, F, 64);
-    CHECK(n == 3, "one flat side of two: %zu faces", n);
+    CHECK(n == 2, "one flat side of two: %zu faces", n);
     int own = 0, back = 0, other = 0;
     for (size_t i = 0; i < n; i++) {
         int at10 = near_(F[i].p[0][0], 10) && near_(F[i].p[2][0], 10), at11 = near_(F[i].p[0][0], 11) && near_(F[i].p[2][0], 11);
@@ -98,14 +98,14 @@ static void test_flat_pair(void) {
             near_(F[i].p[0][1], 10) && near_(F[i].p[1][1], 11)) back++;
         if (F[i].tile == T + 1 && at11 && F[i].kind == V3D_RIGHT && !F[i].flat) other++;
     }
-    CHECK(own == 1 && back == 1 && other == 1, "one flat: own %d, reverse %d, other %d", own, back, other);
-    /* ste's lamp post, block (110,124,2): top 0x1000 (flat, no tile), bottom 0x037F: the post at y 124 too */
+    CHECK(own == 1 && back == 1 && other == 0, "one flat: own %d, reverse %d, other %d", own, back, other);
+    /* ste's lamp post, block (110,124,2): top 0x1000 (flat, no tile), bottom 0x037F: the post at y 124 only */
     reset(); blk(1, 0, 0, 0x1000, 0x037F, 0, 0); put(10, 10, 0, 1);
     n = faces(0, 0, F, 64);
     int post = 0;
     for (size_t i = 0; i < n; i++)
         post += F[i].tile == 0x37F && F[i].kind == V3D_BOTTOM && F[i].flat && near_(F[i].p[0][1], 10) && near_(F[i].p[2][1], 10);
-    CHECK(n == 2 && post == 1, "a flat side with no tile: the other's reverse there (%zu faces, %d)", n, post);
+    CHECK(n == 1 && post == 1, "a flat side with no tile: the other's reverse there only (%zu faces, %d)", n, post);
 }
 
 static float lidz(const v3d_face_t *f, float x, float y) {   /* the lid's height at the corner (x,y), or -1 */

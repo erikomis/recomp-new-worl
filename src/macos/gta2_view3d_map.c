@@ -209,9 +209,12 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
                  * [0x6633C4] left, [0x6633C0] top, [0x6633B0] bottom, sub_00471F20; a right that is flat
                  * moves the corners a block east, 0x0046EF46, and draws the left word with the left's own
                  * sub_0046C2C0, flat bit or'd at 0x0046EF4F). So the flat face is the front, one-sided, and
-                 * the other tile its back. The other word is still drawn at its own edge (the draw
-                 * functions read no other side). ste's start: block (110,124,2), top 0x1000 (flat, no
-                 * tile), bottom 0x037F, a lamp post: the post stands at y 124, cut. */
+                 * the other tile its back, and only that: the game's picture shows nothing at the other
+                 * word's own edge. bil's church, blocks (42,101..102,3..4): left 0x1D84 flat, right 0x8184,
+                 * the cells east empty at z 3..4; the game draws the rose window at x 42 only, where a
+                 * face at x 43 would stand in front of the floor (work/t5/r18 dump-bil, 0.3 s). ste's
+                 * start: block (110,124,2), top 0x1000 (flat, no tile), bottom 0x037F, a lamp post: the
+                 * post stands at y 124, cut, and the game draws no face at y 125 (task 5's black faces). */
                 int fl = (s[a] & 0x1000) ? a : b, ot = fl ^ 1;
                 if (has_tile(s[ot])) {
                     size_t n0 = c->n;
@@ -219,7 +222,7 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
                     wall(c, 1 + ot, s[ot] | 0x1000, fx + CX[EB[fl]], fy + CY[EB[fl]], fx + CX[EA[fl]], fy + CY[EA[fl]], fz,
                          h[EB[fl]], h[EA[fl]], 1 | (v3d_side_mirror >> ot & 1 ? 2 : 0));
                     for (size_t i = n0; i < c->n && i < c->cap; i++) c->out[i].two_sided = 0;
-                    s[fl] = 0;
+                    s[fl] = s[ot] = 0;
                 }
             }
         }
