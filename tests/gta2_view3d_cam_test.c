@@ -51,11 +51,35 @@ static void test_jump_snaps(void) {
 static void test_smooth_small_move(void) {
     v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
     settle(&c, &t, NULL, NULL);
-    float x0 = c.eye[0];
+    float x0 = c.eye[0], l0 = c.look[0];
     t.x = 10.1f;
-    v3d_cam_update(&c, &t, 1.0 / 120, NULL, NULL);
-    float m = fabsf(c.eye[0] - x0);
-    CHECK(m > 0 && m < 0.1f, "moved %g", m);
+    double dt = 1.0 / 120;
+    v3d_cam_update(&c, &t, dt, NULL, NULL);
+    float want = 0.1f * (float)(1 - exp(-dt / 0.15));
+    CHECK(near_(c.eye[0] - x0, want, 1e-5f), "eye moved %g, want %g", c.eye[0] - x0, want);
+    CHECK(near_(c.look[0] - l0, want, 1e-5f), "look moved %g, want %g", c.look[0] - l0, want);
+}
+
+static void test_yaw_wrap(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 6.2f, 0, 0 };
+    settle(&c, &t, NULL, NULL);
+    t.heading = 0.1f;
+    double dt = 1.0 / 120;
+    v3d_cam_update(&c, &t, dt, NULL, NULL);
+    float step = (0.1f + 2 * PI - 6.2f) * (float)(1 - exp(-dt / 0.2));
+    CHECK(c.yaw > 6.2f && near_(c.yaw - 6.2f, step, 1e-5f), "yaw %g, step %g, want %g", c.yaw, c.yaw - 6.2f, step);
+}
+
+static void test_framerate_independent(void) {
+    v3d_cam_t a, b; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    settle(&a, &t, NULL, NULL); b = a;
+    t.x = 10.5f;   /* a constant target, heading included: yaw feeds the settled place */
+    v3d_cam_update(&a, &t, 1.0 / 30, NULL, NULL);
+    v3d_cam_update(&b, &t, 1.0 / 60, NULL, NULL);
+    v3d_cam_update(&b, &t, 1.0 / 60, NULL, NULL);
+    for (int i = 0; i < 3; i++)
+        CHECK(near_(a.eye[i], b.eye[i], 1e-4f) && near_(a.look[i], b.look[i], 1e-4f), "axis %d: %g vs %g", i, a.eye[i], b.eye[i]);
+    CHECK(near_(a.yaw, b.yaw, 1e-4f), "yaw %g vs %g", a.yaw, b.yaw);
 }
 
 static int slab(void *ctx, float x, float y, float z) { (void)ctx; (void)x; (void)z; return y >= 12 && y <= 13; }
@@ -66,6 +90,18 @@ static void test_collision(void) {
     CHECK(c.eye[1] < 12 && c.eye[1] > 11.5f, "eye y %g", c.eye[1]);
     settle(&c, &t, NULL, NULL);
     CHECK(near_(c.eye[1], 14, 0.01f), "no solid: eye y %g", c.eye[1]);
+}
+
+static int wall;
+static int wall_fn(void *ctx, float x, float y, float z) { (void)ctx; (void)x; (void)z; return wall && y >= 12 && y <= 13; }
+
+static void test_wall_appears(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    wall = 0; settle(&c, &t, wall_fn, NULL);
+    CHECK(near_(c.eye[1], 14, 0.01f), "eye y %g", c.eye[1]);
+    wall = 1;
+    v3d_cam_update(&c, &t, 1.0 / 120, wall_fn, NULL);
+    CHECK(c.eye[1] < 12, "eye y %g went past the wall", c.eye[1]);
 }
 
 static void test_ang16(void) {
@@ -109,7 +145,7 @@ static void test_no_mirror(void) {
 }
 
 int main(void) {
-    test_behind_on_foot(); test_car_speed_distance(); test_jump_snaps(); test_smooth_small_move();
+    test_behind_on_foot(); test_car_speed_distance(); test_jump_snaps(); test_smooth_small_move(); test_yaw_wrap(); test_framerate_independent(); test_wall_appears();
     test_collision(); test_ang16(); test_matrices(); test_no_mirror();
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     puts("gta2_view3d_cam: all passed");

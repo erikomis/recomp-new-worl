@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 typedef struct { float x, y, z, heading, speed; int in_car; } v3d_target_t;   /* blocks; speed in blocks/s */
+/* Zero-initialize (memset or = {0}) before the first update. */
 typedef struct {
     float eye[3], look[3];
     float yaw;          /* the smoothed heading the camera sits behind */

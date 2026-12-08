@@ -74,6 +74,7 @@ void v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_
             c->look[i] += (look[i] - c->look[i]) * a;
         }
     }
+    collide(t, c->eye, solid, ctx);   /* the ray from the target to the shown eye stays clear */
     c->yaw = yaw;
     c->tgt[0] = t->x; c->tgt[1] = t->y; c->tgt[2] = t->z;
     c->have = 1;
