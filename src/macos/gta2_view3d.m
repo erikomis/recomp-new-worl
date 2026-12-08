@@ -440,6 +440,20 @@ static int tri_hook(const void *vst, const void *va, const void *vb, const void 
     return 1;
 }
 
+/* d3ddll's quad is off the screen (sub_00E02CC0's tests, 0x00E02DDF..0x00E02E29;
+ * tools/patch_gen_gta2.py): with this frame's 3D pass drawing, a quad inside a
+ * sprite's draw goes on to tri_hook all the same, which captures it and keeps
+ * it out of the 2D picture like every sprite in 3D. Render only: what d3ddll
+ * does on the way (its texture cache, its vertex rounding in the game's quad
+ * buffer, the same as for a quad on the screen) the game does not read back.
+ * 0 otherwise (3D off, the top-down check, a tile, the HUD): d3ddll's own way. */
+static uint64_t g_ck_offscreen;
+int gta2_view3d_offscreen_kept(void) {
+    if (!(g_phase && g_state > 0 && hle_metal_tri_hook == tri_hook)) return 0;
+    g_ck_offscreen++;
+    return 1;
+}
+
 static void sprite_done(void) {
     if (g_state == 1) g_ck_noimg++;                  /* called, but drew no quad (off the screen, say) */
     g_state = 0;
@@ -606,7 +620,7 @@ static int g_city_live;                              /* the level's map, tiles o
  * sets no hook), and the 3D pass does nothing. */
 static int city_ready(void) { return g_city > 0 && g_map_live && g_tiles; }
 static v3d_cam_t g_cam;
-static double g_cam_t;
+static double g_cam_t = -1;                          /* the game time the camera was last moved at (s), -1 none */
 /* The view rectangle the game drew this frame by (blocks: x0, x1, y0, y1),
  * widened or not, for the sprites' fade (see "the live camera" below). */
 static float g_draw_rect[4];
@@ -1115,9 +1129,9 @@ static uint64_t g_fade_n;                            /* sprites drawn faded, for
  * enters the rectangle far ahead comes in gradually instead of at once. The
  * view rectangle (+0x78..+0x84, the inner of the render camera's two) is the
  * game's visible area, the one sub_0041E7A0 sizes from the camera's height
- * and zoom; the sprites the game draws are those on its screen (see RECT_F
- * below), so they fade out by the edge of what the game shows, never popping
- * in or out at it. A faded sprite is drawn blended (SRCALPHA,
+ * and zoom, here as widened by RECT_F for the draw; the sprites the game
+ * calls are those in it (see RECT_F below), so they fade out by its edge,
+ * never popping in or out at it. A faded sprite is drawn blended (SRCALPHA,
  * INVSRCALPHA, far first) with its vertex alpha times the fade; an additive
  * one has its colour times the fade. Gone at 0. */
 static float g_fade[MAX_SPRITES];
@@ -1664,23 +1678,23 @@ static void topdown_check(id<MTLCommandBuffer> c, id<MTLTexture> color) {
  * cannot fill its 1500-block lists (the guard gta2_tile_full at 0x0046BB9A
  * logs when one is full; its peak is in the report below).
  *
- * RECT_F, measured (Task 7, work/t7/r1 and r2, classic-driving, 3D on): the
- * rectangles do choose the sprites the game draws (sub_00447390, called three
- * times by the draw at 0x0045A5D4..0x0045A5EA, turns +0x78..+0x84 into map
- * cells, 0x004473AB..0x0044743E, for sub_00446D60's lists), and x3 raised the
- * calls of sub_004BE060 from 11.8 to 20.2 a frame. But not one more sprite
- * was drawn (6.0, 6.0 and 9.4 a frame in the same stretches at x1, x2 and
- * x3): every extra call ended without a quad. The game projects a sprite to
- * the screen and d3ddll's gbh_DrawQuad (0x00E043D0, into sub_00E02CC0) drops
- * a quad whose bounds lie off the screen ([0xE43E08..0xE43E14],
- * 0x00E02DDF..0x00E02E29, to 0x00E031C5) before Direct3D sees it, and the 3D
- * view captures sprites from their triangles (Task 6). So by the brief's own
- * measure (raise F until new sprites stop appearing) F is 1: the rectangles
- * are not widened, and the view's sprites are those of the game's own
- * screen. The hold stays, tested and proven in the replays at x2 (Task 7), for
- * a capture that would take a sprite at its call; GTA2_3D_RECT_F sets a
- * factor for a measurement. */
-#define RECT_F 1.0f
+ * RECT_F, measured (Task 7, classic-driving, 3D on). The rectangles choose
+ * the sprites the game calls (sub_00447390, called three times by the draw
+ * at 0x0045A5D4..0x0045A5EA, turns +0x78..+0x84 into map cells,
+ * 0x004473AB..0x0044743E, for sub_00446D60's lists): x3 raised the calls of
+ * sub_004BE060 from 11.8 to 20.2 a frame (work/t7/r2). The game projects each
+ * to the screen, and d3ddll's gbh_DrawQuad (0x00E043D0, into sub_00E02CC0)
+ * drops a quad whose bounds lie off it ([0xE43E08..0xE43E14],
+ * 0x00E02DDF..0x00E02E29, to 0x00E031C5); with that drop in place no sprite
+ * more reached the view (work/t7/r1). While this pass draws, the drop is
+ * passed over inside a sprite's draw (gta2_view3d_offscreen_kept, patched in
+ * by tools/patch_gen_gta2.py), and the sprites drawn a frame over the run's
+ * eight 5 s windows were (work/t7/r1c): x1 13.0, x2 16.9, x3 20.4, x4 22.9;
+ * each step brings fewer (3.9, 3.5, 2.5) but none brings none, and the block
+ * lists stay at their peak of 142 of 1500 (they do not use these rectangles).
+ * So F is 4, the sweep's top; the replays at x4, F9 pressed six times,
+ * differ in no tick (work/t7/r3c, r3d). GTA2_3D_RECT_F sets another factor for a measurement. */
+#define RECT_F 4.0f
 #define PLAYER_OF_GAME 0x1Cu
 #define TICK16() ((uint32_t)MEM16(TICK_VA))
 static v3d_rect_hold_t g_rect;
@@ -1689,7 +1703,10 @@ static v3d_speed_t g_speed;
 static int g_src = -1;                               /* the source followed last */
 static uint32_t g_tgt_ped, g_tgt_spr;                /* this frame's target, to be seen drawn */
 static int g_tgt_seen;
-static double g_draw_t;                              /* when this frame's draw began (gta2_fps_draw_begin blends by the same moment) */
+static double g_draw_t;                              /* when this frame's draw began (s, the clock) */
+static double g_game_t;                              /* the game time this draw shows (s), see game_time() */
+static float g_game_a;                               /* ...its blend */
+static uint32_t g_game_n;                            /* ...its ticks */
 static float g_tgt_pos[3], g_tgt_head;
 static uint32_t g_rect_t0;
 static uint64_t g_rect_frames, g_rect_spr, g_rect_changed;
@@ -1697,8 +1714,7 @@ uint32_t gta2_tile_peak(void);                      /* gta2_widescreen.c: the bl
 
 static float rect_f(void) {
     if (g_rect_f < 0 && !getenv("GTA2_3D_RECT_F") && RECT_F <= 1.0f)
-        fprintf(stderr, "[3d] render rect not widened: the game drops sprites off its screen (d3ddll's gbh_DrawQuad, "
-                        "0x00E02DDF..0x00E02E29) before they reach the 3D view, so a wider rectangle shows none more\n");
+        fprintf(stderr, "[3d] render rect not widened: the replay differed\n");   /* the brief's fallback, should a replay differ */
     if (g_rect_f < 0) {
         const char *e = getenv("GTA2_3D_RECT_F");
         g_rect_f = e ? (float)atof(e) : RECT_F;
@@ -1770,6 +1786,28 @@ static void target_note(uint32_t spr, uint32_t type, const float pos[3], float h
     memcpy(g_tgt_pos, pos, sizeof g_tgt_pos), g_tgt_head = heading, g_tgt_seen = 1;
 }
 
+/* The time the camera moves by: the game's, as the picture shows it. With
+ * --fps the sprites are drawn at lerp(the tick before, the last tick,
+ * gta2_fps_alpha()) (gta2_fps.c); without, at the last tick (alpha 1). So a
+ * draw shows the world at (ticks - 1 + alpha) ticks of 33 ms, the world tick
+ * counter (0x5E5BF8) unwrapped. The camera eased by this time eases with
+ * the sprites it follows, not with the moment the draw happens to run
+ * (the draws come unevenly: 13 and 20 ms apart at 60); it stands while the
+ * game does (paused, the quit prompt). A counter going back or leaping (a
+ * new level) counts as one tick. */
+float gta2_fps_alpha(void);
+static uint32_t g_gt_tick;
+static int g_gt_have;
+static void game_time(void) {
+    uint32_t tk = TICK16();
+    if (!g_gt_have) g_gt_have = 1, g_gt_tick = tk, g_game_n = 1;
+    int d = (int16_t)(uint16_t)(tk - g_gt_tick);
+    g_gt_tick = tk;
+    g_game_n += d >= 0 && d <= 30 ? (uint32_t)d : 1u;
+    g_game_a = gta2_fps_alpha();
+    g_game_t = ((double)g_game_n - 1.0 + (double)g_game_a) * 0.033;
+}
+
 /* At the top of a draw the 3D pass will draw: the target to look for, and the rectangles widened. */
 static void live_begin(void) {
     v3d_live_in_t in;
@@ -1777,18 +1815,18 @@ static void live_begin(void) {
     uint32_t player = live_read(&in, &g_tgt_ped, &g_tgt_spr);
     g_draw_rect_ok = 0;
     g_draw_t = now_s();
+    game_time();
     if (!player) return;
     uint32_t cam = player + 0x14C;
     /* kept inside the map's bounds as sub_0041E7A0 keeps it ([0x5E3DC8] and [0x5E3E30], 0x0041E854..0x0041E889) */
-    v3d_rect_hold(&g_rect, (uint32_t *)(void *)&MEM32(cam), rect_f(), (int32_t)MEM32(0x005E3DC8u), (int32_t)MEM32(0x005E3E30u));
+    v3d_rect_frame_begin(&g_rect, 1, (uint32_t *)(void *)&MEM32(cam), rect_f(), (int32_t)MEM32(0x005E3DC8u), (int32_t)MEM32(0x005E3E30u));
     for (int i = 0; i < 4; i++) g_draw_rect[i] = (float)(int32_t)MEM32(cam + v3d_rect_off[i]) / 16384.0f;
     g_draw_rect_ok = 1;
 }
 /* At the world's end (0x0045A619), whatever the option says now. */
 static void live_end(void) {
-    if (!g_rect.held) return;
-    int changed = v3d_rect_release(&g_rect);
-    if (changed) {
+    int changed = v3d_rect_frame_end(&g_rect);
+    if (changed > 0) {
         static int said;
         g_rect_changed += (uint64_t)changed;
         if (!said) said = 1, fprintf(stderr, "[3d] render rect: %d of its words were written during the draw; left as written\n", changed);
@@ -1800,10 +1838,11 @@ static void live_report(int nspr) {
     if (!g_rect_t0) g_rect_t0 = t;
     g_rect_frames++, g_rect_spr += (uint64_t)nspr;
     if (t - g_rect_t0 < 5000) return;
-    fprintf(stderr, "[3d] render rect ×%.2f: %.1f sprites drawn a frame over %llu frames, %.1f of them faded; the block lists' peak %u of 1500\n",
+    fprintf(stderr, "[3d] render rect ×%.2f: %.1f sprites drawn a frame over %llu frames, %.1f of them faded, %.1f off-screen tests passed over; "
+            "the block lists' peak %u of 1500\n",
             rect_f(), (double)g_rect_spr / (double)g_rect_frames, (unsigned long long)g_rect_frames,
-            (double)g_fade_n / (double)g_rect_frames, gta2_tile_peak());
-    g_rect_t0 = t, g_rect_frames = g_rect_spr = g_fade_n = 0;
+            (double)g_fade_n / (double)g_rect_frames, (double)g_ck_offscreen / (double)g_rect_frames, gta2_tile_peak());
+    g_rect_t0 = t, g_rect_frames = g_rect_spr = g_fade_n = g_ck_offscreen = 0;
 }
 
 /* The pass: the target, its speed, the camera, and the snaps logged. */
@@ -1831,8 +1870,10 @@ static void live_camera(void) {
     }
     float was[3] = { g_cam.tgt[0], g_cam.tgt[1], g_cam.tgt[2] };
     int had = g_cam.have;
-    double now = g_draw_t > 0 ? g_draw_t : now_s();   /* the draw's time: the one the --fps blend placed the sprites by */
-    if (v3d_cam_update(&g_cam, &t, g_cam_t > 0 ? now - g_cam_t : 0, g_map_live ? solid_cb : NULL, &g_map)) {
+    double now = g_game_t, dt = g_cam_t >= 0 ? now - g_cam_t : 0;   /* the game's time (game_time) */
+    if (dt < 0) dt = 0;
+    if (dt > 0.25) dt = 0.25;                        /* a long stall eases on, not in one step */
+    if (v3d_cam_update(&g_cam, &t, dt, g_map_live ? solid_cb : NULL, &g_map)) {
         static int n;
         if (n++ < 200)
             fprintf(stderr, "[3d] camera snapped: %s at %.1f %.1f %.1f, %s (tick %u)\n", v3d_src_name[src], t.x, t.y, t.z,
@@ -1841,12 +1882,17 @@ static void live_camera(void) {
                                      hypotf(hypotf(t.x - was[0], t.y - was[1]), t.z - was[2]));
     }
     g_cam_t = now;
-    static int log = -1;                             /* GTA2_3D_CAM_LOG=1: a line a frame for the evenness (work/t7/even3d.py) */
+    /* GTA2_3D_CAM_LOG=1, a line a frame for the evenness: [cam3d] the eye and the target (work/t7/even3d.py),
+     * and [cam] in GTA1's form (work/cam/even.py: the eye in Q14, the blend a, the draw's clock t in us, the ticks n). */
+    static int log = -1;
     if (log < 0) log = getenv("GTA2_3D_CAM_LOG") != NULL;
-    if (log)
+    if (log) {
         fprintf(stderr, "[cam3d] t %llu tick %u eye %.4f %.4f %.4f tgt %.4f %.4f %.4f seen %d src %d\n",
-                (unsigned long long)(now * 1e9), TICK16(),
+                (unsigned long long)(g_draw_t * 1e9), TICK16(),
                 g_cam.eye[0], g_cam.eye[1], g_cam.eye[2], t.x, t.y, t.z, g_tgt_seen, src);
+        fprintf(stderr, "[cam] x %d %d %d a %.4f t %llu n %u\n", (int)(g_cam.eye[0] * 16384.0f), (int)(g_cam.eye[1] * 16384.0f),
+                (int)(g_cam.eye[2] * 16384.0f), (double)g_game_a, (unsigned long long)(g_draw_t * 1e6), g_game_n - 1);
+    }
 }
 
 static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
@@ -1900,17 +1946,16 @@ static void city_free(void) {
     [g_depth release], g_depth = nil;
     [g_ck_color release], [g_ck_id release], [g_ck_depth release], [g_ck_shade release], [g_ck_shade_b release];
     g_ck_color = g_ck_id = g_ck_depth = g_ck_shade = g_ck_shade_b = nil;
-    memset(&g_cam, 0, sizeof g_cam), g_cam_t = 0;
+    memset(&g_cam, 0, sizeof g_cam), g_cam_t = -1;
     memset(&g_speed, 0, sizeof g_speed), g_src = -1;
     free(g_sv), g_sv = NULL, g_sv_cap = 0;
 }
 
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
-    if (g_rect.held) {                               /* never: draw_end always follows; put back before anything else */
+    if (v3d_rect_frame_begin(&g_rect, 0, NULL, 0, 0, 0) >= 0) {   /* never: draw_end always follows; put back before anything else */
         static int said;
         if (!said) said = 1, fprintf(stderr, "[3d] render rect: still widened at a draw's start; put back\n");
-        live_end();
     }
     g_draw_rect_ok = 0, g_tgt_ped = g_tgt_spr = 0, g_tgt_seen = 0;
     if (!gta2_view3d_on()) {                         /* off, or not in a game: no hook */

@@ -970,19 +970,21 @@ also compares the car tops (people are left out of it).
 
 The 3D camera sits behind the player: on foot 4 blocks back and 1.5 up, in a
 car 5 to 7 back by the car's speed (measured across ticks) and 2 up, looking a
-block ahead, smoothed by real time. It follows the player's ped or car as they
-are drawn (the `--fps` blend included), and in the game's own camera modes 2
-and 3 (scripted cameras) the target of the game's aux camera. A jump of 3
-blocks or more (respawn, a new target) is not smoothed: it snaps, and says so
-(`[3d] camera snapped`). Its collision ray starts at head height over the
-target, and the eye never goes below that: with a wall right behind, the
-camera comes in over the player and looks down at them. The cars, people and
-objects fade out over the last 1.5 blocks of the game's visible area, the way
-the camera looks. The game draws only the sprites on its own screen (d3ddll
-drops the rest before Direct3D), so the 3D view's sprites are those, and the
-render rectangle is not widened (`GTA2_3D_RECT_F=2` widens it while the frame
-is drawn, for a measurement; the replays show it changes no tick, but no
-sprite either). `GTA2_3D_CAM_LOG=1` prints the camera every frame
+block ahead, eased by the game's time as the picture shows it (the ticks plus
+the `--fps` blend), so it moves with the sprites it follows and stands while
+the game is paused. It follows the player's ped or car as they are drawn, and
+in the game's own camera modes 2 and 3 (scripted cameras) the target of the
+game's aux camera. A jump of 3 blocks or more (respawn, a new target, a new
+level) is not smoothed: it snaps, and says so (`[3d] camera snapped`). Its
+collision ray starts at head height over the target, and the eye never goes
+below that: with a wall right behind, the camera comes in over the player and
+looks down at them. While the 3D view draws, the game's render rectangle is
+widened 4 times about its centre for the frame's draw and put back before the
+next tick, and the sprites d3ddll would drop as off its screen go on to the 3D
+view (render only), so cars and people further off are drawn; they fade out
+over the last 1.5 blocks of that rectangle, the way the camera looks.
+`GTA2_3D_RECT_F=N` (1 to 8) sets another factor, and `GTA2_3D_CAM_LOG=1`
+prints the camera every frame
 ([the audit](gta2-remaster-audit.md#vista-3d-a-câmera-ao-vivo-tarefa-7) has
 the measurements).
 

@@ -45,6 +45,13 @@ int v3d_rect_release(v3d_rect_hold_t *h) {
     return changed;
 }
 
+int v3d_rect_frame_begin(v3d_rect_hold_t *h, int drawing, uint32_t *cam, float f, int32_t lo, int32_t hi) {
+    int stale = h->held ? v3d_rect_release(h) : -1;
+    if (drawing && cam) v3d_rect_hold(h, cam, f, lo, hi);
+    return stale;
+}
+int v3d_rect_frame_end(v3d_rect_hold_t *h) { return h->held ? v3d_rect_release(h) : -1; }
+
 float v3d_fade_alpha(const float rect[4], float x, float y, float fx, float fy, float band) {
     if (x < rect[0] || x > rect[1] || y < rect[2] || y > rect[3]) return 0;
     float l = hypotf(fx, fy);
@@ -68,11 +75,21 @@ static void put(v3d_target_t *t, const v3d_place_t *p, int in_car, float speed) 
     t->in_car = in_car, t->speed = in_car ? speed : 0;
 }
 
+#define AUX_OFF 3.0f                                     /* blocks: an aux target this far off the view is not followed */
 int v3d_pick_target(const v3d_live_in_t *in, float speed, v3d_target_t *t) {
     if (in->mode == 2 || in->mode == 3) {                /* the render camera is the aux camera (player+0x208) */
-        if (in->aux_obj.ok) return put(t, &in->aux_obj, 0, speed), V3D_SRC_AUX_OBJ;
-        if (in->aux_car.ok) return put(t, &in->aux_car, 1, speed), V3D_SRC_AUX_CAR;
-        if (in->aux_ped.ok) return put(t, &in->aux_ped, 0, speed), V3D_SRC_AUX_PED;
+        const v3d_place_t *p = NULL;
+        int src = V3D_SRC_NONE, car = 0;
+        if (in->aux_obj.ok) p = &in->aux_obj, src = V3D_SRC_AUX_OBJ;
+        else if (in->aux_car.ok) p = &in->aux_car, src = V3D_SRC_AUX_CAR, car = 1;
+        else if (in->aux_ped.ok) p = &in->aux_ped, src = V3D_SRC_AUX_PED;
+        /* What the game shows is the aux camera, the render camera's centre:
+         * an aux target 3 blocks or more off it is not where the picture is
+         * (BUSTED: the tick the player is moved to the police station the aux
+         * camera's ped is still the player, while the view stays on the
+         * arrest; work/t7/r7b). The centre is followed then. */
+        if (p && in->centre.ok && hypotf(p->pos[0] - in->centre.pos[0], p->pos[1] - in->centre.pos[1]) >= AUX_OFF) p = NULL;
+        if (p) return put(t, p, car, speed), src;
         if (in->centre.ok) return put(t, &in->centre, 0, speed), V3D_SRC_CENTRE;
         return V3D_SRC_NONE;
     }

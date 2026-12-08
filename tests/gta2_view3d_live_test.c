@@ -58,17 +58,39 @@ static void test_hold_release(void) {
     CHECK(cam[0x78 / 4] == before[0x78 / 4] && cam[0x24 / 4] == before[0x24 / 4], "the rest not restored");
 }
 
-/* F9 in the middle of a frame: the frame that widened restores, whatever the flag says next. */
+/* F9 in the middle of a frame, through the calls gta2_view3d.m makes: the
+ * top of every draw v3d_rect_frame_begin(0), and when the 3D pass will draw
+ * v3d_rect_frame_begin(1, ...); the world's end v3d_rect_frame_end. The 3D
+ * option is read only at the draw's start (gta2_view3d_on), as there. */
+static int g_on;
+static void draw_begin(v3d_rect_hold_t *h) {
+    v3d_rect_frame_begin(h, 0, NULL, 0, 0, 0);
+    if (g_on) v3d_rect_frame_begin(h, 1, cam, 2.0f, 0, Q(255));
+}
 static void test_toggle_mid_frame(void) {
     uint32_t before[0x30];
     v3d_rect_hold_t h; memset(&h, 0, sizeof h);
     cam_fill(); memcpy(before, cam, sizeof cam);
-    int on = 1;
-    if (on) v3d_rect_hold(&h, cam, 2.0f, 0, Q(255));     /* draw begin, 3D on */
-    on = 0;                                              /* F9 */
-    v3d_rect_release(&h);                                /* draw end: released by the hold, not by the flag */
+    /* on at the draw's start, off before its end */
+    g_on = 1, draw_begin(&h);
+    CHECK((int32_t)cam[0x78 / 4] == Q(90), "not widened while drawn");
+    g_on = 0;                                            /* F9 */
+    CHECK(v3d_rect_frame_end(&h) == 0, "end found changes");
     CHECK(!memcmp(cam, before, sizeof cam), "left widened after F9 mid-frame");
-    (void)on;
+    CHECK(v3d_rect_frame_end(&h) == -1 && !memcmp(cam, before, sizeof cam), "a second end wrote");
+    /* off at the start, on before the end: nothing written at all */
+    g_on = 0, draw_begin(&h);
+    g_on = 1;
+    CHECK(v3d_rect_frame_end(&h) == -1 && !memcmp(cam, before, sizeof cam), "F9 on mid-frame wrote");
+    /* an end not seen: the next draw's start puts back, with the 3D view off by then */
+    g_on = 1, draw_begin(&h);
+    g_on = 0, draw_begin(&h);
+    CHECK(!h.held && !memcmp(cam, before, sizeof cam), "a hold outlived its draw");
+    /* ...and with it still on: put back, then widened once, not twice */
+    g_on = 1, draw_begin(&h), draw_begin(&h);
+    CHECK((int32_t)cam[0x78 / 4] == Q(90), "widened twice: %d", (int32_t)cam[0x78 / 4]);
+    v3d_rect_frame_end(&h);
+    CHECK(!memcmp(cam, before, sizeof cam), "not restored after a missed end");
 }
 
 static void test_fade(void) {
@@ -116,6 +138,18 @@ static void test_pick(void) {
     memset(&in.aux_ped, 0, sizeof in.aux_ped), memset(&in.aux_car, 0, sizeof in.aux_car), memset(&in.aux_obj, 0, sizeof in.aux_obj);
     in.centre = pl(70, 80, 2, 0.1f);
     CHECK(v3d_pick_target(&in, 5, &t) == V3D_SRC_CENTRE && t.x == 70, "no aux target: centre");
+    /* BUSTED (work/t7/r7b): the aux camera's ped moved to the police station
+     * while the game's view stays on the arrest: the view's centre, not the ped */
+    in.mode = 2;
+    in.aux_ped = pl(233.5f, 187.5f, 3, 0);
+    in.centre = pl(171.5f, 156.0f, 2, 0.1f);
+    CHECK(v3d_pick_target(&in, 5, &t) == V3D_SRC_CENTRE && t.x == 171.5f, "aux ped off the view: followed");
+    in.aux_ped = pl(172.0f, 157.0f, 2, 0.4f);           /* the next tick: the arresting cop, in the view */
+    CHECK(v3d_pick_target(&in, 5, &t) == V3D_SRC_AUX_PED && t.x == 172.0f, "aux ped in the view: not followed");
+    in.aux_ped = pl(171.5f + 2.9f, 156.0f, 2, 0.4f);
+    CHECK(v3d_pick_target(&in, 5, &t) == V3D_SRC_AUX_PED, "2.9 blocks off: still the aux ped");
+    memset(&in.aux_ped, 0, sizeof in.aux_ped);
+    in.centre = pl(70, 80, 2, 0.1f);
     /* no ped at all (between lives): the centre */
     in.mode = 0; in.ped.ok = in.car.ok = 0;
     CHECK(v3d_pick_target(&in, 5, &t) == V3D_SRC_CENTRE && t.x == 70, "no ped: centre");

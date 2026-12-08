@@ -157,6 +157,21 @@ for _fn in ("sub_00E03FC0", "sub_00E03F70", "sub_00E03D00"):
     D3DDLL_EDITS.append(("void %s(void) {" % _fn,
                          "void %s(void) { { extern void gta2_hd_desc_changed(uint32_t); "
                          "gta2_hd_desc_changed(MEM32(g_esp + 4)); }" % _fn))
+# GTA2 in 3D (src/macos/gta2_view3d.m): gbh_DrawQuad (0x00E043D0, into
+# sub_00E02CC0) drops a quad whose bounds lie off the screen
+# ([0xE43E08..0xE43E14], the four tests at 0x00E02DDF..0x00E02E29, each to
+# 0x00E031C5) before Direct3D sees it. While the 3D pass draws a frame's
+# sprites, one inside a sprite's draw goes on to the capture instead (render
+# only: the 3D view takes it and the 2D picture drops it, as every sprite in
+# 3D); gta2_view3d_offscreen_kept() is 0 otherwise, and the jump is the
+# original's.
+for _at, _cond, _op in (("0x00E02DEA", "TEST_Z", "je"), ("0x00E02DFF", "TEST_NZ", "jne"),
+                        ("0x00E02E14", "TEST_Z", "je"), ("0x00E02E29", "TEST_NZ", "jne")):
+    D3DDLL_EDITS.append(
+        ("if (%s(_flag_a, _flag_b)) goto L_00E031C5; /* %s: %s 0xe031c5 */" % (_cond, _at, _op),
+         "if (%s(_flag_a, _flag_b)) { extern int gta2_view3d_offscreen_kept(void); "
+         "if (!gta2_view3d_offscreen_kept()) goto L_00E031C5; } /* %s: %s 0xe031c5 (patch_gen_gta2.py: GTA2 in 3D) */"
+         % (_cond, _at, _op)))
 D3DDLL_DECL = "extern uint32_t g_gta2_screen_table;   /* patch_gen_gta2.py: gbh's screen table */\n"
 
 out = sys.argv[1] if len(sys.argv) > 1 else os.path.join('src', 'recomp', 'gen_gta2')

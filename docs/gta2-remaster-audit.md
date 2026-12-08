@@ -2935,7 +2935,7 @@ data\bil.gmp: 164687 faces`).
 
 A câmera 3D segue o jogador por trás: a pé 4 blocos atrás e 1,5 acima, no
 carro de 5 a 7 atrás conforme a velocidade (medida entre ticks) e 2 acima,
-suavizada pelo tempo real. O jogador é `[game+0x1C]`, o da câmera que o jogo
+suavizada pelo tempo do jogo como o quadro o mostra. O jogador é `[game+0x1C]`, o da câmera que o jogo
 desenha (`sub_0045A5A0` põe `[0x5E3CC4] = [game+0x1C]+0x14C`,
 0x0045A5A0..0x0045A5AE); em execução foi igual a `[game+0x38]` (o que
 `gta2_replay.c` registra: 10502120 nas duas leituras), e a primeira diferença,
@@ -2943,59 +2943,110 @@ se houver, é registrada. Nos modos de câmera 2 e 3 do jogo (player+0x68,
 tabela em 0x4A81CC) a 3D segue o alvo da câmera auxiliar (player+0x208: ped
 em +0x34, objeto em +0x38). O alvo é tomado como foi desenhado (o sprite do
 carro pelo endereço, o do ped por `[[sprite+8]+0x7C]`, como `sub_004BE060` o
-lê em 0x004BE2ED/0x004BE2F8), com a mistura do `--fps`; o tempo da câmera é o
-do início do desenho, o mesmo pelo qual o `--fps` mistura os sprites.
+lê em 0x004BE2ED/0x004BE2F8), com a mistura do `--fps`. O tempo da câmera é
+o do jogo que o desenho mostra: (ticks − 1 + a mistura) × 33 ms, o contador de
+ticks do mundo (0x5E5BF8) desdobrado e a mistura de `gta2_fps.c`; assim a
+câmera anda com os sprites que segue e para quando o jogo para (pausa, aviso
+de saída).
 
 Colisão: o raio sai de um pivô 1 bloco acima do alvo, e o olho nunca desce
 abaixo dele. Com uma parede logo atrás, a câmera vem por cima do jogador e
 olha para baixo (`test_wall_right_behind`; a câmera anterior falhava em 5
 verificações: olho na altura dos pés, vista nivelada).
 
-Retângulo de render: não foi alargado (fator 1), por medição. Os retângulos
-da câmera de render (+0x78..+0x84 a vista, +0x20..+0x2C com a margem) escolhem
-os sprites que o jogo chama (`sub_00447390`): com x3, as chamadas de
-`sub_004BE060` foram de 11,8 para 20,2 por quadro (`work/t7/r2`), mas nenhum
-sprite a mais foi desenhado (6,0, 6,0 e 9,4 por quadro nos mesmos trechos com
-x1, x2 e x3, `work/t7/r1`): o d3ddll descarta o quad fora da tela antes do
-Direct3D (`gbh_DrawQuad`, 0x00E043D0 → `sub_00E02CC0`,
-0x00E02DDF..0x00E02E29 → 0x00E031C5), e a 3D captura os sprites pelos
-triângulos. O mecanismo (alargar no início do desenho, devolver em
-0x0045A619, só se a palavra ainda tiver o valor escrito) fica, testado e
-provado nos replays com x2 (`GTA2_3D_RECT_F=2`). O bloco do jogo não usa esses
-retângulos; o pico das listas de blocos foi 142 de 1500 (o guarda
-`gta2_tile_full`, 0x0046BB9A, registra se uma lista enche).
+Retângulo de render: alargado 4 vezes em torno do centro enquanto a 3D
+desenha. Os retângulos da câmera de render (+0x78..+0x84 a vista, +0x20..+0x2C
+com a margem) escolhem os sprites que o jogo chama (`sub_00447390`): com x3,
+as chamadas de `sub_004BE060` foram de 11,8 para 20,2 por quadro
+(`work/t7/r2`), mas o d3ddll descartava o quad fora da tela antes do Direct3D
+(`gbh_DrawQuad`, 0x00E043D0 → `sub_00E02CC0`, os quatro testes em
+0x00E02DDF..0x00E02E29 → 0x00E031C5), e nenhum sprite a mais chegava à 3D
+(6,0, 6,0 e 9,4 por quadro com x1, x2 e x3, `work/t7/r1`). Agora, com a
+passada 3D desenhando o quadro e dentro do desenho de um sprite, esse descarte
+é pulado (`gta2_view3d_offscreen_kept`, posto pelo `tools/patch_gen_gta2.py`
+nos quatro saltos): o quad segue para a captura, que o tira da imagem 2D como
+todo sprite na 3D. Só desenho: com a 3D desligada a função dá 0 e o salto é o
+original. Sprites desenhados por quadro nas oito janelas de 5 s do
+`classic-driving` (`work/t7/r1c`):
+
+| Fator | Média | Janelas |
+|---|---|---|
+| x1 | 13,0 | 5,9 11,6 11,8 11,8 11,6 14,0 19,4 18,0 |
+| x2 | 16,9 | 8,3 14,4 16,4 16,1 15,2 19,8 24,0 21,4 |
+| x3 | 20,4 | 10,1 15,2 20,2 20,2 18,7 24,2 28,6 26,3 |
+| x4 | 22,9 | 14,9 17,7 20,6 23,0 20,4 26,2 31,4 28,8 |
+
+Cada passo traz menos (3,9, 3,5, 2,5), mas nenhum deixa de trazer; as listas
+de blocos não usam esses retângulos e ficam no pico de 142 de 1500 (o guarda
+`gta2_tile_full`, 0x0046BB9A, nunca registrou lista cheia). O fator ficou em
+4, o topo da varredura. O alargamento é feito no início do desenho e desfeito
+em 0x0045A619, só onde a palavra ainda tem o valor escrito; o fim não olha a
+opção, e `test_toggle_mid_frame` passa pelas mesmas chamadas que o desenho
+faz (F9 no meio do quadro, nos dois sentidos, e um fim perdido).
 
 Fade: carros, pessoas e objetos somem ao longo dos últimos 1,5 blocos do
-retângulo de vista, no sentido em que a câmera olha (1,5 a 1,7 sprites
-esmaecidos por quadro de 6,5 a 7,7).
+retângulo de vista alargado, no sentido em que a câmera olha (de 1,3 a 4,0
+sprites esmaecidos por quadro com x4).
 
 Replays (tick a tick, `tools/compare_gta2_replay.py`), 3D desligada contra
 3D ligada com F9 seis vezes (dois no tick, dirigindo ou andando; dois em
 pausa com F6; dois no aviso de saída com Esc):
 
-| Replay | Fator 1 | Fator 2 |
+| Replay | Fator 1 | Fator 2 | Fator 4, build final (`work/t7/r3d`) |
+|---|---|---|---|
+| dirigir (`classic-driving`, F9 nos ticks 780 e 800) | 1483 ticks em comum, 0 diferem | 1483, 0 diferem | 1483, 0 diferem |
+| andar (`replay-walk`, F9 nos ticks 130 e 200) | 986, 0 diferem | 1037, 0 diferem | 1037, 0 diferem |
+
+Com o fator 4 já com o descarte do d3ddll pulado, antes da última correção
+(o alvo da câmera auxiliar), os mesmos replays deram 1483 e 1037 ticks em
+comum, 0 diferem (`work/t7/r3c`).
+
+Regularidade, `classic-driving` (`work/t7/r4d`). Primeiro a câmera não pode
+tremer mais que o alvo que segue. Com o tempo do relógio no lugar do tempo do
+jogo, tremia: pelos quadros mostrados (j/FPS), cada quadro contra os dois
+vizinhos com o olho a mais de 1 bloco/s, o olho media 4,12 e 2,28 ms a 60 e
+120 FPS, e o alvo desenhado 2,29 e 1,18 ms (`work/t7/r4c`), porque os
+desenhos não vêm espaçados por igual (a 60 FPS alternam 13 e 20 ms) e o
+`--fps` põe os sprites pelo tempo do tick, não pelo do desenho. Com o tempo
+do jogo, o olho mede 2,47 e 1,27 ms, e o alvo 2,37 e 1,29 ms: a câmera não
+acrescenta nada. O `work/cam/even.py` da Tarefa 7 (o do GTA1) mede o tempo da
+câmera, ticks + mistura (`[cam] ... a ... n`), contra o relógio e contra os
+quadros mostrados, em janelas de 60 quadros com 12 a 30 passos por segundo.
+O GTA2 anda a 30,3 ticks por segundo, então quase nenhuma janela passa nesse
+filtro; `work/t7/even_gta2.py` é o mesmo com 12 a 40 e as janelas e os
+quadros mostrados no FPS pedido:
+
+| FPS | `even.py` (relógio / quadros) | `even_gta2.py` (relógio / quadros) |
 |---|---|---|
-| dirigir (`classic-driving`, F9 nos ticks 780 e 800) | 1483 ticks em comum, 0 diferem | 1483, 0 diferem |
-| andar (`replay-walk`, F9 nos ticks 130 e 200) | 986, 0 diferem | 1037, 0 diferem |
-| dirigir, build final (`work/t7/r3b`) | 1483, 0 diferem | |
+| 60 | 1,86 / 0,10 ms (poucas janelas) | 4,00 / 3,35 ms (pior 14,1 / 15,6) |
+| 120 | 1,55 / 24,82 ms (quadros a 60) | 3,19 / 16,06 ms (pior 16,9 / 108) |
 
-Regularidade (`classic-driving`, `work/t7/r4c`, `work/t7/even3d.py`): cada
-quadro julgado contra os dois vizinhos (onde um movimento constante o poria),
-com o olho a mais de 1 bloco/s. Pelo relógio do desenho: 1,50 ms a 60 FPS
-(676 quadros) e 1,01 ms a 120 FPS (1082). Pelos quadros mostrados (j/FPS):
-4,12 e 2,28 ms, porque os próprios desenhos não vêm espaçados por igual (a
-60 FPS alternam 13 e 20 ms; desvio do espaçamento 19 ms a 60, 11 ms a 120); o
-alvo desenhado pelo `--fps` mede 2,29 e 1,18 ms nessa mesma régua. O ajuste
-linear em janelas de meio segundo (o de `work/cam/even.py`) dá 44 e 64 ms:
-nesse cenário a câmera quase só acelera e freia (o carro anda uns 3 s), e a
-aproximação exponencial não é uma reta; não mede tremor.
+O resto é o relógio da mistura do `--fps` (`gta2_fps.c`: a mistura conta
+desde a hora em que o tick rodou, e os ticks não rodam no compasso), o mesmo
+que move a imagem 2D; a 120 FPS a máquina desenhou 88,7 quadros por segundo,
+e a régua dos quadros mostrados supõe 120. A meta de 1,5 ms não é atingida
+por essa mistura, e não pela câmera. O ajuste linear de meio segundo sobre o
+caminho do olho (`even3d.py`) não mede tremor: nesse cenário a câmera quase
+só acelera e freia.
 
-Vazamentos (`leaks` 60 s depois do início, `classic-driving` 90 s): 419
-vazamentos, 20048 bytes, com a 3D desligada e ligada.
+Vazamentos (`leaks` 60 s depois do início, `classic-driving` 90 s, fator 4):
+419 vazamentos, 20048 bytes, com a 3D desligada e ligada (`work/t7/r4d`).
 
-Renascer: não alcançado no jogo. Duas tentativas de morte ou prisão
-(`work/t7/r5`, `r5b`: os códigos de nome GOURANGA e ADWDVDBE digitados,
-tiros em giro por 90 s) não mataram nem prenderam o jogador. O salto de 3
-blocos ou mais tem a cobertura de `test_jump_snaps` e `test_snap_reported`, e
-no jogo cada religar da 3D e cada início de nível registram `[3d] camera
-snapped` (ticks 1, 801, 1061, 1227 no replay de dirigir).
+Saltos e renascer. Morte: duas tentativas (`work/t7/r5`, `r5b`: os códigos de
+nome GOURANGA e ADWDVDBE digitados, tiros em giro por 90 s) não mataram o
+jogador. Prisão: duas tentativas (`work/t7/r7`). A primeira, a pé, socando em
+volta por 100 s, não saiu do lugar (o jogador ficou a 2 blocos do início). A
+segunda, no carro do `classic-driving` batendo por 30 s, foi presa: no tick
+1136 a polícia tira o jogador do carro, no 1157 o jogo o põe na delegacia
+(233,5 187,5) com a vista parada na prisão (BUSTED!, a câmera auxiliar, modo
+2) e no 1227 ele sai da delegacia num carro de polícia (215,5 179,5), como a
+imagem 2D do mesmo replay mostra (`work/t7/r7b`). Na 3D: no tick 1158 a
+câmera auxiliar ainda apontava o jogador, já na delegacia, e a 3D pulava 69,5
+blocos até lá e voltava no tick seguinte; corrigido (um alvo auxiliar a 3
+blocos ou mais do centro da câmera de render não é seguido, `test_pick`). Com
+a correção (`work/t7/r7c`) o único salto é o do renascer: `[3d] camera
+snapped: the player's car at 215.5 179.5 2.0, moved (tick 1228)`, 49,8
+blocos, e o olho cai no primeiro quadro já 5 blocos atrás e 2 acima (passo
+seguinte 0,01 bloco): sem varredura. A troca de nível pelo menu (wil → bil no
+mesmo processo, a rota da Tarefa 5, `work/t7/r6`) também salta: `moved (tick
+1818)`, 121 blocos, o olho a 4,27 do alvo no primeiro quadro e parado depois.

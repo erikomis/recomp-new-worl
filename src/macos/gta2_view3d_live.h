@@ -40,6 +40,16 @@ int  v3d_rect_hold(v3d_rect_hold_t *h, uint32_t *cam, float f, int32_t lo, int32
  * written (someone else wrote it meanwhile) is left as found and counted:
  * the return value, 0 normally. Does nothing when not held. */
 int  v3d_rect_release(v3d_rect_hold_t *h);
+/* A draw's two ends, as gta2_view3d.m calls them. v3d_rect_frame_begin, at
+ * the top of every draw (the 3D view on or off): a hold whose draw end was
+ * not seen is put back first; then, only when this frame's 3D pass draws
+ * (drawing, with the camera's words at cam), the rectangles are widened.
+ * v3d_rect_frame_end, first thing at the world's end (0x0045A619, every
+ * draw): put back. It takes no flag, so F9 between the two cannot leave them
+ * widened. Both return the words found changed by others in what they put
+ * back, -1 when nothing was held. */
+int  v3d_rect_frame_begin(v3d_rect_hold_t *h, int drawing, uint32_t *cam, float f, int32_t lo, int32_t hi);
+int  v3d_rect_frame_end(v3d_rect_hold_t *h);
 
 /* ---- the sprites' fade ----
  * Alpha 1 to 0 over the last `band` blocks before the rectangle's edge
@@ -59,8 +69,9 @@ typedef struct {
 enum { V3D_SRC_NONE, V3D_SRC_PED, V3D_SRC_CAR, V3D_SRC_AUX_PED, V3D_SRC_AUX_CAR, V3D_SRC_AUX_OBJ, V3D_SRC_CENTRE };
 extern const char *const v3d_src_name[7];
 /* The camera's target: in modes 2 and 3 the aux camera's (its object, else
- * its ped's car, else its ped), else the player's car, else the player's ped;
- * the render camera's centre when none is there. speed (blocks a second) goes
+ * its ped's car, else its ped) unless it lies 3 blocks or more off the render
+ * camera's centre (the view the game shows), else the player's car, else the
+ * player's ped; the render camera's centre when none is there. speed (blocks a second) goes
  * in for a car. Returns the source (V3D_SRC_NONE: t untouched). */
 int  v3d_pick_target(const v3d_live_in_t *in, float speed, v3d_target_t *t);
 

@@ -138,6 +138,10 @@ void gta2_fps_sprite(void) {
     }
 }
 
+/* This draw's blend, 0..1 from the tick before the last to the last (1
+ * without --fps): GTA2 in 3D's camera runs on the same time as the sprites. */
+float gta2_fps_alpha(void) { return g_alpha; }
+
 /* The top of sub_00461960, the draw: the blend for this frame. */
 void gta2_fps_draw_begin(void) {
     if (g_gta2_fps <= 30) return;
