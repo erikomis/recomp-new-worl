@@ -49,7 +49,7 @@ static void test_cube(void) {
     }
     for (size_t i = 0; i < n; i++) CHECK(!F[i].two_sided, "face %zu two-sided", i);
     CHECK(faces(0, 0, F, 0) == 5 && faces(0, 0, F, 2) == 5, "a short buffer still counts all");
-    for (size_t i = 0; i < n; i++) if (F[i].kind == V3D_RIGHT) {   /* x+1, the outside is +x: bottom-left is the one with larger y */
+    for (size_t i = 0; i < n; i++) if (F[i].kind == V3D_RIGHT) {   /* x+1: the wall runs from its north end (y 6) to its south end (y 7) */
         CHECK(near_(F[i].p[0][0], 6) && near_(F[i].p[0][1], 6) && near_(F[i].p[0][2], 2), "right wall start");
         CHECK(near_(F[i].p[2][1], 7) && near_(F[i].p[2][2], 3), "right wall end");
     }
@@ -144,6 +144,70 @@ static void test_diagonal_wall_45(void) {
         CHECK(near_(F[i].p[0][0], 4) && near_(F[i].p[0][1], 5), "diagonal runs SW->NE");
     } else if (F[i].kind != V3D_LID) sides++;
     CHECK(diag == 1 && sides == 2 && n == 4, "diagonal %d, sides %d, total %zu", diag, sides, n);
+}
+
+/* faces by kind; word tiles: left T+1, right T+2, top T+3, bottom T+4 */
+static int nkind(size_t n, int kind) { int k = 0; for (size_t i = 0; i < n; i++) k += F[i].kind == kind; return k; }
+static const v3d_face_t *kind_face(size_t n, int kind) { for (size_t i = 0; i < n; i++) if (F[i].kind == kind) return &F[i]; return NULL; }
+
+static void diag_wall(int code, int cmx, int cmy, int left, float sx, float sy, float ex, float ey, int sk1, int sk2) {
+    reset(); blk(1, T + 1, T + 2, T + 3, T + 4, T, (unsigned)code); put(4, 4, 0, 1);
+    size_t n = faces(0, 0, F, 64); const v3d_face_t *l = the_lid(n);
+    CHECK(n == 4 && l, "code %d: %zu faces", code, n);
+    if (!l) return;
+    CHECK(lidz(l, 4 + cmx, 4 + cmy) < 0, "code %d: the open corner is missing", code);
+    int corners = 0;
+    for (int i = 0; i < 4; i++) if (lidz(l, 4 + (i == 1 || i == 2), 4 + (i >= 2)) >= 0) corners++;
+    CHECK(corners == 3, "code %d: triangle", code);
+    const v3d_face_t *d = kind_face(n, left ? V3D_LEFT : V3D_RIGHT);
+    CHECK(d && d->tile == (unsigned)(left ? T + 1 : T + 2), "code %d: wall word", code);
+    if (d) CHECK(near_(d->p[0][0], 4 + sx) && near_(d->p[0][1], 4 + sy) && near_(d->p[1][0], 4 + ex) && near_(d->p[1][1], 4 + ey),
+                 "code %d: diagonal %g,%g -> %g,%g", code, d->p[0][0] - 4, d->p[0][1] - 4, d->p[1][0] - 4, d->p[1][1] - 4);
+    CHECK(nkind(n, sk1) == 1 && nkind(n, sk2) == 1, "code %d: the two right-angle edges", code);
+}
+static void test_diagonal_walls_46_48(void) {
+    diag_wall(45, 0, 0, 1, 0, 1, 1, 0, V3D_RIGHT, V3D_BOTTOM);    /* solid SE */
+    diag_wall(46, 1, 0, 0, 0, 0, 1, 1, V3D_LEFT, V3D_BOTTOM);     /* solid SW; diagonal NW->SE */
+    diag_wall(47, 0, 1, 1, 1, 1, 0, 0, V3D_RIGHT, V3D_TOP);       /* solid NE; diagonal SE->NW */
+    diag_wall(48, 1, 1, 0, 1, 0, 0, 1, V3D_LEFT, V3D_TOP);        /* solid NW; diagonal NE->SW */
+}
+
+static void test_diagonal_slopes_49_52(void) {
+    /* 4-sided: a plane, 0 at the falling corner F, 1 at O, 0.5 between; a lid and the two walls that touch O */
+    reset(); blk(1, T + 1, T + 2, T + 3, T + 4, T, 49); put(4, 4, 1, 1);        /* F = NW, O = SE */
+    size_t n = faces(0, 0, F, 64); const v3d_face_t *l = the_lid(n);
+    CHECK(n == 3 && l, "49: %zu faces", n);
+    CHECK(l && near_(lidz(l, 4, 4), 1) && near_(lidz(l, 5, 4), 1.5f) && near_(lidz(l, 5, 5), 2) && near_(lidz(l, 4, 5), 1.5f), "49 plane");
+    CHECK(nkind(n, V3D_RIGHT) == 1 && nkind(n, V3D_BOTTOM) == 1, "49: the walls at O");
+    const v3d_face_t *w = kind_face(n, V3D_RIGHT);
+    CHECK(w && near_(w->p[0][1], 4) && near_(w->p[2][1], 5) && near_(w->p[2][2], 2) && near_(w->p[3][2], 1.5f), "49 right wall 0.5 -> 1");
+    reset(); blk(1, T + 1, T + 2, T + 3, T + 4, T, 52); put(4, 4, 1, 1);        /* F = SE, O = NW */
+    n = faces(0, 0, F, 64); l = the_lid(n);
+    CHECK(n == 3 && l, "52: %zu faces", n);
+    CHECK(l && near_(lidz(l, 5, 5), 1) && near_(lidz(l, 4, 4), 2) && near_(lidz(l, 5, 4), 1.5f) && near_(lidz(l, 4, 5), 1.5f), "52 plane");
+    CHECK(nkind(n, V3D_LEFT) == 1 && nkind(n, V3D_TOP) == 1, "52: the walls at O");
+    /* 3-sided (lid tile 1023): no lid; the sloped triangle, 0 at the two corners next to O and 1 at O, and the walls at O */
+    for (int k = 0; k < 2; k++) {
+        int code = k ? 52 : 49;
+        reset(); blk(1, T + 1, T + 2, T + 3, T + 4, 1023, (unsigned)code); put(4, 4, 1, 1);
+        n = faces(0, 0, F, 64);
+        CHECK(n == 3 && !the_lid(n), "%d 3-sided: %zu faces", code, n);
+        const v3d_face_t *s = kind_face(n, k ? V3D_RIGHT : V3D_LEFT);              /* the sloped face: the F side's word */
+        CHECK(s && s->tile == (unsigned)(k ? T + 2 : T + 1), "%d slanted face word", code);
+        if (!s) continue;
+        float ox = k ? 4 : 5, oy = k ? 4 : 5, fxx = k ? 5 : 4, fyy = k ? 5 : 4;   /* O and F corners */
+        int apex = 0;
+        for (int i = 0; i < 3; i++) {
+            if (near_(s->p[i][0], ox) && near_(s->p[i][1], oy)) { apex++; CHECK(near_(s->p[i][2], 2), "apex height"); }
+            else CHECK(near_(s->p[i][2], 1), "base height");
+        }
+        CHECK(apex == 1, "%d one apex", code);
+        float a[3], b[3];
+        for (int i = 0; i < 3; i++) { a[i] = s->p[1][i] - s->p[0][i]; b[i] = s->p[2][i] - s->p[0][i]; }
+        float nx = a[1] * b[2] - a[2] * b[1], ny = a[2] * b[0] - a[0] * b[2], nz = a[0] * b[1] - a[1] * b[0];
+        CHECK(nx * (fxx - 4.5f) + ny * (fyy - 4.5f) > 0 && nz > 0, "%d slanted face looks toward F and up", code);
+        CHECK(nkind(n, k ? V3D_LEFT : V3D_RIGHT) == 1 && nkind(n, k ? V3D_TOP : V3D_BOTTOM) == 1, "%d walls at O", code);
+    }
 }
 
 static void test_partial_53_61(void) {
@@ -248,7 +312,7 @@ static int real_maps(void) {
 
 int main(void) {
     test_cube(); test_air_and_zero_faces(); test_flat_pair(); test_slope_26(); test_slope_7(); test_slope_45();
-    test_diagonal_wall_45(); test_partial_53_61(); test_rotation_flip_uv(); test_chunk_hash_changes(); test_solid();
+    test_diagonal_wall_45(); test_diagonal_walls_46_48(); test_diagonal_slopes_49_52(); test_partial_53_61(); test_rotation_flip_uv(); test_chunk_hash_changes(); test_solid();
     int found = real_maps();
     if (fails) { printf("FAILED (%d)\n", fails); return 1; }
     if (!found) { printf("synthetic cases passed; no map under GTA2_DATA: real-map part skipped\n"); return 77; }

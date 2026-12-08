@@ -13,7 +13,10 @@
  * top-down check of the later tasks is what confirms or flips it.
  *
  * Units are blocks. x is east, y is south, z is up (INFERRED). A face's
- * corners are counter-clockwise seen from outside, in a right-handed x,y,z.
+ * corners are counter-clockwise seen from outside when x,y,z are taken as plain
+ * right-handed numbers (x cross y = z). With x east, y south and z up that is a left-handed world: a
+ * viewer standing outside sees the same order clockwise, so a renderer that draws the world as
+ * east/south/up must set its front-face winding accordingly.
  */
 #ifndef GTA2_VIEW3D_MAP_H
 #define GTA2_VIEW3D_MAP_H

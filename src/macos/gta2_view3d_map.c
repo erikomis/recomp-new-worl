@@ -217,7 +217,10 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
     if (mode == 2) {
         /* INFERRED: 49-52 are up-left, up-right, down-left, down-right: the corner F the slope falls to
          * (NW, NE, SW, SE). A 4-sided one is a plane, 0 at F, 1 at the opposite corner O, 0.5 at the
-         * others, and draws no walls (the spec: the small triangles under it are not drawn). A 3-sided
+         * others. Its walls: the spec says only that "the small triangles under a 4-sided slope are not
+         * drawn". INFERRED: those are the two edges that touch F (heights 0 to 0.5); the two edges that touch
+         * O (0.5 to 1) are not small triangles and are drawn, each as a trapezoid up to the lid. Task 5's
+         * top-down check settles whether the spec meant fewer. A 3-sided
          * one (lid tile 1023, a spire) has no lid: it is the triangle A,B,O (the two corners next to O at
          * 0, O at 1) with the walls on the two edges that touch O; the sloped face takes the left word
          * on the west blocks and the right word on the east ones. */
@@ -231,6 +234,8 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
                 xform(uv, lid);
                 emit(c, p, uv, lid, V3D_LID);
             }
+            for (int e = 0; e < 4; e++)
+                if (EA[e] == o || EB[e] == o) edge_wall(c, e, 1 + e, s[e], fx, fy, fz, h, 0);
             return;
         }
         for (int i = 0; i < 4; i++) h[i] = i == o ? 1.0f : 0.0f;
