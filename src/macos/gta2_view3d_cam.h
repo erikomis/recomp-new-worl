@@ -22,7 +22,12 @@ typedef struct {
 } v3d_cam_t;
 typedef int (*v3d_solid_fn)(void *ctx, float x, float y, float z);
 
-void  v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_fn solid, void *ctx);
+/* Returns 1 when it snapped (the first update, dt <= 0, or a jump of 3 blocks
+ * or more: respawn, teleport, a new target), else 0. The collision ray runs
+ * from a pivot at head height (1 block) over the target, and the eye never
+ * goes under it: a wall right behind brings the eye in over the target,
+ * looking down at it, not down to its feet. */
+int   v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_fn solid, void *ctx);
 /* Column-major, for Metal: clip x right, y up, z in 0..1 (near 0.05, far 200 blocks). */
 void  v3d_cam_matrices(const v3d_cam_t *c, float aspect, float fovy_deg, float view[16], float proj[16]);
 float v3d_heading_of_ang16(uint16_t a);   /* Ang16, 1440 to a turn, to radians in [0, 2pi) */

@@ -8,7 +8,8 @@
  * apart. These scripts are timed by the world tick instead:
  *
  *   GTA2_TICK_KEYS="60:up*60,130:left*15"  key down at world tick 60, up 60
- *                                          ticks later (names as GTA_KEYS)
+ *                                          ticks later (names as GTA_KEYS;
+ *                                          host-... goes to the host, once)
  *   GTA2_TICK_LOG=path                      a line per tick: player, vehicle,
  *                                          cash, actions and the rand state
  *   GTA2_TICK_SHOTS="50,120"                the first frame flipped once the
@@ -27,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "win32hle.h"
 #include "gta_keys.h"
 
@@ -74,7 +76,8 @@ int gta2_replay_start(void) {
             long hold = 1;
             if (star) *star = 0, hold = strtol(star + 1, NULL, 10);
             int vk, scan;
-            if (!gta_keys_lookup(name, &vk, &scan) || hold < 1) { fprintf(stderr, "[replay] no key '%s'\n", name); continue; }
+            if (!strncasecmp(name, "host-", 5)) vk = -1, scan = 0, hold = 1;   /* a host command (host-3d: F9); the hook is set later */
+            else if (!gta_keys_lookup(name, &vk, &scan) || hold < 1) { fprintf(stderr, "[replay] no key '%s'\n", name); continue; }
             g_events = realloc(g_events, sizeof *g_events * (size_t)(g_nevents + 2));
             uint32_t t = (uint32_t)strtoul(it, NULL, 10);
             event_t down = { t, vk, scan, 1, "" }, up = { t + (uint32_t)hold, vk, scan, 0, "" };
@@ -113,6 +116,11 @@ void gta2_replay_tick(void) {
     while (g_next_event < g_nevents && g_events[g_next_event].tick <= t) {
         event_t *e = &g_events[g_next_event++];
         if (e->tick < t) continue;                       /* already past (the city began later) */
+        if (e->vk < 0) {                                 /* a host command, on its down only */
+            if (e->down && gta_keys_host_hook) gta_keys_host_hook(e->name + 5), fprintf(stderr, "[replay] tick %u: %s\n", t, e->name);
+            else if (e->down) fprintf(stderr, "[replay] tick %u: %s, no host to take it\n", t, e->name);
+            continue;
+        }
         hle_input_key(e->down, (uint32_t)e->vk, (uint32_t)e->scan);
         fprintf(stderr, "[replay] tick %u: %s %s\n", t, e->name, e->down ? "down" : "up");
     }

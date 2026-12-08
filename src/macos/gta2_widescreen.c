@@ -276,6 +276,7 @@ int gta2_tile_full(void) {
     if (!g_tile_refused++) fprintf(stderr, "[widescreen] a layer's block list is full (1500): further blocks refused\n");
     return 1;
 }
+uint32_t gta2_tile_peak(void) { return g_tile_peak; }   /* read by the 3D view's report (gta2_view3d.m) */
 void gta2_tile_report(void) {
     static uint32_t last;
     if (g_tile_peak != last) {

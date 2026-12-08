@@ -1,0 +1,73 @@
+/*
+ * gta2_view3d_live.h - GTA2 in 3D: what the live camera takes from the game,
+ * and the render rectangle widened while a frame is drawn.
+ *
+ * Pure C, no Metal and no guest memory: gta2_view3d.m reads the game and
+ * hands the numbers (and, for the rectangles, a host pointer to the render
+ * camera's words) to these functions; the unit test hands them its own.
+ * Units: blocks (x east, y south, z up) unless said Q14 (16384 a block, the
+ * game's fixed point).
+ */
+#ifndef GTA2_VIEW3D_LIVE_H
+#define GTA2_VIEW3D_LIVE_H
+
+#include <stdint.h>
+#include "gta2_view3d_cam.h"
+
+/* ---- the render rectangles ----
+ * The render camera (player+0x14C) keeps the view rectangle x0, x1, y0, y1 at
+ * +0x78, +0x7C, +0x80, +0x84 and the same widened by a margin at +0x20, +0x24,
+ * +0x28, +0x2C (x0 - m, x1 + m, y0 - m, y1 + m), Q14, both written by
+ * sub_0041E7A0 (0x0041E851..0x0041E90A; gta2_widescreen.c's camera_compute
+ * redoes the arithmetic and its self-test checks it frame by frame). */
+#define V3D_RECT_WORDS 8
+extern const uint32_t v3d_rect_off[V3D_RECT_WORDS];   /* +0x78 +0x7C +0x80 +0x84, then +0x20 +0x24 +0x28 +0x2C */
+
+/* The view rectangle scaled about its centre by f and kept inside lo..hi (the
+ * map's bounds, as the game clamps it), the margin rectangle kept at the
+ * game's own margins around it. view/margin: x0, x1, y0, y1. */
+void v3d_rect_widen(const int32_t view[4], const int32_t margin[4], float f, int32_t lo, int32_t hi,
+                    int32_t out_view[4], int32_t out_margin[4]);
+
+/* One draw's hold on the rectangles: the words as the game left them, and as
+ * written. Zero-initialize. */
+typedef struct { uint32_t *cam; uint32_t saved[V3D_RECT_WORDS], put[V3D_RECT_WORDS]; int held; } v3d_rect_hold_t;
+/* Saves the rectangles of the camera at host pointer cam (its first word) and
+ * writes them widened by f. Nothing is written for f <= 1 or a hold already
+ * held. Returns 1 when written. */
+int  v3d_rect_hold(v3d_rect_hold_t *h, uint32_t *cam, float f, int32_t lo, int32_t hi);
+/* Puts every word back as saved. A word that no longer holds what was
+ * written (someone else wrote it meanwhile) is left as found and counted:
+ * the return value, 0 normally. Does nothing when not held. */
+int  v3d_rect_release(v3d_rect_hold_t *h);
+
+/* ---- the sprites' fade ----
+ * Alpha 1 to 0 over the last `band` blocks before the rectangle's edge
+ * (x0, x1, y0, y1, blocks), along the camera's view direction (fx, fy) from
+ * the point: how far the point is from leaving the rectangle going the way
+ * the camera looks. 0 outside; 1 with no direction. */
+float v3d_fade_alpha(const float rect[4], float x, float y, float fx, float fy, float band);
+
+/* ---- the target ---- */
+typedef struct { int ok; float pos[3]; float heading; } v3d_place_t;   /* heading in radians, as v3d_target_t */
+typedef struct {
+    int mode;                /* the camera's control mode, player+0x68 (0..3) */
+    v3d_place_t ped, car;    /* the player's ped, and its car's sprite when in one (car.ok) */
+    v3d_place_t aux_ped, aux_car, aux_obj;   /* modes 2 and 3: the aux camera's ped (and its car), or its object */
+    v3d_place_t centre;      /* the render camera's centre: when nothing else is there */
+} v3d_live_in_t;
+enum { V3D_SRC_NONE, V3D_SRC_PED, V3D_SRC_CAR, V3D_SRC_AUX_PED, V3D_SRC_AUX_CAR, V3D_SRC_AUX_OBJ, V3D_SRC_CENTRE };
+extern const char *const v3d_src_name[7];
+/* The camera's target: in modes 2 and 3 the aux camera's (its object, else
+ * its ped's car, else its ped), else the player's car, else the player's ped;
+ * the render camera's centre when none is there. speed (blocks a second) goes
+ * in for a car. Returns the source (V3D_SRC_NONE: t untouched). */
+int  v3d_pick_target(const v3d_live_in_t *in, float speed, v3d_target_t *t);
+
+/* The target's speed, by the world tick: each new tick, the distance from the
+ * last tick's place over the ticks between (33 ms each); a jump of 3 blocks
+ * or more, another source or the tick going back starts again at 0. */
+typedef struct { uint32_t tick; int src, have; float pos[3], speed; } v3d_speed_t;
+float v3d_speed_note(v3d_speed_t *s, uint32_t tick, int src, const float pos[3]);
+
+#endif

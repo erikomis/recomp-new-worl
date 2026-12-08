@@ -44,8 +44,9 @@
  *  - sub_0040FEB0: type 2 -> the owner at [sprite+8] (0x0040FEB0..0x0040FEB9),
  *    which sub_004BE060 uses as the car (0x004BE1F9, then car+8 at
  *    0x004BE224); minimap.md has the car's sprite at car+0x50.
- *  - sub_0040FEA0: type 3 -> the owner at [sprite+8], which sub_004BE060
- *    uses as the ped (0x004BE2ED, its +0x21C flag 0x2000000 at 0x004BE30B).
+ *  - sub_0040FEA0: type 3 -> the owner at [sprite+8] (0x004BE2ED), whose
+ *    [+0x7C] (sub_00433A20, 0x004BE2F8) sub_004BE060 uses as the ped (its
+ *    +0x15C, and its +0x21C flag 0x2000000 at 0x004BE30B).
  * So 2 is a car, 3 a ped, 4, 5 and 8 objects (code and map objects); 6
  * (user) and 7 (font) are counted as objects and logged once if met. No
  * field was found that tells a decal from another object: decals are kind
@@ -84,6 +85,7 @@
 #include "gta2_hle_extensions.h"
 #include "gta2_view3d.h"
 #include "gta2_view3d_cam.h"
+#include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
 #include "gta2_view3d_shaders.metal.h"
 #include "gta2_view3d_spr.h"
@@ -605,6 +607,11 @@ static int g_city_live;                              /* the level's map, tiles o
 static int city_ready(void) { return g_city > 0 && g_map_live && g_tiles; }
 static v3d_cam_t g_cam;
 static double g_cam_t;
+/* The view rectangle the game drew this frame by (blocks: x0, x1, y0, y1),
+ * widened or not, for the sprites' fade (see "the live camera" below). */
+static float g_draw_rect[4];
+static int g_draw_rect_ok;
+#define FADE_BAND 1.5f                               /* blocks: the sprites fade out over the rectangle's last 1.5 */
 
 static int topdown_on(void) {
     static int on = -1;
@@ -1101,6 +1108,35 @@ static int far_first(const void *a, const void *b) {
     float x = ((const spr_far_t *)a)->d, y = ((const spr_far_t *)b)->d;
     return x < y ? 1 : x > y ? -1 : 0;
 }
+static uint64_t g_fade_n;                            /* sprites drawn faded, for the 5 s report */
+/* The sprites' fade (spec: "Carros, pessoas e objetos aparecem e somem com
+ * fade"): alpha 1 to 0 over the last FADE_BAND blocks of the view rectangle
+ * the game drew this frame by, along the way the camera looks, so that what
+ * enters the rectangle far ahead comes in gradually instead of at once. The
+ * view rectangle (+0x78..+0x84, the inner of the render camera's two) is the
+ * game's visible area, the one sub_0041E7A0 sizes from the camera's height
+ * and zoom; the sprites the game draws are those on its screen (see RECT_F
+ * below), so they fade out by the edge of what the game shows, never popping
+ * in or out at it. A faded sprite is drawn blended (SRCALPHA,
+ * INVSRCALPHA, far first) with its vertex alpha times the fade; an additive
+ * one has its colour times the fade. Gone at 0. */
+static float g_fade[MAX_SPRITES];
+static void fade_sprites(const float eye[3]) {
+    float fx = g_cam.look[0] - eye[0], fy = g_cam.look[1] - eye[1];
+    if (hypotf(fx, fy) < 1e-3f) fx = sinf(g_cam.yaw), fy = -cosf(g_cam.yaw);   /* looking straight down */
+    int n = 0;
+    for (int i = 0; i < g_nspr; i++) {
+        v3d_sprite_t *s = &g_spr[i];
+        float a = g_draw_rect_ok ? v3d_fade_alpha(g_draw_rect, s->pos[0], s->pos[1], fx, fy, FADE_BAND) : 1.0f;
+        g_fade[i] = a;
+        if (a >= 1.0f) continue;
+        n++;
+        int alpha_blend = !s->blend || s->blend == (5 | 6 << 8);
+        if (alpha_blend) s->blend = 5 | 6 << 8, s->shade[3] *= a, s->over_shade[3] *= a;
+        else for (int k = 0; k < 4; k++) s->shade[k] *= a, s->over_shade[k] *= a;
+    }
+    g_fade_n += (uint64_t)n;
+}
 static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], const float eye[3], const v3d_uni_t *u) {
     if (!g_nspr || !g_atlas) return;
     static int said_h;
@@ -1109,6 +1145,7 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     float right[2] = { view[0], view[4] }, rl = hypotf(right[0], right[1]);   /* the view's x row: the camera's right */
     if (rl < 1e-4f) right[0] = 1, right[1] = 0;
     else right[0] /= rl, right[1] /= rl;
+    fade_sprites(eye);
     int ncar = 0;
     for (int i = 0; i < g_nspr; i++) ncar += g_spr[i].kind == K_CAR;
     v3d_svert_t *o = sv_room((size_t)g_nspr * SPR_VERTS + (size_t)ncar * 6), *p = o;
@@ -1124,10 +1161,10 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         if (spr_solid(&g_spr[i])) p += spr_geom(p, &g_spr[i], right);
         else far[nb].d = hypotf(hypotf(g_spr[i].pos[0] - eye[0], g_spr[i].pos[1] - eye[1]), g_spr[i].pos[2] - eye[2]), far[nb++].i = i;
     int nsolid = (int)(p - o);
-    static const float shadow[4] = { 0, 0, 0, 0.35f };   /* the cars' (Task 6: alpha 0.35), a little past the box so that it shows */
     for (int i = 0; i < g_nspr; i++)
         if (g_spr[i].kind == K_CAR) {
             float c[4][3], uv[4][2];
+            float shadow[4] = { 0, 0, 0, 0.35f * g_fade[i] };   /* the cars' (Task 6: alpha 0.35), a little past the box so that it shows */
             v3d_spr_part(g_spr[i].corner, g_spr[i].uv, g_spr[i].part, c, uv);
             p += v3d_spr_ground(p, c, c[0][2] + 0.01f, SHADOW_GROW, shadow, 0);
         }
@@ -1574,36 +1611,246 @@ static void topdown_check(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     if (g_td_dumps < 2 && t - g_td_start > at[g_td_dumps]) td_dump(c, color, ++g_td_dumps);
 }
 
-/* ---- the camera behind the player (Task 7 makes it the live one) ----
- * The player's ped and its car, as gta2_replay.c reads them for its tick
- * log: [[0x5EB4FC]+0x38] the player, +0x2C4 its ped, the ped's place at
- * +0x1AC (Q14), its car at +0x16C and the car's sprite at car+0x50 (place
- * +0x14, heading +0x00), the ped's heading at [ped+0x168]+0x40 (Ang16). */
+/* ---- the live camera: behind the player, and the render rectangle widened while drawn ----
+ *
+ * Addresses from GTA 2 Recompiled (MIT, almost-drowned-rat, commit f0dbee9,
+ * docs/re/: camera_distance.md, framerate.md, minimap.md), each checked in
+ * this lift (src/recomp/gen_gta2) where said.
+ *
+ * The player. The draw (sub_00461960, whose top is gta2_view3d_draw_begin)
+ * calls sub_0045A5A0 with the game [0x5EB4FC] in ecx, which sets the render
+ * camera [0x5E3CC4] = [game+0x1C] + 0x14C (0x0045A5A0..0x0045A5AE), as
+ * gta2_fps.c's render_cam() takes it. The reference's player is game+0x38
+ * (gta2_replay.c logs it); the two are compared at run time and the first
+ * difference logged. [game+0x1C] is used throughout: it is the player whose
+ * camera is drawn, and so the one whose rectangles are widened.
+ *
+ * The target. The ped is player+0x2C4 (0x004A7FA2), its place +0x1AC (Q14),
+ * its heading [ped+0x168]+0x40 (Ang16); its car [ped+0x16C] (sub_00416B60),
+ * the car's sprite [car+0x50] (sub_0041E430/E440/E450 read its +0x14, +0x18,
+ * +0x1C), the sprite's heading +0x00. The player's camera tick (0x004A7F4D)
+ * switches on the control mode player+0x68 through the table at 0x4A81CC
+ * (read from gta2.exe: 0x4A7F8F, 0x4A7F62, 0x4A8013, 0x4A806C): mode 0 the
+ * logic camera +0x90 follows the ped, mode 1 it is moved by the keys, and in
+ * modes 2 and 3 the aux camera player+0x208 follows [player+0x2C8] (a ped,
+ * sub_0041F410) or [player+0x2CC] (an object, sub_0041EE30) and is the one
+ * copied to the render camera (0x004A80B5, the rep movsd at 0x004A80D2). The
+ * aux camera keeps its target: sub_0041F410 stores the ped at cam+0x34 and
+ * clears cam+0x38 (0x0041F41D..0x0041F424), sub_0041EE30 the object at
+ * cam+0x38 and clears +0x34 (0x0041EE3D..0x0041EE44); an object's place is
+ * its sprite's, [obj+0x50] (sub_0041E430). The 3D camera follows that
+ * target in modes 2 and 3, from behind and above as always.
+ *
+ * Drawn where it is drawn. With --fps, gta2_fps_sprite moves a sprite to its
+ * blended place for the draw; the camera takes the target's sprite as the
+ * hook saw it (gta2_view3d_sprite: the car's or object's sprite by address,
+ * a ped's by [[sprite+8]+0x7C], see the file comment), so that it moves
+ * with the picture, and the game's own fields when it was not drawn.
+ *
+ * The speed: no car speed field was taken; the target's speed is measured
+ * across world ticks (v3d_speed_note), for the car's camera distance.
+ *
+ * The render rectangle. The game picks what it draws by the render camera's
+ * rectangles (+0x78..+0x84 the view, +0x20..+0x2C with the margin; written
+ * by sub_0041E7A0, which only the camera tick calls: 0x0041F3E0 in
+ * sub_0041F2F0, from 0x004A7FC0..0x004A80BD). With the 3D view drawing, they
+ * are widened by RECT_F about their centre in gta2_view3d_draw_begin and put
+ * back in gta2_view3d_draw_end (0x0045A619): sub_0045A5A0 runs straight from
+ * the one to the other (0x0045A5A0..0x0045A614, calls only, no way out), so
+ * no tick runs in between. The put-back is keyed on the hold, not on the
+ * option: F9 between the two still restores. The logic camera (+0x90) is
+ * never written. The block renderer does not use these rectangles (its
+ * ranges come from +0x98, +0xA0 and +0xA4, 0x00472162..0x004721C2), so they
+ * cannot fill its 1500-block lists (the guard gta2_tile_full at 0x0046BB9A
+ * logs when one is full; its peak is in the report below).
+ *
+ * RECT_F, measured (Task 7, work/t7/r1 and r2, classic-driving, 3D on): the
+ * rectangles do choose the sprites the game draws (sub_00447390, called three
+ * times by the draw at 0x0045A5D4..0x0045A5EA, turns +0x78..+0x84 into map
+ * cells, 0x004473AB..0x0044743E, for sub_00446D60's lists), and x3 raised the
+ * calls of sub_004BE060 from 11.8 to 20.2 a frame. But not one more sprite
+ * was drawn (6.0, 6.0 and 9.4 a frame in the same stretches at x1, x2 and
+ * x3): every extra call ended without a quad. The game projects a sprite to
+ * the screen and d3ddll's gbh_DrawQuad (0x00E043D0, into sub_00E02CC0) drops
+ * a quad whose bounds lie off the screen ([0xE43E08..0xE43E14],
+ * 0x00E02DDF..0x00E02E29, to 0x00E031C5) before Direct3D sees it, and the 3D
+ * view captures sprites from their triangles (Task 6). So by the brief's own
+ * measure (raise F until new sprites stop appearing) F is 1: the rectangles
+ * are not widened, and the view's sprites are those of the game's own
+ * screen. The hold stays, tested and proven in the replays at x2 (Task 7), for
+ * a capture that would take a sprite at its call; GTA2_3D_RECT_F sets a
+ * factor for a measurement. */
+#define RECT_F 1.0f
+#define PLAYER_OF_GAME 0x1Cu
+#define TICK16() ((uint32_t)MEM16(TICK_VA))
+static v3d_rect_hold_t g_rect;
+static float g_rect_f = -1;
+static v3d_speed_t g_speed;
+static int g_src = -1;                               /* the source followed last */
+static uint32_t g_tgt_ped, g_tgt_spr;                /* this frame's target, to be seen drawn */
+static int g_tgt_seen;
+static double g_draw_t;                              /* when this frame's draw began (gta2_fps_draw_begin blends by the same moment) */
+static float g_tgt_pos[3], g_tgt_head;
+static uint32_t g_rect_t0;
+static uint64_t g_rect_frames, g_rect_spr, g_rect_changed;
+uint32_t gta2_tile_peak(void);                      /* gta2_widescreen.c: the block lists' peak */
+
+static float rect_f(void) {
+    if (g_rect_f < 0 && !getenv("GTA2_3D_RECT_F") && RECT_F <= 1.0f)
+        fprintf(stderr, "[3d] render rect not widened: the game drops sprites off its screen (d3ddll's gbh_DrawQuad, "
+                        "0x00E02DDF..0x00E02E29) before they reach the 3D view, so a wider rectangle shows none more\n");
+    if (g_rect_f < 0) {
+        const char *e = getenv("GTA2_3D_RECT_F");
+        g_rect_f = e ? (float)atof(e) : RECT_F;
+        if (!(g_rect_f >= 1.0f && g_rect_f <= 8.0f)) g_rect_f = RECT_F;
+        if (e) fprintf(stderr, "[3d] render rect: x%.2f (GTA2_3D_RECT_F)\n", g_rect_f);
+    }
+    return g_rect_f;
+}
+static uint32_t player_of(void) {
+    uint32_t game = MEM32(GAME_VA);
+    if (!game) return 0;
+    uint32_t p = MEM32(game + PLAYER_OF_GAME), ref = MEM32(game + 0x38);
+    static int said, said_differ;
+    if (!said && p) said = 1, fprintf(stderr, "[3d] camera: the player [game+0x1C] %08X, the reference's [game+0x38] %08X: %s\n",
+                                      p, ref, p == ref ? "the same" : "different");
+    else if (said && p != ref && !said_differ)
+        said_differ = 1, fprintf(stderr, "[3d] camera: the player [game+0x1C] %08X differs from [game+0x38] %08X; [game+0x1C] followed\n", p, ref);
+    return p;
+}
+static void place_q14(uint32_t at, v3d_place_t *p) {
+    p->ok = 1;
+    for (int i = 0; i < 3; i++) p->pos[i] = (float)(int32_t)MEM32(at + 4 * (uint32_t)i) / 16384.0f;
+}
+static void place_of_sprite(uint32_t spr, v3d_place_t *p) {
+    if (!spr) return;
+    place_q14(spr + 0x14, p);
+    p->heading = v3d_heading_of_ang16(MEM16(spr));
+}
+static void place_of_ped(uint32_t ped, v3d_place_t *on_foot, v3d_place_t *car) {
+    if (!ped) return;
+    uint32_t phys = MEM32(ped + 0x168), veh = MEM32(ped + 0x16C);
+    place_q14(ped + 0x1AC, on_foot);
+    on_foot->heading = phys ? v3d_heading_of_ang16(MEM16(phys + 0x40)) : g_cam.yaw;
+    if (veh) place_of_sprite(MEM32(veh + 0x50), car);
+}
+/* The game's state for the target, and what to look for among the frame's sprites. */
+static uint32_t live_read(v3d_live_in_t *in, uint32_t *ped_out, uint32_t *spr_out) {
+    memset(in, 0, sizeof *in);
+    *ped_out = *spr_out = 0;
+    uint32_t player = player_of();
+    if (!player) return 0;
+    in->mode = (int)MEM32(player + 0x68);
+    uint32_t ped = MEM32(player + 0x2C4), aux = player + 0x208, aux_ped = 0, aux_obj = 0;
+    if (in->mode == 2 || in->mode == 3)              /* the aux camera's targets mean something only while it is drawn */
+        aux_ped = MEM32(aux + 0x34), aux_obj = MEM32(aux + 0x38);
+    place_of_ped(ped, &in->ped, &in->car);
+    place_of_ped(aux_ped, &in->aux_ped, &in->aux_car);
+    if (aux_obj) place_of_sprite(MEM32(aux_obj + 0x50), &in->aux_obj);
+    uint32_t rc = player + 0x14C;                    /* the render camera's centre, at the last target's height */
+    in->centre.ok = 1;
+    in->centre.pos[0] = (float)(int32_t)MEM32(rc + 0x98) / 16384.0f, in->centre.pos[1] = (float)(int32_t)MEM32(rc + 0x9C) / 16384.0f;
+    in->centre.pos[2] = g_cam.have ? g_cam.tgt[2] : 2.0f;
+    in->centre.heading = g_cam.yaw;
+    v3d_target_t t;
+    switch (v3d_pick_target(in, 0, &t)) {
+    case V3D_SRC_PED: *ped_out = ped; break;
+    case V3D_SRC_AUX_PED: *ped_out = aux_ped; break;
+    case V3D_SRC_CAR: *spr_out = MEM32(MEM32(ped + 0x16C) + 0x50); break;
+    case V3D_SRC_AUX_CAR: *spr_out = MEM32(MEM32(aux_ped + 0x16C) + 0x50); break;
+    case V3D_SRC_AUX_OBJ: *spr_out = MEM32(aux_obj + 0x50); break;
+    default: break;
+    }
+    return player;
+}
+/* gta2_view3d_sprite: is this the target, as drawn? */
+static void target_note(uint32_t spr, uint32_t type, const float pos[3], float heading) {
+    uint32_t own = g_tgt_ped && type == 3 ? MEM32(spr + 8) : 0;   /* the ped is [owner+0x7C], as sub_004BE060 takes it */
+    if (!(g_tgt_spr && spr == g_tgt_spr) && !(own && MEM32(own + 0x7C) == g_tgt_ped)) return;
+    memcpy(g_tgt_pos, pos, sizeof g_tgt_pos), g_tgt_head = heading, g_tgt_seen = 1;
+}
+
+/* At the top of a draw the 3D pass will draw: the target to look for, and the rectangles widened. */
+static void live_begin(void) {
+    v3d_live_in_t in;
+    g_tgt_seen = 0;
+    uint32_t player = live_read(&in, &g_tgt_ped, &g_tgt_spr);
+    g_draw_rect_ok = 0;
+    g_draw_t = now_s();
+    if (!player) return;
+    uint32_t cam = player + 0x14C;
+    /* kept inside the map's bounds as sub_0041E7A0 keeps it ([0x5E3DC8] and [0x5E3E30], 0x0041E854..0x0041E889) */
+    v3d_rect_hold(&g_rect, (uint32_t *)(void *)&MEM32(cam), rect_f(), (int32_t)MEM32(0x005E3DC8u), (int32_t)MEM32(0x005E3E30u));
+    for (int i = 0; i < 4; i++) g_draw_rect[i] = (float)(int32_t)MEM32(cam + v3d_rect_off[i]) / 16384.0f;
+    g_draw_rect_ok = 1;
+}
+/* At the world's end (0x0045A619), whatever the option says now. */
+static void live_end(void) {
+    if (!g_rect.held) return;
+    int changed = v3d_rect_release(&g_rect);
+    if (changed) {
+        static int said;
+        g_rect_changed += (uint64_t)changed;
+        if (!said) said = 1, fprintf(stderr, "[3d] render rect: %d of its words were written during the draw; left as written\n", changed);
+    }
+}
+/* Every 5 s: the factor and what it brings. */
+static void live_report(int nspr) {
+    uint32_t t = hle_ticks_ms();
+    if (!g_rect_t0) g_rect_t0 = t;
+    g_rect_frames++, g_rect_spr += (uint64_t)nspr;
+    if (t - g_rect_t0 < 5000) return;
+    fprintf(stderr, "[3d] render rect ×%.2f: %.1f sprites drawn a frame over %llu frames, %.1f of them faded; the block lists' peak %u of 1500\n",
+            rect_f(), (double)g_rect_spr / (double)g_rect_frames, (unsigned long long)g_rect_frames,
+            (double)g_fade_n / (double)g_rect_frames, gta2_tile_peak());
+    g_rect_t0 = t, g_rect_frames = g_rect_spr = g_fade_n = 0;
+}
+
+/* The pass: the target, its speed, the camera, and the snaps logged. */
 static int solid_cb(void *ctx, float x, float y, float z) { return v3d_solid(ctx, x, y, z); }
-static int cam_target(v3d_target_t *t) {
-    uint32_t game = MEM32(GAME_VA), player = game ? MEM32(game + 0x38) : 0, ped = player ? MEM32(player + 0x2C4) : 0;
-    if (!ped) return -1;
-    uint32_t car = MEM32(ped + 0x16C), spr = car ? MEM32(car + 0x50) : 0, phys = MEM32(ped + 0x168);
-    memset(t, 0, sizeof *t);
-    uint32_t at = spr ? spr + 0x14 : ped + 0x1AC;
-    t->x = (float)(int32_t)MEM32(at) / 16384.0f, t->y = (float)(int32_t)MEM32(at + 4) / 16384.0f;
-    t->z = (float)(int32_t)MEM32(at + 8) / 16384.0f;
-    t->heading = spr ? v3d_heading_of_ang16(MEM16(spr)) : phys ? v3d_heading_of_ang16(MEM16(phys + 0x40)) : g_cam.yaw;
-    t->in_car = spr != 0;
-    return 0;
+static void live_camera(void) {
+    v3d_live_in_t in;
+    uint32_t ped, spr;
+    v3d_target_t t;
+    memset(&t, 0, sizeof t);
+    live_read(&in, &ped, &spr);
+    int src = v3d_pick_target(&in, 0, &t);
+    if (src == V3D_SRC_NONE) {                       /* not in a game: where the camera was */
+        t.x = g_cam.tgt[0], t.y = g_cam.tgt[1], t.z = g_cam.tgt[2], t.heading = g_cam.yaw;
+    }
+    float tick_pos[3] = { t.x, t.y, t.z };
+    t.speed = v3d_speed_note(&g_speed, TICK16(), src, tick_pos);
+    if (g_tgt_seen && ((ped && ped == g_tgt_ped) || (spr && spr == g_tgt_spr))) {   /* as drawn */
+        t.x = g_tgt_pos[0], t.y = g_tgt_pos[1], t.z = g_tgt_pos[2];
+        if (spr) t.heading = g_tgt_head;             /* a ped's heading stays its own ([ped+0x168]+0x40) */
+    }
+    if (src != g_src) {
+        static int n;
+        if (n++ < 100) fprintf(stderr, "[3d] camera: following %s (mode %d, tick %u)\n", v3d_src_name[src], in.mode, TICK16());
+        g_src = src;
+    }
+    float was[3] = { g_cam.tgt[0], g_cam.tgt[1], g_cam.tgt[2] };
+    int had = g_cam.have;
+    double now = g_draw_t > 0 ? g_draw_t : now_s();   /* the draw's time: the one the --fps blend placed the sprites by */
+    if (v3d_cam_update(&g_cam, &t, g_cam_t > 0 ? now - g_cam_t : 0, g_map_live ? solid_cb : NULL, &g_map)) {
+        static int n;
+        if (n++ < 200)
+            fprintf(stderr, "[3d] camera snapped: %s at %.1f %.1f %.1f, %s (tick %u)\n", v3d_src_name[src], t.x, t.y, t.z,
+                    had ? "moved" : "the first frame", TICK16());
+        if (had && n <= 200) fprintf(stderr, "[3d] camera snapped: from %.1f %.1f %.1f, %.1f blocks\n", was[0], was[1], was[2],
+                                     hypotf(hypotf(t.x - was[0], t.y - was[1]), t.z - was[2]));
+    }
+    g_cam_t = now;
+    static int log = -1;                             /* GTA2_3D_CAM_LOG=1: a line a frame for the evenness (work/t7/even3d.py) */
+    if (log < 0) log = getenv("GTA2_3D_CAM_LOG") != NULL;
+    if (log)
+        fprintf(stderr, "[cam3d] t %llu tick %u eye %.4f %.4f %.4f tgt %.4f %.4f %.4f seen %d src %d\n",
+                (unsigned long long)(now * 1e9), TICK16(),
+                g_cam.eye[0], g_cam.eye[1], g_cam.eye[2], t.x, t.y, t.z, g_tgt_seen, src);
 }
 
 static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
-    v3d_target_t t;
-    if (cam_target(&t) != 0) {                                /* no ped: above the render camera's centre */
-        uint32_t rc = MEM32(RENDER_CAM_VA);
-        memset(&t, 0, sizeof t);
-        if (rc) t.x = (int32_t)MEM32(rc + 0x98) / 16384.0f, t.y = (int32_t)MEM32(rc + 0x9C) / 16384.0f, t.z = 2;
-        t.heading = g_cam.yaw;
-    }
-    double now = now_s();
-    v3d_cam_update(&g_cam, &t, g_cam_t > 0 ? now - g_cam_t : 0, g_map_live ? solid_cb : NULL, &g_map);
-    g_cam_t = now;
+    live_camera();
     float view[16], proj[16], vp[16];
     v3d_cam_matrices(&g_cam, (float)color.width / (float)color.height, FOVY, view, proj);
     mat_mul(proj, view, vp);
@@ -1654,11 +1901,18 @@ static void city_free(void) {
     [g_ck_color release], [g_ck_id release], [g_ck_depth release], [g_ck_shade release], [g_ck_shade_b release];
     g_ck_color = g_ck_id = g_ck_depth = g_ck_shade = g_ck_shade_b = nil;
     memset(&g_cam, 0, sizeof g_cam), g_cam_t = 0;
+    memset(&g_speed, 0, sizeof g_speed), g_src = -1;
     free(g_sv), g_sv = NULL, g_sv_cap = 0;
 }
 
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
+    if (g_rect.held) {                               /* never: draw_end always follows; put back before anything else */
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] render rect: still widened at a draw's start; put back\n");
+        live_end();
+    }
+    g_draw_rect_ok = 0, g_tgt_ped = g_tgt_spr = 0, g_tgt_seen = 0;
     if (!gta2_view3d_on()) {                         /* off, or not in a game: no hook */
         if (g_atlas && !g_gta2_3d_want) atlas_free();   /* turned off: the atlas goes (kept across the frontend) */
         if (g_city_live) city_free();                /* the level's map and tiles go, once */
@@ -1707,9 +1961,11 @@ void gta2_view3d_draw_begin(void) {
         return;
     }
     hle_metal_tri_hook = tri_hook;
+    live_begin();                                    /* the 3D pass draws this frame: the rectangles widened */
 }
 
 void gta2_view3d_draw_end(void) {
+    live_end();                                      /* first, and whatever F9 did since the draw's start */
     int td = hle_metal_tri_hook == tri_hook_topdown;
     hle_metal_tri_hook = g_tr == 1 && g_phase && !td ? tri_hook : NULL;   /* the trace frame: the rest of it too */
     if (!g_phase) return;
@@ -1730,6 +1986,7 @@ void gta2_view3d_draw_end(void) {
         if (g_dump_rows) fprintf(stderr, "[3d] atlas dump: no pass was drawing at the world's end; nothing written\n");
     }
     g_ck_frames++, g_ck_spr += (uint64_t)g_nspr;
+    live_report(g_nspr);
     double used = 100.0 * (double)g_used_px / ((double)ATLAS * ATLAS);
     if (used > g_ck_used_max) g_ck_used_max = used;
     check_tick();
@@ -1744,6 +2001,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));
     g_pend.kind = kind_of_type(type);
     g_pend_va = spr;
+    target_note(spr, type, g_pend.pos, g_pend.heading);
     g_pend_tex = g_over_tex = NULL, g_body = -1;
     g_ck_calls++, g_ck_types[type <= 8 ? type : 9]++;
     if (g_tr == 1 && g_tr_lines++ < 1500)

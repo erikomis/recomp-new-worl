@@ -2930,3 +2930,72 @@ saiu de wil e começou bil no mesmo processo. O ponteiro do mapa e o número do
 nível ficam iguais nessa troca; a 3D agora compara também os ponteiros e as
 contagens das colunas e dos blocos e lê o mapa de novo (`[3d] map: rebuilt for
 data\bil.gmp: 164687 faces`).
+
+## Vista 3D: a câmera ao vivo (Tarefa 7)
+
+A câmera 3D segue o jogador por trás: a pé 4 blocos atrás e 1,5 acima, no
+carro de 5 a 7 atrás conforme a velocidade (medida entre ticks) e 2 acima,
+suavizada pelo tempo real. O jogador é `[game+0x1C]`, o da câmera que o jogo
+desenha (`sub_0045A5A0` põe `[0x5E3CC4] = [game+0x1C]+0x14C`,
+0x0045A5A0..0x0045A5AE); em execução foi igual a `[game+0x38]` (o que
+`gta2_replay.c` registra: 10502120 nas duas leituras), e a primeira diferença,
+se houver, é registrada. Nos modos de câmera 2 e 3 do jogo (player+0x68,
+tabela em 0x4A81CC) a 3D segue o alvo da câmera auxiliar (player+0x208: ped
+em +0x34, objeto em +0x38). O alvo é tomado como foi desenhado (o sprite do
+carro pelo endereço, o do ped por `[[sprite+8]+0x7C]`, como `sub_004BE060` o
+lê em 0x004BE2ED/0x004BE2F8), com a mistura do `--fps`; o tempo da câmera é o
+do início do desenho, o mesmo pelo qual o `--fps` mistura os sprites.
+
+Colisão: o raio sai de um pivô 1 bloco acima do alvo, e o olho nunca desce
+abaixo dele. Com uma parede logo atrás, a câmera vem por cima do jogador e
+olha para baixo (`test_wall_right_behind`; a câmera anterior falhava em 5
+verificações: olho na altura dos pés, vista nivelada).
+
+Retângulo de render: não foi alargado (fator 1), por medição. Os retângulos
+da câmera de render (+0x78..+0x84 a vista, +0x20..+0x2C com a margem) escolhem
+os sprites que o jogo chama (`sub_00447390`): com x3, as chamadas de
+`sub_004BE060` foram de 11,8 para 20,2 por quadro (`work/t7/r2`), mas nenhum
+sprite a mais foi desenhado (6,0, 6,0 e 9,4 por quadro nos mesmos trechos com
+x1, x2 e x3, `work/t7/r1`): o d3ddll descarta o quad fora da tela antes do
+Direct3D (`gbh_DrawQuad`, 0x00E043D0 → `sub_00E02CC0`,
+0x00E02DDF..0x00E02E29 → 0x00E031C5), e a 3D captura os sprites pelos
+triângulos. O mecanismo (alargar no início do desenho, devolver em
+0x0045A619, só se a palavra ainda tiver o valor escrito) fica, testado e
+provado nos replays com x2 (`GTA2_3D_RECT_F=2`). O bloco do jogo não usa esses
+retângulos; o pico das listas de blocos foi 142 de 1500 (o guarda
+`gta2_tile_full`, 0x0046BB9A, registra se uma lista enche).
+
+Fade: carros, pessoas e objetos somem ao longo dos últimos 1,5 blocos do
+retângulo de vista, no sentido em que a câmera olha (1,5 a 1,7 sprites
+esmaecidos por quadro de 6,5 a 7,7).
+
+Replays (tick a tick, `tools/compare_gta2_replay.py`), 3D desligada contra
+3D ligada com F9 seis vezes (dois no tick, dirigindo ou andando; dois em
+pausa com F6; dois no aviso de saída com Esc):
+
+| Replay | Fator 1 | Fator 2 |
+|---|---|---|
+| dirigir (`classic-driving`, F9 nos ticks 780 e 800) | 1483 ticks em comum, 0 diferem | 1483, 0 diferem |
+| andar (`replay-walk`, F9 nos ticks 130 e 200) | 986, 0 diferem | 1037, 0 diferem |
+| dirigir, build final (`work/t7/r3b`) | 1483, 0 diferem | |
+
+Regularidade (`classic-driving`, `work/t7/r4c`, `work/t7/even3d.py`): cada
+quadro julgado contra os dois vizinhos (onde um movimento constante o poria),
+com o olho a mais de 1 bloco/s. Pelo relógio do desenho: 1,50 ms a 60 FPS
+(676 quadros) e 1,01 ms a 120 FPS (1082). Pelos quadros mostrados (j/FPS):
+4,12 e 2,28 ms, porque os próprios desenhos não vêm espaçados por igual (a
+60 FPS alternam 13 e 20 ms; desvio do espaçamento 19 ms a 60, 11 ms a 120); o
+alvo desenhado pelo `--fps` mede 2,29 e 1,18 ms nessa mesma régua. O ajuste
+linear em janelas de meio segundo (o de `work/cam/even.py`) dá 44 e 64 ms:
+nesse cenário a câmera quase só acelera e freia (o carro anda uns 3 s), e a
+aproximação exponencial não é uma reta; não mede tremor.
+
+Vazamentos (`leaks` 60 s depois do início, `classic-driving` 90 s): 419
+vazamentos, 20048 bytes, com a 3D desligada e ligada.
+
+Renascer: não alcançado no jogo. Duas tentativas de morte ou prisão
+(`work/t7/r5`, `r5b`: os códigos de nome GOURANGA e ADWDVDBE digitados,
+tiros em giro por 90 s) não mataram nem prenderam o jogador. O salto de 3
+blocos ou mais tem a cobertura de `test_jump_snaps` e `test_snap_reported`, e
+no jogo cada religar da 3D e cada início de nível registram `[3d] camera
+snapped` (ticks 1, 801, 1061, 1227 no replay de dirigir).

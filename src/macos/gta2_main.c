@@ -312,6 +312,7 @@ void recomp_trace_enter(uint32_t va) {
 uint32_t g_gta2_screen_table;
 extern int g_gta2_ws;                    /* gta2_widescreen.c */
 extern int g_gta2_3d_want;               /* gta2_view3d.m */
+void gta2_view3d_toggle(void);           /* ...F9 */
 void gta2_view3d_shutdown(void);
 static int cli_3d;
 extern int g_gta2_fps;                   /* gta2_fps.c */
@@ -487,6 +488,7 @@ static void host_command(const char *cmd) {
     if (!strcasecmp(cmd, "fullscreen")) g_win_req = 1;
     else if (!strcasecmp(cmd, "windowed")) g_win_req = 2;
     else if (sscanf(cmd, "size=%dx%d", &w, &h) == 2 && w >= 320 && h >= 240) g_win_req_w = w, g_win_req_h = h, g_win_req = 3;
+    else if (!strcasecmp(cmd, "3d")) gta2_view3d_toggle();   /* F9, from a key script: at once, from the script's thread, as a key may come mid-frame */
     else fprintf(stderr, "[window] no host command '%s'\n", cmd);
 }
 static void window_report(const char *why) {

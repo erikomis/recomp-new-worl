@@ -9,6 +9,8 @@ static int fails;
 static int near_(float a, float b, float e) { return fabsf(a - b) < e; }
 static const float PI = 3.14159265358979f;
 
+static void project(const float v[16], const float p[16], const float w[3], float o[3]);
+
 static void settle(v3d_cam_t *c, const v3d_target_t *t, v3d_solid_fn s, void *ctx) {
     memset(c, 0, sizeof *c);
     v3d_cam_update(c, t, 10.0, s, ctx);
@@ -104,6 +106,46 @@ static void test_wall_appears(void) {
     CHECK(c.eye[1] < 12, "eye y %g went past the wall", c.eye[1]);
 }
 
+/* A wall right behind the player (the fence of wil's start, Task 5's half
+ * picture): everything south of y 10.05 solid, the player at y 10 facing
+ * north. The eye must stay over the target (at head height at least), look
+ * down, and have the target in the picture, not sit at the feet looking level. */
+static int behind(void *ctx, float x, float y, float z) { (void)ctx; (void)x; (void)z; return y >= 10.05f; }
+
+static void test_wall_right_behind(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    float V[16], P[16], o[3], tp[3] = { 10, 10, 2 };
+    settle(&c, &t, behind, NULL);
+    CHECK(c.eye[2] >= t.z + 1.0f - 1e-4f, "eye z %g, under the pivot (target z %g)", c.eye[2], t.z);
+    CHECK(c.eye[1] < 10.05f, "eye y %g inside the wall", c.eye[1]);
+    CHECK(c.look[2] < c.eye[2] - 0.5f, "not looking down: eye z %g, look z %g", c.eye[2], c.look[2]);
+    v3d_cam_matrices(&c, 16.0f / 9, 60, V, P);
+    project(V, P, tp, o);
+    CHECK(fabsf(o[0]) <= 1 && fabsf(o[1]) <= 1 && o[2] > 0 && o[2] < 1, "target off the picture: %g %g %g", o[0], o[1], o[2]);
+    /* smoothed frame by frame into the wall: the same */
+    wall = 0; settle(&c, &t, wall_fn, NULL);
+    for (int i = 0; i < 240; i++) v3d_cam_update(&c, &t, 1.0 / 120, behind, NULL);
+    CHECK(c.eye[2] >= t.z + 1.0f - 1e-4f && c.eye[1] < 10.05f, "smoothed: eye %g %g %g", c.eye[0], c.eye[1], c.eye[2]);
+    /* in a car: the same pivot */
+    t.in_car = 1;
+    settle(&c, &t, behind, NULL);
+    CHECK(c.eye[2] >= t.z + 1.0f - 1e-4f && c.look[2] < c.eye[2] - 0.5f, "car: eye z %g look z %g", c.eye[2], c.look[2]);
+}
+
+/* The snap is reported: the first update, a jump, and not a small step. */
+static void test_snap_reported(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    memset(&c, 0, sizeof c);
+    CHECK(v3d_cam_update(&c, &t, 0.016, NULL, NULL) == 1, "first update not a snap");
+    t.x = 10.2f;
+    CHECK(v3d_cam_update(&c, &t, 0.016, NULL, NULL) == 0, "small step snapped");
+    t.x = 40;   /* a respawn at the hospital */
+    CHECK(v3d_cam_update(&c, &t, 0.016, NULL, NULL) == 1, "respawn not snapped");
+    v3d_cam_t s; settle(&s, &t, NULL, NULL);
+    CHECK(near_(c.eye[0], s.eye[0], 1e-4f) && near_(c.eye[1], s.eye[1], 1e-4f), "no swoop: eye %g %g, settled %g %g",
+          c.eye[0], c.eye[1], s.eye[0], s.eye[1]);
+}
+
 static void test_ang16(void) {
     CHECK(v3d_heading_of_ang16(0) == 0, "0");
     CHECK(near_(v3d_heading_of_ang16(360), PI / 2, 1e-5f), "360");
@@ -146,7 +188,7 @@ static void test_no_mirror(void) {
 
 int main(void) {
     test_behind_on_foot(); test_car_speed_distance(); test_jump_snaps(); test_smooth_small_move(); test_yaw_wrap(); test_framerate_independent(); test_wall_appears();
-    test_collision(); test_ang16(); test_matrices(); test_no_mirror();
+    test_collision(); test_ang16(); test_matrices(); test_no_mirror(); test_wall_right_behind(); test_snap_reported();
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     puts("gta2_view3d_cam: all passed");
     return 0;

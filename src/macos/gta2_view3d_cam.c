@@ -16,6 +16,7 @@
 #define SNAP_DIST 3.0f
 #define MARCH_STEP 0.1f
 #define MARCH_MARGIN 0.2f
+#define PIVOT_UP 1.0f            /* head height: the collision ray starts here, and the eye stays at least this high */
 #define NEAR_Z 0.05f
 #define FAR_Z 200.0f
 
@@ -33,27 +34,41 @@ static void settled(const v3d_target_t *t, float yaw, float eye[3], float look[3
     look[0] = t->x + fx * LOOK_AHEAD; look[1] = t->y + fy * LOOK_AHEAD; look[2] = t->z;
 }
 
-/* March from the target to the eye in steps; stop short of the first solid sample. */
-static void collide(const v3d_target_t *t, float eye[3], v3d_solid_fn solid, void *ctx) {
-    if (!solid) return;
-    float d[3] = { eye[0] - t->x, eye[1] - t->y, eye[2] - t->z };
+/* The pivot the boom turns on: at head height over the target, or the
+ * target itself where that is inside the map (a low ceiling). */
+static void pivot_of(const v3d_target_t *t, v3d_solid_fn solid, void *ctx, float p[3]) {
+    p[0] = t->x; p[1] = t->y; p[2] = t->z + PIVOT_UP;
+    if (solid && solid(ctx, p[0], p[1], p[2])) p[2] = t->z;
+}
+
+/* March from the pivot to the eye in steps; stop short of the first solid
+ * sample. Returns the fraction of the boom left (1: nothing in the way). The
+ * eye is never put under the pivot: with a wall right behind, the boom
+ * shortens to the pivot and the eye stays at head height, over the target
+ * (Task 5's half picture came from a ray cast from the feet, which brought
+ * the eye down to them and the view level). */
+static float collide(const float p[3], float eye[3], v3d_solid_fn solid, void *ctx) {
+    if (eye[2] < p[2]) eye[2] = p[2];
+    if (!solid) return 1;
+    float d[3] = { eye[0] - p[0], eye[1] - p[1], eye[2] - p[2] };
     float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    if (len <= 0) return;
+    if (len <= 0) return 1;
     int n = (int)(len / MARCH_STEP);
     for (int i = 1; i <= n + 1; i++) {
         float s = i * MARCH_STEP;
         if (s > len) s = len;
-        if (solid(ctx, t->x + d[0] * s / len, t->y + d[1] * s / len, t->z + d[2] * s / len)) {
+        if (solid(ctx, p[0] + d[0] * s / len, p[1] + d[1] * s / len, p[2] + d[2] * s / len)) {
             s = i * MARCH_STEP - MARCH_MARGIN;
             if (s < 0) s = 0;
-            eye[0] = t->x + d[0] * s / len; eye[1] = t->y + d[1] * s / len; eye[2] = t->z + d[2] * s / len;
-            return;
+            for (int k = 0; k < 3; k++) eye[k] = p[k] + d[k] * s / len;
+            return s / len;
         }
         if (s >= len) break;
     }
+    return 1;
 }
 
-void v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_fn solid, void *ctx) {
+int v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_fn solid, void *ctx) {
     float dx = t->x - c->tgt[0], dy = t->y - c->tgt[1], dz = t->z - c->tgt[2];
     int snap = !c->have || !(dt_s > 0) || sqrtf(dx * dx + dy * dy + dz * dz) >= SNAP_DIST;
     float yaw, eye[3], look[3];
@@ -63,8 +78,14 @@ void v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_
         float d = remainderf(t->heading - c->yaw, 2 * PI_F);
         yaw = c->yaw + d * (float)(1.0 - exp(-dt_s / TAU_YAW));
     }
+    float piv[3];
+    pivot_of(t, solid, ctx, piv);
     settled(t, yaw, eye, look);
-    collide(t, eye, solid, ctx);
+    /* A shortened boom looks down at the target rather than ahead of it: at
+     * the pivot itself the eye is over the target, looking at its feet. */
+    float k = collide(piv, eye, solid, ctx);
+    const float tp[3] = { t->x, t->y, t->z };
+    for (int i = 0; i < 3; i++) look[i] = tp[i] + (look[i] - tp[i]) * k;
     if (snap) {
         memcpy(c->eye, eye, sizeof eye); memcpy(c->look, look, sizeof look);
     } else {
@@ -74,10 +95,11 @@ void v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_
             c->look[i] += (look[i] - c->look[i]) * a;
         }
     }
-    collide(t, c->eye, solid, ctx);   /* the ray from the target to the shown eye stays clear */
+    collide(piv, c->eye, solid, ctx);   /* the ray from the pivot to the shown eye stays clear */
     c->yaw = yaw;
     c->tgt[0] = t->x; c->tgt[1] = t->y; c->tgt[2] = t->z;
     c->have = 1;
+    return snap;
 }
 
 void v3d_cam_matrices(const v3d_cam_t *c, float aspect, float fovy_deg, float view[16], float proj[16]) {
