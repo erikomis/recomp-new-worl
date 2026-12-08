@@ -152,6 +152,7 @@ if(APPLE)
             src/macos/gta2_replay.c
             src/macos/gta2_fps.c
             src/macos/gta2_view3d.m
+            src/macos/gta2_view3d_map.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
@@ -238,6 +239,12 @@ if(APPLE)
             add_executable(gta2_fps_angle_test tests/gta2_fps_angle_test.c)
             target_include_directories(gta2_fps_angle_test PRIVATE src/macos)
             add_test(NAME gta2_fps_angle COMMAND gta2_fps_angle_test)
+            # GTA2 in 3D's city mesh from a DMAP; the real part reads the user's maps from GTA2_DATA.
+            add_executable(gta2_view3d_map_test tests/gta2_view3d_map_test.c src/macos/gta2_view3d_map.c)
+            target_include_directories(gta2_view3d_map_test PRIVATE src/macos)
+            add_test(NAME gta2_view3d_map COMMAND gta2_view3d_map_test)
+            set_tests_properties(gta2_view3d_map PROPERTIES SKIP_RETURN_CODE 77
+                ENVIRONMENT "GTA2_DATA=${CMAKE_SOURCE_DIR}/gta2-game/extracted/data")
             add_test(NAME gta2_hd_pack COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_hd_pack.py")
             add_test(NAME gta2_replay_compare COMMAND "${Python3_EXECUTABLE}"

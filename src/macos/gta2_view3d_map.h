@@ -1,0 +1,57 @@
+/*
+ * gta2_view3d_map.h - GTA2 in 3D: the city's faces from the map's blocks.
+ *
+ * Pure C, no guest memory and no Metal: it reads a DMAP (the compressed map
+ * the game keeps in memory, also a chunk of every .gmp) and turns a 16x16
+ * chunk of it into textured quads. v3d_dmap_from_guest, which needs the
+ * runtime, is in gta2_view3d.m; the rest links into the unit test alone.
+ *
+ * The format is DMA Design's "GBH Map Format" v8.2,
+ * https://gtamp.com/gta2/gta2-gmp-map-file-format/. What the format does not
+ * say (the heights of the slopes, which way "up" is, who owns a wall, the
+ * diagonal blocks) is INFERRED, and marked so in gta2_view3d_map.c; the
+ * top-down check of the later tasks is what confirms or flips it.
+ *
+ * Units are blocks. x is east, y is south, z is up (INFERRED). A face's
+ * corners are counter-clockwise seen from outside, in a right-handed x,y,z.
+ */
+#ifndef GTA2_VIEW3D_MAP_H
+#define GTA2_VIEW3D_MAP_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    const uint32_t *base;      /* [256*256], base[y*256+x]: the column's index into colwords */
+    const uint32_t *colwords;  /* a column: byte 0 height, byte 1 offset, then height-offset block numbers */
+    uint32_t ncol;             /* colwords' count */
+    const uint8_t *blocks;     /* 12 bytes each: u16 left, right, top, bottom, lid; u8 arrows; u8 slope_type */
+    uint32_t nblocks;
+    void *owned;               /* v3d_dmap_from_file's copy when the chunk is not 4-aligned in the file (bil.gmp); else NULL */
+} v3d_dmap_t;
+
+int  v3d_dmap_from_file(const uint8_t *gmp, size_t n, v3d_dmap_t *out);  /* finds the DMAP chunk; 0 ok. Looks into gmp, which must outlive it */
+void v3d_dmap_free(v3d_dmap_t *m);                                        /* frees what from_file copied, if anything */
+int  v3d_dmap_from_guest(uint32_t dmap_va, v3d_dmap_t *out);  /* gta2_view3d.m. [[0x662C08]]: +0 base, +0x40000 ncol, +0x40004 nblocks, +0x40008 colwords*, +0x4000C blocks* */
+const uint8_t *v3d_block(const v3d_dmap_t *m, int x, int y, int z);      /* NULL = air; the sub_004653C0 lookup */
+
+typedef struct {
+    float p[4][3];       /* corners, counter-clockwise from outside; a triangle repeats its last corner */
+    float uv[4][2];      /* tile texel space 0..1, one per corner of p[] */
+    uint16_t tile;       /* 0..1022 */
+    uint8_t light;       /* a lid's light level 0..3 (0 normal, darker above) */
+    uint8_t flat;        /* the face word's flat bit */
+    uint8_t two_sided;   /* flat faces are seen from both sides */
+    uint8_t kind;        /* V3D_* */
+} v3d_face_t;
+enum { V3D_LID, V3D_LEFT, V3D_RIGHT, V3D_TOP, V3D_BOTTOM };
+
+#define V3D_CHUNK 16
+
+/* The faces of chunk (cx,cy), 0..15, all 8 levels. Returns the number of
+ * faces; writes up to cap of them, so a call with cap 0 sizes the buffer. */
+size_t   v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap);
+uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy);   /* FNV-1a 64 of the chunk's column words and the blocks they reference */
+int      v3d_solid(const v3d_dmap_t *m, float x, float y, float z);  /* 1: inside a block, for the camera's collision */
+
+#endif
