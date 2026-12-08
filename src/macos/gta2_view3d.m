@@ -94,9 +94,7 @@
 
 #define GAME_VA 0x005EB4FCu                  /* nonzero in a game */
 
-int g_gta2_3d_want;
-
-void gta_menu_save(void);
+void gta_menu_gta2_toggle_3d(void);   /* gta_menu.c owns g_gta2_3d_want and the toggle */
 
 int gta2_view3d_on(void) {
     if (!g_gta2_3d_want) return 0;
@@ -108,11 +106,7 @@ int gta2_view3d_on(void) {
     return MEM32(GAME_VA) != 0;
 }
 
-void gta2_view3d_toggle(void) {
-    g_gta2_3d_want = !g_gta2_3d_want;
-    fprintf(stderr, "[3d] %s\n", g_gta2_3d_want ? "on" : "off");
-    gta_menu_save();
-}
+void gta2_view3d_toggle(void) { gta_menu_gta2_toggle_3d(); }
 
 /* ---- what moves: the sprites of a frame ---- */
 typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 3 decal */

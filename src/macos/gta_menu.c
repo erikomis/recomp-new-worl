@@ -43,9 +43,14 @@ static int k_views[] = { 100, 90, 75, 60, 45 };
 static char g_ini[PATH_MAX];
 static int g_muted;
 static int g_wide;                      /* GTA2: Hor+ widescreen, for the next start */
-extern int g_gta2_3d_want;               /* gta2_view3d.m: GTA2 in 3D */
-void gta2_view3d_toggle(void);
 static int g_gta2;                     /* GTA2's menu: its own ini, no remaster view */
+int g_gta2_3d_want;                    /* GTA2 in 3D: 0 off, 1 on (--3d / ini / menu / F9); the menu owns it, as it does the other GTA2 options, so GTA1 links without gta2_view3d.m and never reads it */
+void gta_menu_save(void);
+void gta_menu_gta2_toggle_3d(void) {     /* F9, from the menu or a key script */
+    g_gta2_3d_want = !g_gta2_3d_want;
+    fprintf(stderr, "[3d] %s\n", g_gta2_3d_want ? "on" : "off");
+    gta_menu_save();
+}
 int gta_menu_gta2_widescreen(void) { return g_gta2 && g_wide; }
 static int g_fps = 30;                  /* GTA2: frames a second, for the next start */
 static const int k_fps[3] = { 30, 60, 120 };
@@ -393,7 +398,7 @@ static int menu_key(int sdl_scancode, int down) {
         return 1;
     }
     if (sdl_scancode == SDL_SCANCODE_F9 && g_gta2) {   /* GTA2 in 3D, at once */
-        gta2_view3d_toggle();
+        gta_menu_gta2_toggle_3d();
         return 1;
     }
     return 0;
