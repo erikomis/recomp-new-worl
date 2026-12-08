@@ -27,10 +27,8 @@ HOOKS = {
     'sub_004BA2C0': 'extern void gta2_ws_hud(uint32_t); gta2_ws_hud(8);',
     # --fps 60/120 (src/macos/gta2_fps.c): the loop step, the draw, a sprite's draw.
     'sub_00462A30': 'extern void gta2_fps_step_begin(void); gta2_fps_step_begin();',
-    'sub_00461960': 'extern void gta2_fps_draw_begin(void); gta2_fps_draw_begin(); extern void gta2_view3d_draw_begin(void); gta2_view3d_draw_begin();',
-    'sub_004BE060': 'extern void gta2_fps_sprite(void); gta2_fps_sprite(); extern void gta2_view3d_sprite(uint32_t); gta2_view3d_sprite(g_ecx);',
-    # GTA2 in 3D (src/macos/gta2_view3d.m): the HUD's arrow pointers (thiscall, ret).
-    'sub_004C84C0': 'extern int gta2_view3d_skip_arrows(void); if (gta2_view3d_skip_arrows()) { g_esp += 4; return; }',
+    'sub_00461960': 'extern void gta2_fps_draw_begin(void); gta2_fps_draw_begin();',
+    'sub_004BE060': 'extern void gta2_fps_sprite(void); gta2_fps_sprite();',
     # Replay by world tick (src/macos/gta2_replay.c): the tick about to run.
     'sub_00445A20': 'extern void gta2_replay_tick(void); gta2_replay_tick();',
     # The rolling counters (money, multiplier, lives): the HUD's right group.
@@ -38,6 +36,15 @@ HOOKS = {
     # A layer's block list holds 1500 and the adder stores at index count
     # unchecked (at 1500, on the count): a full list refuses more (thiscall, ret 8).
     'sub_0046BB90': 'extern int gta2_tile_full(void); if (gta2_tile_full()) { g_esp += 12; return; }',
+}
+
+# GTA2 in 3D (src/macos/gta2_view3d.m): its own entries, so that a lift patched
+# before keeps each hook once (a second hook of one function goes after the first).
+HOOKS_AFTER = {
+    'sub_00461960': 'extern void gta2_view3d_draw_begin(void); gta2_view3d_draw_begin();',
+    'sub_004BE060': 'extern void gta2_view3d_sprite(uint32_t); gta2_view3d_sprite(g_ecx);',
+    # the HUD's arrow pointers (thiscall, ret)
+    'sub_004C84C0': 'extern int gta2_view3d_skip_arrows(void); if (gta2_view3d_skip_arrows()) { g_esp += 4; return; }',
 }
 
 # One lifted instruction, found by its address comment: (its code as lifted,
@@ -159,6 +166,17 @@ for p in sorted(glob.glob(os.path.join(out, 'recomp_0*.c'))):
             i = s.index(needle) + len(needle)
             s = s[:i] + '\n    ' + line + s[i:]
             done += 1
+    for fn, line in HOOKS_AFTER.items():
+        needle = 'void %s(void) {' % fn
+        if needle in s:
+            i = s.index(needle) + len(needle)
+            j = s.index('\n}\n', i)
+            if line not in s[i:j]:    # anywhere in the body: it runs once
+                k = i
+                while s.startswith('\n    extern', k) or s.startswith('\n    { extern', k):
+                    k = s.index('\n', k + 1)   # after the hooks already at the top
+                s = s[:k] + '\n    ' + line + s[k:]
+                done += 1
     lines = s.split('\n')
     for i, line in enumerate(lines):
         m = re.search(r'/\* (0x[0-9A-F]{8}): ', line)
