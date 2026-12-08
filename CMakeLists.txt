@@ -156,6 +156,7 @@ if(APPLE)
             src/macos/gta2_view3d_cam.c
             src/macos/gta2_view3d_spr.c
             src/macos/gta2_view3d_live.c
+            src/macos/gta2_view3d_arrow.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
@@ -265,6 +266,11 @@ if(APPLE)
             target_include_directories(gta2_view3d_live_test PRIVATE src/macos)
             target_link_libraries(gta2_view3d_live_test PRIVATE m)
             add_test(NAME gta2_view3d_live COMMAND gta2_view3d_live_test)
+            # GTA2 in 3D's mission arrows: pure C.
+            add_executable(gta2_view3d_arrow_test tests/gta2_view3d_arrow_test.c src/macos/gta2_view3d_arrow.c src/macos/gta2_view3d_cam.c)
+            target_include_directories(gta2_view3d_arrow_test PRIVATE src/macos)
+            target_link_libraries(gta2_view3d_arrow_test PRIVATE m)
+            add_test(NAME gta2_view3d_arrow COMMAND gta2_view3d_arrow_test)
             add_test(NAME gta2_hd_pack COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_hd_pack.py")
             add_test(NAME gta2_replay_compare COMMAND "${Python3_EXECUTABLE}"

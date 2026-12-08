@@ -15,8 +15,7 @@
  *
  * This file holds the plumbing only. The hooks below are wired in the lift by
  * tools/patch_gen_gta2.py; with the option off each one tests a flag and
- * returns. Their bodies are empty on purpose: the later tasks of the plan
- * (the draw, the sprites, the arrows) fill them in.
+ * returns.
  */
 #ifndef GTA2_VIEW3D_H
 #define GTA2_VIEW3D_H
@@ -30,7 +29,9 @@ void gta2_view3d_draw_begin(void);  /* top of the game's draw, sub_00461960 */
 void gta2_view3d_draw_end(void);    /* after the world is drawn, 0x0045A619, before gta2_world_drawn's work */
 void gta2_view3d_sprite(uint32_t spr); /* sub_004BE060 entry, ecx = the sprite */
 void gta2_view3d_sprite_end(void);  /* sub_004BE060 on its way out, 0x004BE563 */
-int  gta2_view3d_skip_arrows(void); /* 1: skip sub_004C84C0 */
+void gta2_view3d_arrows_begin(void); /* the HUD's arrows about to be drawn, sub_004C84C0 called at 0x004CA4D8 */
+void gta2_view3d_arrow_one(uint32_t arrow); /* sub_004C82C0 entry, ecx = the arrow drawn */
+void gta2_view3d_arrows_end(void);  /* sub_004C84C0 returned */
 void gta2_view3d_shutdown(void);    /* the process is leaving (hle_on_exit, any thread): the hook goes */
 void gta2_view3d_pass(void *cmdbuf, void *color);  /* hle_metal_at_target's callback when gta2_view3d_on(): the city */
 int  gta2_view3d_active(void);      /* 1: the 3D pass has work this frame (on, the map and tiles ready): the city or the check */

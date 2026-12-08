@@ -988,6 +988,20 @@ prints the camera every frame
 ([the audit](gta2-remaster-audit.md#vista-3d-a-câmera-ao-vivo-tarefa-7) has
 the measurements).
 
+The game's arrows (the HUD's 17, at `[0x672F40]+0x1F18`) are drawn by the 3D
+pass when it runs: an arrow whose target is in view stands 1.2 blocks over it,
+bobbing 0.1 block once a second, its shaft in the colour of the arrow's own
+sprite and its head in that of the sprite drawn over it (green, red or yellow
+for the phones), faint where a wall hides it; one whose target is out of view
+points at it from the screen's edge. The colours are read from the sprites'
+texels as the game draws them (each gang's arrow has its own); until an arrow's
+sprite has been seen, the game draws it as before, and if its texels show
+nothing the brief's colours are used and said (`[3d] arrows: ...`). The game's
+own arrow draw still runs (it fills the game's quad buffer and sprite cache);
+only its triangles are left out of the 2D picture, and only for the arrows the
+3D pass drew in that frame. `GTA2_3D_ARROW_LOG=1` prints the manager's arrows
+and their targets.
+
 Bring-up levers, both hosts: `GTA_KEYS="15:enter,19:enter,40:up*3"` plays a
 key script (seconds from launch, `*S` holds a key S seconds; `--autotap S`
 is one Enter), `GTA_SHOTS=DIR` writes each sampled frame as a PPM,

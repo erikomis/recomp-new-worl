@@ -84,6 +84,7 @@
 #include "d3d_raster.h"
 #include "gta2_hle_extensions.h"
 #include "gta2_view3d.h"
+#include "gta2_view3d_arrow.h"
 #include "gta2_view3d_cam.h"
 #include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
@@ -607,6 +608,7 @@ static id<MTLRenderPipelineState> g_pp[2][2];        /* [check: with the class t
 static id<MTLRenderPipelineState> g_mask_pp, g_shade_pp;
 static id<MTLComputePipelineState> g_cmp_pp;
 static id<MTLDepthStencilState> g_ds_on, g_ds_off, g_ds_test;   /* test and write; neither; test only */
+static id<MTLDepthStencilState> g_ds_behind;         /* only where something nearer was drawn, not written: the arrows through walls */
 static id<MTLRenderPipelineState> g_spr_pp[2];       /* what moves, solid: [check: with the class target] */
 static id<MTLFunction> g_spr_vs, g_spr_bfs;          /* ...blended: a pipeline per blend state the game uses, made as met */
 #define SPR_BLENDS 8
@@ -950,6 +952,8 @@ static int city_init(void) {
         g_ds_off = [dev newDepthStencilStateWithDescriptor:dd];
         dd.depthCompareFunction = MTLCompareFunctionLess;
         g_ds_test = [dev newDepthStencilStateWithDescriptor:dd];
+        dd.depthCompareFunction = MTLCompareFunctionGreater;
+        g_ds_behind = [dev newDepthStencilStateWithDescriptor:dd];
         [dd release];
         for (int b = 0; b < 2; b++)
             for (int m = 0; m < 2; m++) {
@@ -1895,6 +1899,270 @@ static void live_camera(void) {
     }
 }
 
+/* ---- the mission arrows (gta2_view3d_arrow.h) ----
+ * The game's arrows, from GTA 2 Recompiled (MIT, commit f0dbee9, docs/re/)
+ * as the brief gives them, each checked here in the lift:
+ *  - the manager is the HUD's [0x672F40] + 0x1F18: sub_0045A5A0 calls the HUD
+ *    (sub_004CA440) with ecx = [0x672F40] (0x0045A619..0x0045A61F), which
+ *    draws the arrows with ecx = esi + 0x1F18 (0x004CA4D2..0x004CA4D8).
+ *    sub_004C7080 makes 0x11 arrows of 0x7C bytes there (0x004C7081..
+ *    0x004C708D). The HUD draws nothing while [0x5EAD64] is set (0x004CA440..
+ *    0x004CA44A): no arrow then.
+ *  - an arrow has two targets, at +0x30 and +0x54 (sub_004C6F40, 0x004C6F4D
+ *    and 0x004C6F62), and +0x78 points at the active one (0x004C6F6A;
+ *    sub_004C7060 swaps it). A target is empty when its kind +0x10 is 0
+ *    (sub_004C6F20); the arrow is drawn only when one of its two is not
+ *    (sub_004C6F80, at 0x004C82C6).
+ *  - the target's place: +0x14, +0x18, +0x1C of the target (not of the
+ *    arrow), Q14, written each tick by sub_004C7CF0 from its car, ped or
+ *    object (0x004C7D32, 0x004C7D47, 0x004C7D58 and the like).
+ *  - the colour, +0x20 (a dword): set by sub_004C5E60 (0x004C5E64), 4 for
+ *    the script's mission arrows (sub_004CA610, sub_004CAA80); the draw
+ *    compares it with 5 (0x004C82E2) and takes 1..5 through the table at
+ *    0x004C83B8 (read from gta2.exe: 0x4C835B, 0x4C8366, 0x4C835F, 0x4C83B2,
+ *    0x4C83B2).
+ *  - visible, the byte +0x2D: set each tick by sub_004CA860 (0x004CA875),
+ *    read by the draw through sub_004C7050 (0x004C82D5): 0, no arrow.
+ *  - with [0x673E2C] set (sub_00434B10), the draw leaves out an arrow whose
+ *    first target's player ([+0x3C], sub_004C6F30) has a ped ([+0x2C4],
+ *    sub_0041D020) flagged [+0x21C] & 0x2000000 (0x004C84D7..0x004C850F).
+ * How sub_004C82C0 draws one: the user sprite (type 6) of frame [+0x24] under
+ * the remap 2, or 7 while [[0x5E8108]] % 6 < 3 for colour 5 (0x004C82E2..
+ * 0x004C8309), then for colours 1, 2 and 3 the user sprite 8, 10 or 9 over it
+ * (0x004C835B..0x004C83AD; 4 and 5 have none). Both through sub_004CBA50.
+ *
+ * The game's own draw is not skipped. sub_004C84C0 writes outside the
+ * arrows: sub_004CBA50 fills the game's quad buffer 0x6733F0..0x67346F
+ * (0x004CBB83..0x004CBD73, and sub_004CB050's colours at 0x673400..),
+ * fetches the sprite's texture through sub_004C2AC0 (sub_004C2950: the
+ * sprite cache) and draws through d3ddll ([0x5952C4], 0x004CBD9A). So it runs
+ * as with the 3D view off, and its triangles are dropped from the 2D picture
+ * instead (arrow_tri), for the arrows the 3D pass drew this frame only. The
+ * same triangles give the arrows' colours: the most common colour of the
+ * sprite's texels as d3ddll holds them (the game's palette and remap
+ * applied), each arrow its own, by the frame and colour it was drawn for
+ * (v3d_arrow_cols_t): the level's first three arrows (colour 4, places of
+ * kind 5) are the gangs', grey, green and blue (work/t8/r1). An arrow
+ * whose sprite was not seen drawn under its frame and colour yet is left to
+ * the game for that frame. */
+#define HUD_VA 0x00672F40u
+#define ARROWS_OF_HUD 0x1F18u
+#define ARROW_BYTES 0x7Cu
+#define ARROW_GHOST 0.4f                             /* the alpha of an arrow where a wall hides it */
+#define ARROW_COUNTER_VA 0x005E8108u                 /* [[0x5E8108]]: the flash's counter (sub_0041CFE0, 0x004C82E8) */
+static v3d_arrow_cols_t g_acol[V3D_ARROW_N];          /* each arrow's sprites as last seen drawn */
+static uint8_t g_arrow_drawn[V3D_ARROW_N];           /* the 3D pass drew arrow i this frame: its 2D triangles go */
+static int g_arrow_win, g_arrow_cur = -1, g_arrow_role, g_arrow_code, g_arrow_phase;
+static uint32_t g_arrow_key;                         /* the arrow drawn: its frame and colour (v3d_arrow_key) */
+static const void *g_arrow_tex;
+static int (*g_arrow_prev)(const void *, const void *, const void *, const void *);
+static uint32_t g_ar_t0;
+static uint64_t g_ar_frames, g_ar_shown, g_ar_view, g_ar_edge, g_ar_unseen, g_ar_dropped;
+
+static uint32_t arrows_va(void) { uint32_t h = MEM32(HUD_VA); return h ? h + ARROWS_OF_HUD : 0; }
+static uint32_t arrow_counter(void) { uint32_t p = MEM32(ARROW_COUNTER_VA); return p ? MEM32(p) : 0; }
+/* As sub_004C84C0 and sub_004C82C0 decide it: is arrow a drawn? */
+static int arrow_shown(uint32_t a) {
+    if (!MEM32(a + 0x30 + 0x10) && !MEM32(a + 0x54 + 0x10)) return 0;   /* both targets empty */
+    if (!MEM8(a + 0x2D)) return 0;
+    if (MEM8(0x00673E2Cu)) {
+        uint32_t pl = MEM32(a + 0x30 + 0x0C), ped = pl ? MEM32(pl + 0x2C4) : 0;
+        if (ped && (MEM32(ped + 0x21C) & 0x02000000u)) return 0;
+    }
+    return 1;
+}
+static const char *const k_arrow_role[3] = { "the base sprite at remap 2", "the base sprite at remap 7", "the overlay sprite" };
+/* A sprite of an arrow drawn: its colour, from its texels. role 0 base, 1 overlay. */
+static void arrow_seen(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c, int role) {
+    v3d_arrow_seen_t *s;
+    if (role == 0) s = &g_acol[g_arrow_cur].base[g_arrow_phase];
+    else if (g_arrow_code >= 1 && g_arrow_code <= 3) s = &g_acol[g_arrow_cur].over;
+    else {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] arrows: a second sprite drawn for colour %d (the game draws one for 1..3 only); ignored\n", g_arrow_code);
+        return;
+    }
+    const surf_t *t = st->tex;
+    float rgb[3];
+    int n = 0;
+    texrect_t r = tex_rect(t, a, b, c);
+    if (t->argb && t->argb_gen == t->gen && t->argb_w == t->w && t->argb_h == t->h && r.w > 0 && r.h > 0)
+        n = v3d_arrow_dominant(t->argb, t->keyed, t->w, r.x0, r.y0, r.w, r.h, rgb);
+    int was = s->key == g_arrow_key ? s->state : 0;
+    s->key = g_arrow_key;
+    static int dumps;
+    if (getenv("GTA2_3D_ARROW_LOG") && n > 0 && dumps < 40) {   /* each sprite seen: a diagnostic */
+        dumps++;
+        fprintf(stderr, "[3d] arrow sprite: colour %d %s, texture %dx%d, rect %d,%d %dx%d, uv %.3f..%.3f %.3f..%.3f, dominant %02X%02X%02X x%d\n",
+                g_arrow_code, k_arrow_role[role ? 2 : g_arrow_phase], t->w, t->h, r.x0, r.y0, r.w, r.h, r.u0, r.u1, r.v0, r.v1,
+                (int)lroundf(rgb[0] * 255), (int)lroundf(rgb[1] * 255), (int)lroundf(rgb[2] * 255), n);
+    }
+    if (n > 0) {
+        int changed = was != 1 || fabsf(rgb[0] - s->rgb[0]) + fabsf(rgb[1] - s->rgb[1]) + fabsf(rgb[2] - s->rgb[2]) > 0.02f;
+        s->rgb[0] = rgb[0], s->rgb[1] = rgb[1], s->rgb[2] = rgb[2], s->state = 1;
+        static int said;
+        if (changed && said++ < 60) {
+            float b[3];
+            v3d_arrow_bright(rgb, b);
+            fprintf(stderr, "[3d] arrows: arrow %d (colour %d, frame %u): %s from the game's sprite: #%02X%02X%02X (%d of its %dx%d "
+                    "texels), shown #%02X%02X%02X\n", g_arrow_cur, g_arrow_code, g_arrow_key & 0xFFFFu, k_arrow_role[role ? 2 : g_arrow_phase],
+                    (int)lroundf(rgb[0] * 255), (int)lroundf(rgb[1] * 255), (int)lroundf(rgb[2] * 255), n, r.w, r.h,
+                    (int)lroundf(b[0] * 255), (int)lroundf(b[1] * 255), (int)lroundf(b[2] * 255));
+        }
+    } else if (was == 0) {
+        s->state = -1;
+        static int said;
+        if (said++ < 20)
+            fprintf(stderr, "[3d] arrows: arrow %d (colour %d): %s: its texels %s; the brief's colour used\n", g_arrow_cur, g_arrow_code,
+                    k_arrow_role[role ? 2 : g_arrow_phase], r.w > 0 && r.h > 0 && t->argb ? "show nothing" : "are not at hand");
+    }
+}
+/* A triangle drawn inside sub_004C84C0's call: the arrow's colour noted; dropped if the 3D pass drew it. */
+static int arrow_tri(const void *vst, const void *va, const void *vb, const void *vc) {
+    const rstate_t *st = vst;
+    int i = g_arrow_cur;
+    if (i >= 0 && st->tex && st->tex != g_arrow_tex) {
+        int role = g_arrow_tex ? 1 : 0;
+        if (g_arrow_role < 2) arrow_seen(st, va, vb, vc, role);
+        g_arrow_tex = st->tex, g_arrow_role = role + 1;
+    }
+    if (i >= 0 && g_arrow_drawn[i]) { g_ar_dropped++; return 1; }
+    return g_arrow_prev ? g_arrow_prev(vst, va, vb, vc) : 0;
+}
+void gta2_view3d_arrows_begin(void) {
+    if (!gta2_view3d_on() || g_arrow_win) return;
+    g_arrow_win = 1, g_arrow_cur = -1, g_arrow_tex = NULL;
+    g_arrow_prev = hle_metal_tri_hook;
+    hle_metal_tri_hook = arrow_tri;
+}
+void gta2_view3d_arrow_one(uint32_t a) {
+    if (!g_arrow_win) return;
+    uint32_t base = arrows_va(), off = a - base;
+    g_arrow_cur = base && off % ARROW_BYTES == 0 && off / ARROW_BYTES < V3D_ARROW_N ? (int)(off / ARROW_BYTES) : -1;
+    g_arrow_tex = NULL, g_arrow_role = 0;
+    g_arrow_code = (int)MEM32(a + 0x20);
+    g_arrow_key = v3d_arrow_key(MEM16(a + 0x24), g_arrow_code);
+    g_arrow_phase = g_arrow_code == 5 && v3d_arrow_flash_on(arrow_counter()) ? 1 : 0;
+}
+void gta2_view3d_arrows_end(void) {
+    if (!g_arrow_win) return;
+    g_arrow_win = 0, g_arrow_cur = -1;
+    if (hle_metal_tri_hook == arrow_tri) hle_metal_tri_hook = g_arrow_prev;
+    g_arrow_prev = NULL;
+}
+
+/* In the pass, after what moves: each arrow the game shows, over its target in view or on the screen's edge. */
+static void arrows_report(void) {
+    uint32_t t = hle_ticks_ms();
+    if (!g_ar_t0) g_ar_t0 = t;
+    if (t - g_ar_t0 < 5000) return;
+    if (g_ar_shown || g_ar_unseen)
+        fprintf(stderr, "[3d] arrows: %llu shown in 3D over %llu frames (%llu over their targets, %llu on the edge), "
+                "%llu left to the 2D (the sprite's colour not seen yet), %llu 2D triangles dropped\n",
+                (unsigned long long)g_ar_shown, (unsigned long long)g_ar_frames, (unsigned long long)g_ar_view,
+                (unsigned long long)g_ar_edge, (unsigned long long)g_ar_unseen, (unsigned long long)g_ar_dropped);
+    g_ar_t0 = t, g_ar_frames = g_ar_shown = g_ar_view = g_ar_edge = g_ar_unseen = g_ar_dropped = 0;
+}
+static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const float view[16], float W, float H, const v3d_uni_t *u) {
+    g_ar_frames++;
+    arrows_report();
+    uint32_t base = arrows_va();
+    if (!base || MEM8(0x005EAD64u) || !g_atlas) return;   /* no HUD this frame: no arrow */
+    static int log = -1;
+    if (log < 0) log = getenv("GTA2_3D_ARROW_LOG") != NULL;
+    static v3d_svert_t o[V3D_ARROW_N * (2 * V3D_ARROW_VERTS + V3D_EDGE_VERTS)];
+    int n3 = 0, ne = 0;
+    v3d_svert_t edge[V3D_ARROW_N * V3D_EDGE_VERTS];
+    uint8_t mark[V3D_ARROW_N] = { 0 };                /* drawn: 1 over its target, 2 on the edge (its 2D goes once drawn) */
+    float right[2] = { view[0], view[4] }, rl = hypotf(right[0], right[1]);
+    if (rl < 1e-4f) right[0] = 1, right[1] = 0;
+    else right[0] /= rl, right[1] /= rl;
+    uint32_t counter = arrow_counter();
+    if (log && g_ar_frames % 150 == 0)                /* GTA2_3D_ARROW_LOG: the manager's arrows with a target */
+        for (int i = 0; i < V3D_ARROW_N; i++) {
+            uint32_t a = base + ARROW_BYTES * (uint32_t)i, k0 = MEM32(a + 0x40), k1 = MEM32(a + 0x64);
+            if (k0 || k1)
+                fprintf(stderr, "[3d] arrow %d: targets of kind %u at %.1f %.1f %.1f and %u at %.1f %.1f %.1f, the active +0x%X, colour %u, "
+                        "frame %u, visible %u, counter %u, tick %u\n", i,
+                        k0, (int32_t)MEM32(a + 0x44) / 16384.0, (int32_t)MEM32(a + 0x48) / 16384.0, (int32_t)MEM32(a + 0x4C) / 16384.0,
+                        k1, (int32_t)MEM32(a + 0x68) / 16384.0, (int32_t)MEM32(a + 0x6C) / 16384.0, (int32_t)MEM32(a + 0x70) / 16384.0,
+                        MEM32(a + 0x78) - a, MEM32(a + 0x20), MEM16(a + 0x24), MEM8(a + 0x2D), counter, TICK16());
+        }
+    for (int i = 0; i < V3D_ARROW_N; i++) {
+        uint32_t a = base + ARROW_BYTES * (uint32_t)i, tg = MEM32(a + 0x78);
+        if (!arrow_shown(a)) continue;
+        if (!tg || !MEM32(tg + 0x10)) {                /* the active target empty: its place means nothing */
+            static int said;
+            if (!said) said = 1, fprintf(stderr, "[3d] arrows: arrow %d shown with its active target empty; left to the 2D\n", i);
+            continue;
+        }
+        float p[3], rgba[4], head[4], clip[4];
+        for (int k = 0; k < 3; k++) p[k] = (float)(int32_t)MEM32(tg + 0x14 + 4u * (uint32_t)k) / 16384.0f;
+        int code = (int)MEM32(a + 0x20);
+        int src = v3d_arrow_colour(&g_acol[i], code, v3d_arrow_key(MEM16(a + 0x24), code), counter, g_game_t, rgba, head);
+        if (src == V3D_ARROW_COL_NONE) { g_ar_unseen++; continue; }
+        if (code < 1 || code > 5) {
+            static int said;
+            if (!said) said = 1, fprintf(stderr, "[3d] arrows: colour %d (not 1..5); the base sprite's colour used\n", code);
+        }
+        if (src == V3D_ARROW_COL_BRIEF) {
+            static int said;
+            if (!said) said = 1, fprintf(stderr, "[3d] arrows: the brief's colours used for colour %d\n", code);
+        }
+        g_ar_shown++;
+        int in = v3d_arrow_in_view(vp, p, clip);
+        if (log && g_ar_frames % 30 == 0)
+            fprintf(stderr, "[3d] arrow %d colour %d target kind %u at %.2f %.2f %.2f %s rgba %.2f %.2f %.2f %.2f tick %u\n", i, code,
+                    MEM32(tg + 0x10), p[0], p[1], p[2], in ? "in view" : "out of view", rgba[0], rgba[1], rgba[2], rgba[3], TICK16());
+        if (rgba[3] <= 0) { g_arrow_drawn[i] = 1; continue; }   /* the brief's flash, off: the 2D's goes too */
+        if (in) {
+            float d = hypotf(hypotf(p[0] - g_cam.eye[0], p[1] - g_cam.eye[1]), p[2] - g_cam.eye[2]);
+            float tip[3] = { p[0], p[1], p[2] + v3d_arrow_lift(g_game_t) };
+            n3 += v3d_arrow_3d(o + n3, tip, fmaxf(1.0f, d / 20.0f), right, head, rgba);   /* at least its size, and ~20 px far off */
+            g_ar_view++, mark[i] = 1;
+        } else {
+            ne += v3d_arrow_edge(edge + ne, clip, W, H, head, NULL, NULL);
+            g_ar_edge++, mark[i] = 2;
+        }
+    }
+    if (!n3 && !ne) return;
+    memcpy(o + n3, o, sizeof o[0] * (size_t)n3);     /* the same arrows again, faint: where a wall hides them */
+    for (int k = n3; k < 2 * n3; k++) o[k].col[3] = ARROW_GHOST;
+    memcpy(o + 2 * n3, edge, sizeof edge[0] * (size_t)ne);
+    id<MTLBuffer> vb = [g_atlas.device newBufferWithBytes:o length:sizeof o[0] * (size_t)(2 * n3 + ne) options:MTLResourceStorageModeShared];
+    if (!vb) return;
+    v3d_uni_t w = *u, s = *u;
+    w.fog[2] = 0;                                    /* a pointer: not lost in the fog */
+    memset(s.vp, 0, sizeof s.vp), s.vp[0] = s.vp[5] = s.vp[10] = s.vp[15] = 1, s.fog[2] = 0;   /* the edge's: clip space as given */
+    [e setCullMode:MTLCullModeNone];
+    [e setVertexBuffer:vb offset:0 atIndex:0];
+    [e setFragmentTexture:g_atlas atIndex:0];
+    [e setFragmentSamplerState:g_smp[0][0] atIndex:0];
+    id<MTLRenderPipelineState> bp = spr_blend_pp(5 | 6 << 8);   /* SRCALPHA, INVSRCALPHA: the faint ones', the outline's (nil said once) */
+    if (n3) {
+        [e setVertexBytes:&w length:sizeof w atIndex:1];
+        [e setFragmentBytes:&w length:sizeof w atIndex:0];
+        if (bp && g_ds_behind) {                     /* first, behind what the city drew (not over the arrow's own faces) */
+            [e setRenderPipelineState:bp];
+            [e setDepthStencilState:g_ds_behind];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)n3 vertexCount:(NSUInteger)n3];
+        }
+        [e setRenderPipelineState:g_spr_pp[0]];
+        [e setDepthStencilState:g_ds_on];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:(NSUInteger)n3];
+        for (int i = 0; i < V3D_ARROW_N; i++) if (mark[i] == 1) g_arrow_drawn[i] = 1;
+    }
+    if (ne && bp) {
+        [e setRenderPipelineState:bp];
+        [e setDepthStencilState:g_ds_off];
+        [e setVertexBytes:&s length:sizeof s atIndex:1];
+        [e setFragmentBytes:&s length:sizeof s atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)(2 * n3) vertexCount:(NSUInteger)ne];
+        for (int i = 0; i < V3D_ARROW_N; i++) if (mark[i] == 2) g_arrow_drawn[i] = 1;
+    }                                                /* else no pipeline (said once): those left to the 2D */
+    [vb release];
+}
+
 static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     live_camera();
     float view[16], proj[16], vp[16];
@@ -1919,6 +2187,7 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
         uniforms(&u, vp, g_cam.eye, 1, 1);
         draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
         draw_sprites(e, view, g_cam.eye, &u);
+        draw_arrows(e, vp, view, (float)color.width, (float)color.height, &u);
     }
     [e endEncoding];
 }
@@ -1953,6 +2222,7 @@ static void city_free(void) {
 
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
+    memset(g_arrow_drawn, 0, sizeof g_arrow_drawn);  /* until this frame's pass draws them */
     if (v3d_rect_frame_begin(&g_rect, 0, NULL, 0, 0, 0) >= 0) {   /* never: draw_end always follows; put back before anything else */
         static int said;
         if (!said) said = 1, fprintf(stderr, "[3d] render rect: still widened at a draw's start; put back\n");
@@ -2065,8 +2335,6 @@ void gta2_view3d_sprite_end(void) {
 void gta2_view3d_shutdown(void) {
     hle_metal_tri_hook = NULL;
 }
-
-int gta2_view3d_skip_arrows(void) { if (!gta2_view3d_on()) return 0; return 0; }
 
 /* The map the game keeps in memory, [[0x662C08]]: sub_004653C0 (recomp_0011.c, "mov eax, [esi+0x40008]" at
  * 0x004653D6) reads the column words through a POINTER at +0x40008, and (0x004653FA, "mov ecx, [esi+0x4000c]")
