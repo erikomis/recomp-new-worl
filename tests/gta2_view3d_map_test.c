@@ -52,6 +52,15 @@ static void test_cube(void) {
     for (size_t i = 0; i < n; i++) if (F[i].kind == V3D_RIGHT) {   /* x+1: the wall runs from its north end (y 6) to its south end (y 7) */
         CHECK(near_(F[i].p[0][0], 6) && near_(F[i].p[0][1], 6) && near_(F[i].p[0][2], 2), "right wall start");
         CHECK(near_(F[i].p[2][1], 7) && near_(F[i].p[2][2], 3), "right wall end");
+        /* its tile runs the other way, south to north (the game's picture: gta2_view3d_map.c) */
+        CHECK(near_(F[i].uv[0][0], 1) && near_(F[i].uv[1][0], 0) && near_(F[i].uv[2][0], 0) && near_(F[i].uv[3][0], 1),
+              "right wall mirrored: u %g %g %g %g", F[i].uv[0][0], F[i].uv[1][0], F[i].uv[2][0], F[i].uv[3][0]);
+    }
+    for (size_t i = 0; i < n; i++) {   /* the bottom side mirrored too (measured, Task 5); left and top as they are */
+        int mirrored = F[i].kind == V3D_RIGHT || F[i].kind == V3D_BOTTOM;
+        if (F[i].kind == V3D_LID) continue;
+        CHECK(near_(F[i].uv[0][0], mirrored ? 1 : 0) && near_(F[i].uv[1][0], mirrored ? 0 : 1),
+              "side kind %d: u %g %g", F[i].kind, F[i].uv[0][0], F[i].uv[1][0]);
     }
 }
 
@@ -75,8 +84,28 @@ static void test_flat_pair(void) {
         if (xi >= 0) seen[xi][F[i].tile == T ? 0 : 1]++;
     }
     CHECK(seen[0][0] == 1 && seen[0][1] == 1 && seen[1][0] == 1 && seen[1][1] == 1, "each tile at x and x+1");
+    /* one flat side of two (sub_0046EF10): the flat face at its own edge, one-sided; the other word at its own
+     * edge as it is, and again at the flat side's edge, flat, facing the other way (its reverse) */
     reset(); blk(1, T | 0x1000, T + 1, 0, 0, 0, 0); put(10, 10, 0, 1);
-    CHECK(faces(0, 0, F, 64) == 2, "one flat side of two keeps its own edge");
+    n = faces(0, 0, F, 64);
+    CHECK(n == 3, "one flat side of two: %zu faces", n);
+    int own = 0, back = 0, other = 0;
+    for (size_t i = 0; i < n; i++) {
+        int at10 = near_(F[i].p[0][0], 10) && near_(F[i].p[2][0], 10), at11 = near_(F[i].p[0][0], 11) && near_(F[i].p[2][0], 11);
+        if (F[i].tile == T && at10 && F[i].kind == V3D_LEFT && F[i].flat && !F[i].two_sided) own++;
+        /* the reverse faces east, as the right side does: its corners run north to south (y 10 then 11) */
+        if (F[i].tile == T + 1 && at10 && F[i].kind == V3D_RIGHT && F[i].flat && !F[i].two_sided &&
+            near_(F[i].p[0][1], 10) && near_(F[i].p[1][1], 11)) back++;
+        if (F[i].tile == T + 1 && at11 && F[i].kind == V3D_RIGHT && !F[i].flat) other++;
+    }
+    CHECK(own == 1 && back == 1 && other == 1, "one flat: own %d, reverse %d, other %d", own, back, other);
+    /* ste's lamp post, block (110,124,2): top 0x1000 (flat, no tile), bottom 0x037F: the post at y 124 too */
+    reset(); blk(1, 0, 0, 0x1000, 0x037F, 0, 0); put(10, 10, 0, 1);
+    n = faces(0, 0, F, 64);
+    int post = 0;
+    for (size_t i = 0; i < n; i++)
+        post += F[i].tile == 0x37F && F[i].kind == V3D_BOTTOM && F[i].flat && near_(F[i].p[0][1], 10) && near_(F[i].p[2][1], 10);
+    CHECK(n == 2 && post == 1, "a flat side with no tile: the other's reverse there (%zu faces, %d)", n, post);
 }
 
 static float lidz(const v3d_face_t *f, float x, float y) {   /* the lid's height at the corner (x,y), or -1 */
@@ -234,13 +263,21 @@ static void test_rotation_flip_uv(void) {
     CHECK(near_(base[0][0], 0) && near_(base[0][1], 0) && near_(base[1][0], 1) && near_(base[1][1], 0), "plain uv");
     blk(1, 0, 0, 0, 0, T | (1u << 14), 0);
     faces(0, 0, F, 64);
-    for (int i = 0; i < 4; i++) CHECK(near_(F[0].uv[i][0], base[(i + 1) & 3][0]) && near_(F[0].uv[i][1], base[(i + 1) & 3][1]), "rotation 1 corner %d", i);
+    /* rotation 1: each corner takes the uv of the corner before it (NW takes SW's), as the game draws it */
+    for (int i = 0; i < 4; i++) CHECK(near_(F[0].uv[i][0], base[(i + 3) & 3][0]) && near_(F[0].uv[i][1], base[(i + 3) & 3][1]), "rotation 1 corner %d", i);
+    blk(1, 0, 0, 0, 0, T | (3u << 14), 0);
+    faces(0, 0, F, 64);
+    for (int i = 0; i < 4; i++) CHECK(near_(F[0].uv[i][0], base[(i + 1) & 3][0]) && near_(F[0].uv[i][1], base[(i + 1) & 3][1]), "rotation 3 corner %d", i);
     blk(1, 0, 0, 0, 0, T | 0x2000, 0);
     faces(0, 0, F, 64);
     for (int i = 0; i < 4; i++) CHECK(near_(F[0].uv[i][0], 1 - base[i][0]) && near_(F[0].uv[i][1], base[i][1]), "flip corner %d", i);
+    /* flip, then rotation 1: (u, v) -> (1 - u, v) -> (v, u) */
+    blk(1, 0, 0, 0, 0, T | 0x2000 | (1u << 14), 0);
+    faces(0, 0, F, 64);
+    for (int i = 0; i < 4; i++) CHECK(near_(F[0].uv[i][0], base[i][1]) && near_(F[0].uv[i][1], base[i][0]), "flip and rotation 1 corner %d", i);
     blk(1, T | (3u << 14), 0, 0, 0, 0, 0);                       /* a side takes the bits too */
     faces(0, 0, F, 64);
-    CHECK(F[0].kind == V3D_LEFT && near_(F[0].uv[0][0], 0) && near_(F[0].uv[0][1], 0), "side rotation 3: corner 0 takes corner 3's uv (0,0)");
+    CHECK(F[0].kind == V3D_LEFT && near_(F[0].uv[0][0], 0) && near_(F[0].uv[0][1], 0), "side rotation 3: corner 0's uv (0,1) turned three times is (0,0)");
     blk(1, T | (1u << 14), 0, 0, 0, 0, 9);                       /* not on a slope's side */
     faces(0, 0, F, 64);
     CHECK(near_(F[0].uv[0][0], 0) && near_(F[0].uv[0][1], 1), "slope side ignores rotation");
@@ -263,6 +300,16 @@ static void test_solid(void) {
     reset(); blk(1, T, T, T, T, T, 0); put(5, 5, 2, 1);
     CHECK(v3d_solid(&S.m, 5.5f, 5.5f, 2.5f) && !v3d_solid(&S.m, 5.5f, 5.5f, 3.5f) && !v3d_solid(&S.m, 6.5f, 5.5f, 2.5f), "solid");
     CHECK(v3d_solid(&S.m, 1, 1, -0.5f) && !v3d_solid(&S.m, -1, 1, 1), "ground and outside");
+    /* ground type 0 is air the peds walk through: wil's fence cell (x 159 y 139 z 2: top 0x005B, bottom 0x345B,
+     * a flat side with the wall bit) does not stop the camera; the camera collapsed onto the player in it */
+    reset(); blk(1, 0, 0, 0x005B, 0x345B, 0, 0); S.blk[12 + 11] = 0; put(5, 5, 2, 1);
+    CHECK(!v3d_solid(&S.m, 5.5f, 5.4f, 2.04f) && !v3d_solid(&S.m, 5.5f, 5.95f, 2.5f), "a fence's cell is air");
+    /* an air block's wall (bit 10, not flat) stops it within the band at its own edge only */
+    reset(); blk(1, T | 0x400, 0, 0, 0, 0, 0); S.blk[12 + 11] = 0; put(5, 5, 2, 1);
+    CHECK(v3d_solid(&S.m, 5.05f, 5.5f, 2.5f) && !v3d_solid(&S.m, 5.5f, 5.5f, 2.5f) && !v3d_solid(&S.m, 5.95f, 5.5f, 2.5f), "an air block's wall");
+    /* a slope up to its lid only: 45 degrees up (41), high to the north */
+    reset(); blk(1, T, T, T, T, T, 41); put(5, 5, 2, 1);
+    CHECK(v3d_solid(&S.m, 5.5f, 5.1f, 2.8f) && !v3d_solid(&S.m, 5.5f, 5.9f, 2.5f) && v3d_solid(&S.m, 5.5f, 5.9f, 2.05f), "slope");
 }
 
 /* ---- the real maps ---- */

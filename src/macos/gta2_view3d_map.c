@@ -4,6 +4,7 @@
  * (GBH Map Format v8.2). Comments marked INFERRED are guesses the spec does
  * not settle; the later tasks check them against the game's own picture.
  */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "gta2_view3d_map.h"
@@ -87,14 +88,24 @@ static void emit(fctx *c, const float p[4][3], const float uv[4][2], unsigned wo
     c->n++;
 }
 
-/* The word's flip (bit 13) then rotation (bits 14-15, x90 degrees): the uv
- * corners in p[] order. INFERRED: flip first, then rotate; the spec names both
- * but not their order. Rotation r gives corner i the uv of corner i+r. */
+/* The word's flip (bit 13) and rotation (bits 14-15, x90 degrees), on each
+ * corner's texel coordinate (u, v): mirrored first (u -> 1 - u), then turned
+ * r times by (u, v) -> (v, 1 - u). For a lid, with the corners NW, NE, SE,
+ * SW at (0,0), (1,0), (1,1), (0,1), rotation 1 gives each corner the texel
+ * coordinate of the corner before it (NW takes SW's). Checked against the
+ * game's own picture (Task 5's top-down check): in wil, the road lids around
+ * (168..170, 134..137) - tiles 275-278 with rotations 1 and 3, two of them
+ * flipped - match the game's picture in this orientation and in none of the
+ * other seven (the order the first version inferred, corner i taking corner
+ * i + r's after the flip, turned them the other way). */
 static void xform(float uv[4][2], unsigned word) {
-    float t[4][2];
-    for (int i = 0; i < 4; i++) { t[i][0] = (word & 0x2000) ? 1.0f - uv[i][0] : uv[i][0]; t[i][1] = uv[i][1]; }
     int r = (word >> 14) & 3;
-    for (int i = 0; i < 4; i++) { uv[i][0] = t[(i + r) & 3][0]; uv[i][1] = t[(i + r) & 3][1]; }
+    for (int i = 0; i < 4; i++) {
+        float u = uv[i][0], v = uv[i][1];
+        if (word & 0x2000) u = 1.0f - u;
+        for (int k = 0; k < r; k++) { float t = u; u = v; v = 1.0f - t; }
+        uv[i][0] = u, uv[i][1] = v;
+    }
 }
 
 /* A lid or a wall of 3 or 4 points; a triangle repeats its last point. */
@@ -106,12 +117,23 @@ static void tri_fix(float p[4][3], float uv[4][2], int n) {
  * runs left to right as seen from outside, so the corners are
  * counter-clockwise: bottom-a, bottom-b, top-b, top-a. The uv is the tile with
  * its top cut at the wall's height. */
+/* The sides whose tile runs from b to a, not a to b (bits 1 << edge: L 1, R 2, T 4, B 8).
+ * CHECKED against the game's picture (GTA2_3D_CHECK=topdown, wil, the railing at x 167, y 142..144,
+ * a right word 0x167b): the column profiles of the game's wall match ours mirrored within the block
+ * (correlation 0.83..0.95 in 7 of 8 columns), not as it was (-0.50..0.08). The bottom side the same,
+ * MEASURED (Task 5, work/t5/r11, the same views with GTA2_3D_SIDE_MIRROR 2 and 10): the bottom faces' pixels
+ * differing by more than 24/255, as they were / mirrored: ste 53.4% / 18.5% (2.2% of the picture), bil
+ * 4.3% / 3.1%, 17.4% / 14.9%, 16.2% / 13.8% (4.9%, 1.0%, 1.0%); wil's views show no bottom face. The left and
+ * top sides as they are: the left at x 167 and bil's top faces (1.2% differing) match unmirrored. */
+unsigned v3d_side_mirror = V3D_SIDE_MIRROR_DEFAULT;
+
 static void wall(fctx *c, int kind, unsigned word, float ax, float ay, float bx, float by,
                  float z, float ha, float hb, int xf) {
     if (!has_tile(word) || (ha <= 0 && hb <= 0)) return;
     float p[4][3] = { { ax, ay, z }, { bx, by, z }, { bx, by, z + hb }, { ax, ay, z + ha } };
     float uv[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 1 - hb }, { 0, 1 - ha } };
-    if (xf) xform(uv, word);
+    if (xf & 2) uv[0][0] = uv[3][0] = 1, uv[1][0] = uv[2][0] = 0;   /* mirrored (edge_wall) */
+    if (xf & 1) xform(uv, word);
     emit(c, p, uv, word, kind);
 }
 
@@ -121,7 +143,8 @@ static const int CX[4] = { 0, 1, 1, 0 }, CY[4] = { 0, 0, 1, 1 };
 static const int EA[4] = { 3, 1, 0, 2 }, EB[4] = { 0, 2, 1, 3 };   /* L: SW->NW, R: NE->SE, T: NW->NE, B: SE->SW */
 
 static void edge_wall(fctx *c, int e, int kind, unsigned word, float x, float y, float z, const float h[4], int xf) {
-    wall(c, kind, word, x + CX[EA[e]], y + CY[EA[e]], x + CX[EB[e]], y + CY[EB[e]], z, h[EA[e]], h[EB[e]], xf);
+    wall(c, kind, word, x + CX[EA[e]], y + CY[EA[e]], x + CX[EB[e]], y + CY[EB[e]], z, h[EA[e]], h[EB[e]],
+         (xf ? 1 : 0) | (v3d_side_mirror >> e & 1 ? 2 : 0));
 }
 
 /* A free-standing triangle or quad with the normal pointed toward (tx,ty)
@@ -180,6 +203,24 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
                 edge_wall(c, a, 1 + a, s[a], fx, fy, fz, h, 1); edge_wall(c, a, 1 + b, s[b], fx, fy, fz, h, 1);
                 edge_wall(c, b, 1 + a, s[a], fx, fy, fz, h, 1); edge_wall(c, b, 1 + b, s[b], fx, fy, fz, h, 1);
                 s[a] = s[b] = 0;
+            } else if (s[a] && s[b] && ((s[a] ^ s[b]) & 0x1000)) {
+                /* One side flat, both words set: the game draws the other word again, with the flat bit, at
+                 * the flat side's place, facing the other way: its reverse (sub_0046EF10: [0x6633A4] right,
+                 * [0x6633C4] left, [0x6633C0] top, [0x6633B0] bottom, sub_00471F20; a right that is flat
+                 * moves the corners a block east, 0x0046EF46, and draws the left word with the left's own
+                 * sub_0046C2C0, flat bit or'd at 0x0046EF4F). So the flat face is the front, one-sided, and
+                 * the other tile its back. The other word is still drawn at its own edge (the draw
+                 * functions read no other side). ste's start: block (110,124,2), top 0x1000 (flat, no
+                 * tile), bottom 0x037F, a lamp post: the post stands at y 124, cut. */
+                int fl = (s[a] & 0x1000) ? a : b, ot = fl ^ 1;
+                if (has_tile(s[ot])) {
+                    size_t n0 = c->n;
+                    if (has_tile(s[fl])) edge_wall(c, fl, 1 + fl, s[fl], fx, fy, fz, h, 1);
+                    wall(c, 1 + ot, s[ot] | 0x1000, fx + CX[EB[fl]], fy + CY[EB[fl]], fx + CX[EA[fl]], fy + CY[EA[fl]], fz,
+                         h[EB[fl]], h[EA[fl]], 1 | (v3d_side_mirror >> ot & 1 ? 2 : 0));
+                    for (size_t i = n0; i < c->n && i < c->cap; i++) c->out[i].two_sided = 0;
+                    s[fl] = 0;
+                }
             }
         }
         for (int e = 0; e < 4; e++) edge_wall(c, e, 1 + e, s[e], fx, fy, fz, h, !sloped);
@@ -320,11 +361,38 @@ uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy) {
     return h;
 }
 
+/* What stops the camera. A block of ground type road, pavement or field is
+ * solid: a slope (1-44) up to its lid's height there, the rest whole (a
+ * diagonal or partial block too: INFERRED, cheap). A block of ground type 0 is
+ * air the peds walk through, as the game has it: the cell a fence or a sign
+ * stands in is such a block (wil's start, x 159 y 139 z 2: a flat side with
+ * the wall bit, the reverse graphic on the opposite side). Counting every
+ * block made the camera collapse onto the player wherever the player stood in
+ * one. In an air block only a side that is a wall (bit 10) and not flat, with
+ * a non-flat opposite, stops the camera, within WALL_BAND of its edge, so that
+ * a ray across it (steps of 0.1) has a sample in the band. */
+#define WALL_BAND 0.12f
 int v3d_solid(const v3d_dmap_t *m, float x, float y, float z) {
     if (z < 0) return 1;                                /* below the map: the ground */
     if (x < 0 || y < 0 || x >= 256 || y >= 256 || z >= 8) return 0;
     const uint8_t *b = v3d_block(m, (int)x, (int)y, (int)z);
     if (!b) return 0;
-    /* A partial block (53-61) fills only its box: the others are treated as whole (INFERRED, cheap). */
-    return 1;
+    float fx = x - floorf(x), fy = y - floorf(y), fz = z - floorf(z);
+    int code = b[11] >> 2;
+    if (b[11] & 3) {
+        if (code < 1 || code > 44) return 1;
+        int dir; float lo, hi;                          /* the heights as block_faces infers them */
+        if (code <= 8)       { dir = (code - 1) / 2; lo = 0.5f * ((code - 1) & 1); hi = lo + 0.5f; }
+        else if (code <= 40) { dir = (code - 9) / 8; int k = (code - 9) % 8; lo = k / 8.0f; hi = (k + 1) / 8.0f; }
+        else                 { dir = code - 41; lo = 0; hi = 1; }
+        float t = dir == 0 ? 1 - fy : dir == 1 ? fy : dir == 2 ? 1 - fx : fx;   /* up, down, left, right: 1 at the high edge */
+        return fz < lo + (hi - lo) * t;
+    }
+    for (int e = 0; e < 4; e++) {
+        unsigned w = rd16(b + 2 * e), o = rd16(b + 2 * (e ^ 1));
+        if (!has_tile(w) || !(w & 0x400) || (w & 0x1000) || (o & 0x1000)) continue;
+        float d = e == L ? fx : e == R ? 1 - fx : e == T ? fy : 1 - fy;
+        if (d < WALL_BAND) return 1;
+    }
+    return 0;
 }

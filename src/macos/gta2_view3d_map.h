@@ -51,10 +51,12 @@ enum { V3D_LID, V3D_LEFT, V3D_RIGHT, V3D_TOP, V3D_BOTTOM };
 
 #define V3D_CHUNK 16
 
+#define V3D_SIDE_MIRROR_DEFAULT 10u  /* the right and bottom sides' tiles run the other way; see gta2_view3d_map.c */
+extern unsigned v3d_side_mirror;     /* bits 1 << edge (L, R, T, B): those sides' tiles mirrored; GTA2_3D_SIDE_MIRROR sets it */
 /* The faces of chunk (cx,cy), 0..15, all 8 levels. Returns the number of
  * faces; writes up to cap of them, so a call with cap 0 sizes the buffer. */
 size_t   v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap);
 uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy);   /* FNV-1a 64 of the chunk's column words and the blocks they reference */
-int      v3d_solid(const v3d_dmap_t *m, float x, float y, float z);  /* 1: inside a block, for the camera's collision */
+int      v3d_solid(const v3d_dmap_t *m, float x, float y, float z);  /* 1: the camera stops here: a road, pavement or field block (a slope to its lid), or an air block's wall */
 
 #endif
