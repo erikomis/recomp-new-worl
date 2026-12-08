@@ -2874,3 +2874,59 @@ registram; nada além dos oito cenários foi rodado de novo:
 | 5, 60 e 120 FPS | Feita; a lógica é idêntica por tick. A cópia da especificação desta máquina acaba no início desta fase: o que vinha depois não foi conferido |
 
 Não validados: missões, gamepad físico, áudio de ouvido, multiplayer.
+
+## Vista 3D: conferência de cima (Tarefa 5)
+
+A vista 3D opcional (`--3d`, `GTA2_3D=1`) desenha a cidade a partir do mapa
+que o jogo guarda na memória (`[[0x662C08]]`) e dos tiles do estilo. Para
+conferir a geometria contra a imagem do próprio jogo, `GTA2_3D_CHECK=topdown`
+deixa o jogo desenhar em 2D e, a cada 10 quadros, desenha a cidade 3D com a
+projeção do jogo (`sub_0046BC70`: profundidade 8 − z + z da câmera, escala em
+câmera+0x60), iluminada pelo sombreamento que o próprio jogo deu aos tiles, e
+conta os pixels que diferem mais de 24/255 num canal (sprites e sobreposições
+mascarados). Uma linha `[3d] topdown:` a cada 5 s, com a divisão por classe de
+face na linha seguinte. `GTA2_3D_TOPDOWN_DUMP=DIR` grava as duas imagens e a
+diferença (vermelho difere, magenta sem face 3D, amarelo sem tile do jogo, azul
+mascarado) aos 15 e 40 s, ou nos segundos de `GTA2_3D_TOPDOWN_DUMP_AT=a,b`.
+O limite é 2% e é medido, não ajustado: nenhuma constante foi afinada para ele.
+
+Resultados (1280x720, `work/t5/r19`, depois das correções da rodada 1):
+
+| Cidade, cenário | Vista parada | Janelas acima de 2% |
+|---|---|---|
+| wil, `classic-driving` | 0,11% (câmera 170,06 143,61) | 5,16%, 4,79% saindo da igreja (163,5 139,1 e 168,6 136,0); 2,27-3,06% andando até o carro (169,1-170,1) |
+| ste, `city-ste` | 0,58% (111,07 128,62) | 3,80% nos primeiros 5 s (112,00 128,55, a câmera chegando) |
+| bil, `city-bil` | 0,64% (42,69 106,19) | 2,82% nos primeiros 5 s (43,63 106,14) |
+| wil parado no início, troca de nível pelo menu | 4,58-4,60% (159,50 139,50) | todas |
+| bil depois da troca (wil → bil no mesmo processo) | 4,18-4,49% (44,50 102,00) | todas |
+
+Regiões que restam, com a evidência (imagens em `work/t5/r16` e `r19`):
+
+- **wil, o letreiro da igreja ao norte do início** (o painel com treliça e
+  texto): na 3D aparece espelhado da esquerda para a direita e a treliça fica
+  deslocada; é o que mantém as janelas da saída da igreja e a vista parada do
+  início acima de 2%. A causa (o espelho do verso de um lado plano nesse
+  sentido) não foi achada.
+- **ste, os trilhos a leste do início**, blocos (116-117, 128): em z 1 o código
+  de rampa 63 com tampa (0x4286, 0x0285), em z 2 uma rampa com tampa plana
+  (0xD231). A 3D não desenha nada para o código 63 (`gta2_view3d_map.c`); o jogo
+  mostra essa tampa pelos texels recortados da tampa plana. São os pixels sem
+  face 3D (3,0% da imagem) enquanto a câmera passa por 112-113,5; somem quando
+  ela para em 111,07. Blocos assim (código 63 com tile sob uma tampa plana):
+  wil 321, ste 461, bil 733.
+- **bil, as rosáceas da igreja**, blocos (42 e 46, 101-102, z 3-4): um lado
+  plano (0x1D84) e o oposto com o mesmo tile 0x184 sem o bit plano. O jogo
+  desenha a rosácea só na borda do lado plano. A 3D a desenhava também na borda
+  do outro lado, um bloco para dentro, onde o jogo mostra o chão (12,9% na vista
+  do início); corrigido (o outro lado vira só o verso). Resta o verso: a 3D
+  recorta os texels de índice 0 dele e não há face atrás, enquanto o jogo mostra
+  a rosácea inteira (3,6% sem face 3D no início).
+- **wil, a caminhada até o carro** (2,27-3,06%, câmera 169,1-170,1): não foi
+  gravada imagem dessas janelas; sem explicação por ora.
+
+Troca de nível: pelo menu (Esc, Enter, o cursor da página 11 para o item 2,
+Enter na página 0, a página 1 até "Start Play in Area", Direita, Enter) o jogo
+saiu de wil e começou bil no mesmo processo. O ponteiro do mapa e o número do
+nível ficam iguais nessa troca; a 3D agora compara também os ponteiros e as
+contagens das colunas e dos blocos e lê o mapa de novo (`[3d] map: rebuilt for
+data\bil.gmp: 164687 faces`).

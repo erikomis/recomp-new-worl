@@ -33,6 +33,7 @@ void gta2_view3d_sprite_end(void);  /* sub_004BE060 on its way out, 0x004BE563 *
 int  gta2_view3d_skip_arrows(void); /* 1: skip sub_004C84C0 */
 void gta2_view3d_shutdown(void);    /* the process is leaving (hle_on_exit, any thread): the hook goes */
 void gta2_view3d_pass(void *cmdbuf, void *color);  /* hle_metal_at_target's callback when gta2_view3d_on(): the city */
+int  gta2_view3d_active(void);      /* 1: the 3D pass has work this frame (on, the map and tiles ready): the city or the check */
 int  gta2_view3d_drawn(void);       /* 1: the 3D pass draws the world this frame (on, ready, not the top-down check) */
 
 #endif

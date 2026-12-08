@@ -591,10 +591,11 @@
          [g_enc setRenderPipelineState:p];
          [g_enc setDepthStencilState:g_ds[depth && (flags & 2)][depth && (flags & 2)][8]];
          MTLScissorRect sr = { (NSUInteger)l, (NSUInteger)tp, (NSUInteger)(r - l), (NSUInteger)(b - tp) };
-@@ -601,12 +901,59 @@
+@@ -600,13 +900,60 @@
+     ensure_xfer(r);
      dispatch(g_pack, r->color, r->xfer, &k);
      r->pending = [cb() retain], r->pending_epoch = r->epoch;
- }
++}
 +/* ---- GTA2 build: lazy locks ----
 + * GTA2 keeps its back buffer locked between frames: gbh_BeginScene unlocks
 + * it, gbh_EndScene locks it again (Vid_FreeSurface, Vid_GetSurface). A lock
@@ -633,7 +634,7 @@
 +    r->guard_lo = lo, r->guard_hi = hi;
 +    g_guarded[g_nguarded++] = r;
 +    return 1;
-+}
+ }
  static void finish_download(grec_t *r) {
 +    int guarded = r->guard_lo != 0;
      [r->pending release];
@@ -715,7 +716,7 @@
          commit(1);
          while (g_ndirty) {
              grec_t *r = g_dirty[0];
-@@ -651,19 +1036,217 @@
+@@ -651,19 +1036,232 @@
   * waits for the GPU. With none on its way (the first flip, or one after a
   * flip of pixels from memory), the flip waits for its own. The front stays newer on the GPU than in memory until
   * DirectDraw touches it. */
@@ -835,7 +836,22 @@
 +        g_at_dist = nil;
 +    }
 +}
-+void hle_metal_at_target(void (*fn)(void *cmdbuf, void *color, const uint32_t bits[4])) { hle_metal_at_target_ex(fn, 0); }
++/* fn sees the open pass's target, as before the 3D view (with it off, GTA2's
++ * picture effects keep exactly this path): nothing when no pass is open. */
++void hle_metal_at_target(void (*fn)(void *cmdbuf, void *color, const uint32_t bits[4])) {
++    if (!fn || !g_dev) return;
++    @autoreleasepool {
++        flush_batch();
++        surf_t *t = g_ts;
++        grec_t *r = t ? (grec_t *)t->gpu : NULL;
++        gpk_t k;
++        if (!r || !r->color || !fmt_of(t, &k)) return;
++        end_pass();                                      /* the next draw loads what is there */
++        g_at_dist = hle_metal_ao_on && r->dist && r->dist_frame == g_dist_frame ? r->dist : nil;
++        fn(cb(), r->color, k.bits);
++        g_at_dist = nil;
++    }
++}
 +/* GTA2 build, the 3D view: the texels (x, y, w, h) of the texture surface
 + * `tex` as the draws from here would see them, into dst (an id<MTLTexture>,
 + * BGRA8, shader-writable) at (dx, dy), on the GPU, in the command stream's
@@ -935,7 +951,7 @@
      if (busy) return NULL;
      busy = 1;
      for (int i = 0; i < g_ndirty; i++) {
-@@ -680,29 +1263,71 @@
+@@ -680,29 +1278,71 @@
      /* The game has stopped flipping: its last frame, once it is down. */
      if (g_coming >= 0 && g_coming != g_show && hle_ticks_ms() - g_flip_ms > 100 &&
          g_ring_cb[g_coming].status >= MTLCommandBufferStatusCompleted) g_show = g_coming;
@@ -1015,7 +1031,7 @@
      if (g_show < 0 || g_show_s != r->s) {               /* nothing to show yet (memory's pixels are older): this one, now */
          [g_ring_cb[i] waitUntilCompleted];
          g_show = i, g_show_s = r->s, g_coming = -1;
-@@ -721,8 +1346,16 @@
+@@ -721,8 +1361,16 @@
  
  /* ---- DirectDraw's side ---- */
  static void m_free(surf_t *s) {
@@ -1032,7 +1048,7 @@
      grec_t *r = (grec_t *)s->gpu;
      if (!r) return;
      forget_dirty(r);
-@@ -745,8 +1378,11 @@
+@@ -745,8 +1393,11 @@
       * (gen + 1) after this. */
      if (b) b->s = front, b->gen = front->gen + 1, b->stale = !b_ok && !b->dirty;
      if (f) f->s = back, f->gen = back->gen, f->stale = !f_ok && !f->dirty;
@@ -1045,7 +1061,7 @@
  }
  /* A blit on the GPU, when either end has newer pixels there: the
   * destination becomes the GPU's. Not for a surface onto itself, nor
-@@ -768,7 +1404,8 @@
+@@ -768,7 +1419,8 @@
          /* An empty destination is no pass at all: nothing changes. */
          if ((dl > d->w || dt > d->h || dr < 0 || db < 0)) return 1;
          begin_pass(d, 0);
@@ -1055,7 +1071,7 @@
          [g_enc setDepthStencilState:g_ds[0][0][8]];
          int l = dl < 0 ? 0 : dl, t = dt < 0 ? 0 : dt, r = dr > d->w ? d->w : dr, b = db > d->h ? d->h : db;
          if (l >= r || t >= b) return 1;
-@@ -796,6 +1433,36 @@
+@@ -796,6 +1448,36 @@
      return 1;
  }
  
@@ -1092,7 +1108,7 @@
  static const d3d_gpu_t g_metal = { "metal", m_triangle, m_line, m_clear, m_end_scene, m_sync };
  
  int hle_d3d_metal_enable(void) {
-@@ -812,11 +1479,17 @@
+@@ -812,11 +1494,17 @@
          g_vs = [lib newFunctionWithName:@"vs"], g_fs = [lib newFunctionWithName:@"fs"];
          g_fs_clear = [lib newFunctionWithName:@"fs_clear"];
          g_fs_blit = [lib newFunctionWithName:@"fs_blit"];
@@ -1111,7 +1127,7 @@
          for (int d = 0; d < 2; d++)
              for (int c = 0; c < 2; c++)
                  for (int a = 0; a < 2; a++) g_clear_pipe[d][c][a] = make_pipe(g_fs_clear, d, 0, 0, 0, c, a);
-@@ -826,6 +1499,7 @@
+@@ -826,6 +1514,7 @@
              for (int w = 0; w < 2; w++)
                  for (int f = 0; f < 9; f++) g_ds[e][w][f] = make_ds(e, w, f);
          g_pipes = [[NSMutableDictionary alloc] init];
@@ -1119,7 +1135,7 @@
          g_blank = new_tex(MTLPixelFormatBGRA8Unorm, 1, 1, MTLTextureUsageShaderRead, MTLStorageModeShared);
          g_blank_key = new_tex(MTLPixelFormatR8Uint, 1, 1, MTLTextureUsageShaderRead, MTLStorageModeShared);
          uint32_t white = 0xFFFFFFFFu;
-@@ -837,6 +1511,9 @@
+@@ -837,6 +1526,9 @@
          hle_dd_sync_hook = m_touch;
          hle_dd_blit_hook = m_blit;
          hle_dd_frame_hook = m_frame;

@@ -953,6 +953,15 @@ DualSense's touchpad the menu. F10 (fn+F10, Cmd+M): scaling, fullscreen, the
 resolution (taken as the game starts) and sound, remembered in
 `gta2-macos.ini` beside the program.
 
+The 3D view (`--3d`, `GTA2_3D=1`, F9 in the game) is in progress. With 3D
+off the 2D picture and its effects take the path they took before it; with 3D
+on but no map or no tiles in memory, the 2D world is drawn and said so once
+(`GTA2_3D_NO_TILES=1` shows that fall back). `GTA2_3D_CHECK=topdown` compares
+the 3D city, drawn with the game's own projection, against the game's 2D
+picture every ten frames (`GTA2_3D_TOPDOWN_DUMP=DIR`, `GTA2_3D_TOPDOWN_DUMP_AT=a,b`
+write the pictures); its results and the regions that still differ are in
+[the GTA2 remaster audit](gta2-remaster-audit.md#vista-3d-conferência-de-cima-tarefa-5).
+
 Bring-up levers, both hosts: `GTA_KEYS="15:enter,19:enter,40:up*3"` plays a
 key script (seconds from launch, `*S` holds a key S seconds; `--autotap S`
 is one Enter), `GTA_SHOTS=DIR` writes each sampled frame as a PPM,

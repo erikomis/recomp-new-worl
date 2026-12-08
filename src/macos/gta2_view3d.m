@@ -471,6 +471,7 @@ typedef struct { uint64_t hash; int have; id<MTLBuffer> vb; uint32_t nopaque, no
 static chunk_t g_ch[NCHUNK];
 static v3d_dmap_t g_map;
 static uint32_t g_dmap_va;
+static uint32_t g_dmap_key[4];                       /* the map's column words and blocks: pointers and counts, as read */
 static int g_level = -1, g_map_live;
 static uint32_t g_map_tick = 0xFFFFFFFFu;
 static uint64_t g_map_faces;
@@ -486,6 +487,11 @@ static id<MTLDepthStencilState> g_ds_on, g_ds_off;
 static id<MTLSamplerState> g_smp[2][2];              /* [bilinear][mipmapped] */
 static id<MTLTexture> g_depth, g_ck_color, g_ck_id, g_ck_depth, g_ck_shade, g_ck_shade_b;
 static int g_city = 0;                               /* 1 made, -1 could not be */
+static int g_city_live;                              /* the level's map, tiles or targets may be held: city_free has work */
+/* The city can be drawn or checked this frame: made, with the level's map and
+ * tiles. Without them the 2D world is drawn and kept (gta2_view3d_draw_begin
+ * sets no hook), and the 3D pass does nothing. */
+static int city_ready(void) { return g_city > 0 && g_map_live && g_tiles; }
 static v3d_cam_t g_cam;
 static double g_cam_t;
 
@@ -586,7 +592,11 @@ static void map_update(void) {
     uint32_t gmap = MEM32(DMAP_PTR_VA), dmap = gmap ? MEM32(gmap) : 0;   /* [[0x662C08]]: sub_004653C0 takes esi = [ecx], ecx = [0x662C08] */
     int level = MEM8(FRONT_VA + 0x403);
     if (!dmap) { if (g_map_live) map_free(); return; }
-    int all = dmap != g_dmap_va || level != g_level || !g_map_live;
+    /* A level change can keep [[0x662C08]] and the level byte (wil to bil
+     * through the menu, work/t5/r17): the column words and blocks it points
+     * to, and their counts, say whether g_map still describes this map. */
+    uint32_t key[4] = { MEM32(dmap + 0x40008), MEM32(dmap + 0x4000C), MEM32(dmap + 0x40000), MEM32(dmap + 0x40004) };
+    int all = dmap != g_dmap_va || level != g_level || !g_map_live || memcmp(key, g_dmap_key, sizeof key);
     uint32_t tick = MEM16(TICK_VA);
     if (!all && tick == g_map_tick) return;
     g_map_tick = tick;
@@ -595,10 +605,11 @@ static void map_update(void) {
         map_free();
         if (v3d_dmap_from_guest(dmap, &g_map) != 0) {
             static int said;
-            if (!said) said = 1, fprintf(stderr, "[3d] map: [[0x662C08]] = %08X has no column words or blocks; no city\n", dmap);
+            if (!said) said = 1, fprintf(stderr, "[3d] map: [[0x662C08]] = %08X has no column words or blocks; no city, the world is drawn in 2D\n", dmap);
             return;
         }
         g_dmap_va = dmap, g_level = level, g_map_live = 1, g_map_tick = tick;
+        memcpy(g_dmap_key, key, sizeof key);
     }
     int rebuilt = 0, failed = 0;
     for (int i = 0; i < NCHUNK; i++) {
@@ -637,9 +648,16 @@ static void tiles_update(void) {
     uint32_t key[5] = { style, tile, palx, ppal, (uint32_t)g_level };
     if (g_tiles && !memcmp(key, g_tiles_key, sizeof key)) return;
     tiles_free();
+    static int no_tiles = -1;                        /* GTA2_3D_NO_TILES: a diagnostic, the fall back to 2D shown */
+    if (no_tiles < 0) no_tiles = getenv("GTA2_3D_NO_TILES") != NULL;
+    if (no_tiles) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] tiles: none (GTA2_3D_NO_TILES); no city, the world is drawn in 2D\n");
+        return;
+    }
     if (!style || !tile || !palx || !ppal) {
         static int said;
-        if (!said) said = 1, fprintf(stderr, "[3d] tiles: no style in memory ([0x670684] %08X); the city is drawn untextured\n", style);
+        if (!said) said = 1, fprintf(stderr, "[3d] tiles: no style in memory ([0x670684] %08X); no city, the world is drawn in 2D\n", style);
         return;
     }
     uint32_t palb = MEM32(style + 0x10), ntiles = palb ? MEM16(palb) : 0, npal = MEM16(style + 0x8);
@@ -649,7 +667,7 @@ static void tiles_update(void) {
     d.textureType = MTLTextureType2DArray, d.arrayLength = 1024;
     d.usage = MTLTextureUsageShaderRead, d.storageMode = MTLStorageModePrivate;
     g_tiles = [dev newTextureWithDescriptor:d];
-    if (!g_tiles) { fprintf(stderr, "[3d] tiles: no texture array; the city is drawn untextured\n"); return; }
+    if (!g_tiles) { fprintf(stderr, "[3d] tiles: no texture array; no city, the world is drawn in 2D\n"); return; }
     /* Up through a shared staging texture, then a blit in the next pass (with the mip levels). */
     MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
     sd.textureType = MTLTextureType2DArray, sd.arrayLength = 1024, sd.usage = MTLTextureUsageShaderRead, sd.storageMode = MTLStorageModeShared;
@@ -683,7 +701,7 @@ static void tiles_update(void) {
     }
     free(ppage);
     free(page), free(rgba);
-    if (!st) { tiles_free(); fprintf(stderr, "[3d] tiles: no staging texture; the city is drawn untextured\n"); return; }
+    if (!st) { tiles_free(); fprintf(stderr, "[3d] tiles: no staging texture; no city, the world is drawn in 2D\n"); return; }
     [g_tiles_stage release];
     g_tiles_stage = st, g_tiles_mips = 1;
     memcpy(g_tiles_key, key, sizeof key);
@@ -878,7 +896,8 @@ static void tiles_blit(id<MTLCommandBuffer> c) {
  * from that shade (the line's "of lid 0"). GTA2_3D_TOPDOWN_DUMP=DIR: the
  * game's, the 3D (lit so) and the difference (red differs, magenta no 3D
  * face, yellow no tile of the game's, blue masked, else the game's picture
- * dimmed) as PPMs, twice a run. */
+ * dimmed) as PPMs, twice a run: 15 s and 40 s after the check's first
+ * frame, or at GTA2_3D_TOPDOWN_DUMP_AT=a,b seconds. */
 #define TD_EVERY 10
 #define TD_CLASSES 21
 #define MAX_MASK 16384
@@ -1134,7 +1153,13 @@ static void topdown_check(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     }];
     double t = now_s();
     if (!g_td_start) g_td_start = t;
-    if ((g_td_dumps == 0 && t - g_td_start > 15) || (g_td_dumps == 1 && t - g_td_start > 40)) td_dump(c, color, ++g_td_dumps);
+    static double at[2] = { -1, -1 };               /* GTA2_3D_TOPDOWN_DUMP_AT=a,b: seconds after the check's first frame */
+    if (at[0] < 0) {
+        const char *e = getenv("GTA2_3D_TOPDOWN_DUMP_AT");
+        at[0] = 15, at[1] = 40;
+        if (e && sscanf(e, "%lf,%lf", &at[0], &at[1]) < 1) at[0] = 15;
+    }
+    if (g_td_dumps < 2 && t - g_td_start > at[g_td_dumps]) td_dump(c, color, ++g_td_dumps);
 }
 
 /* ---- the camera behind the player (Task 7 makes it the live one) ----
@@ -1180,7 +1205,11 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     pd.depthAttachment.loadAction = MTLLoadActionClear, pd.depthAttachment.clearDepth = 1.0;
     pd.depthAttachment.storeAction = MTLStoreActionDontCare;
     id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:pd];
-    if (g_depth && g_tiles) {
+    if (!g_depth) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] no %lux%lu depth texture; the frame shows the sky without the city\n",
+                                     (unsigned long)color.width, (unsigned long)color.height);
+    } else {
         v3d_uni_t u;
         uniforms(&u, vp, g_cam.eye, 1, 1);
         draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
@@ -1192,16 +1221,19 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
 void gta2_view3d_pass(void *cmdbuf, void *color) {
     id<MTLCommandBuffer> c = (id<MTLCommandBuffer>)cmdbuf;
     id<MTLTexture> t = (id<MTLTexture>)color;
-    if (g_city <= 0 || !c || !t) return;
+    if (!city_ready() || !c || !t) return;            /* the 2D world was drawn: kept */
     tiles_blit(c);
     if (topdown_on()) { topdown_check(c, t); td_report(); return; }
     city_pass(c, t);
 }
 
 /* The 3D pass draws the frame's world (not the check, which only compares). */
-int gta2_view3d_drawn(void) { return gta2_view3d_on() && g_city > 0 && !topdown_on(); }
+int gta2_view3d_drawn(void) { return gta2_view3d_on() && city_ready() && !topdown_on(); }
+/* The 3D pass has work this frame: the city drawn, or the check. */
+int gta2_view3d_active(void) { return gta2_view3d_on() && city_ready(); }
 
 static void city_free(void) {
+    g_city_live = 0;
     if (g_map_live) map_free();
     tiles_free();
     [g_tiles_stage release], g_tiles_stage = nil, g_tiles_mips = 0;
@@ -1213,13 +1245,13 @@ static void city_free(void) {
 
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
-    if (g_tr == 1) g_tr = 2;
-    if (!g_tr && ++g_tr_frames == 400 && getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "trace")) g_tr = 1;
     if (!gta2_view3d_on()) {                         /* off, or not in a game: no hook */
         if (g_atlas && !g_gta2_3d_want) atlas_free();   /* turned off: the atlas goes (kept across the frontend) */
-        city_free();                                 /* the level's map and tiles go */
+        if (g_city_live) city_free();                /* the level's map and tiles go, once */
         return;
     }
+    if (g_tr == 1) g_tr = 2;
+    if (!g_tr && ++g_tr_frames == 400 && getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "trace")) g_tr = 1;
     if (city_init() != 0) {                          /* no shaders: the world stays 2D */
         static int said;
         if (!said) said = 1, fprintf(stderr, "[3d] the city could not be made ready; the world is drawn in 2D\n");
@@ -1231,9 +1263,11 @@ void gta2_view3d_draw_begin(void) {
         fprintf(stderr, "[3d] map: sides mirrored 0x%x (GTA2_3D_SIDE_MIRROR)\n", v3d_side_mirror);
     }
     mirror_read = 1;
+    g_city_live = 1;
     map_update();
     tiles_update();
     tint_take();
+    if (!city_ready()) return;                       /* no map or no tiles (said once): the world stays 2D */
     if (getenv("GTA2_3D_CULL")) g_cull = !strcmp(getenv("GTA2_3D_CULL"), "front") ? MTLCullModeFront : MTLCullModeNone;
     if (topdown_on()) {                              /* the check: everything drawn in 2D, the sprites' triangles noted */
         g_nmask = g_nshade = g_nshade_b = 0, g_state = 0, g_phase = 1;

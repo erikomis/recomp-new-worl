@@ -151,7 +151,7 @@ static void flip_hook(void *cmdbuf, void *frame, int slot, const uint32_t bits[4
  * leaves undrawn: off under it, said once. */
 static void world_cb(void *cmdbuf, void *color, const uint32_t bits[4]) {
     static int told, told_aa, told_ao, told_ao3d;
-    int v3d = gta2_view3d_on();
+    int v3d = gta2_view3d_active();
     if (v3d) gta2_view3d_pass(cmdbuf, color);
     if (!g_on) return;                                   /* the effects need the direct presentation */
     float block_px = 0;
@@ -173,8 +173,11 @@ static void world_cb(void *cmdbuf, void *color, const uint32_t bits[4]) {
 }
 void gta2_world_drawn(void) {
     int fx = g_on && (gta2_metal_present_bloom_on() || gta2_metal_present_smaa_on() || gta2_metal_present_ao_on());
-    int v3d = gta2_view3d_on();
-    if (fx || v3d) hle_metal_at_target_ex(world_cb, v3d && gta2_view3d_drawn());
+    if (!gta2_view3d_active()) {                        /* 3D off, or no city (the 2D world kept): the path as before */
+        if (fx) hle_metal_at_target(world_cb);
+        return;
+    }
+    hle_metal_at_target_ex(world_cb, gta2_view3d_drawn());
 }
 
 int gta2_present_direct(void) { return g_on; }
