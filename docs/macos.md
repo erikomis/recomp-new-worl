@@ -1002,18 +1002,33 @@ only its triangles are left out of the 2D picture, and only for the arrows the
 3D pass drew in that frame. `GTA2_3D_ARROW_LOG=1` prints the manager's arrows
 and their targets.
 
-The arrows are the only HUD draw tied to a place in the world. The others that
-read the render camera (`[0x5E3CC4]`) read only its screen scale (`+0xA8`):
-the HUD's sprites and text (`sub_004C71B0`, `sub_004C7280`, `sub_0044B490`,
-`sub_004BA2C0` from the HUD at `0x004C9677`), so they stay as drawn. The
-ones that project a world point (`sub_004BA3C0`) are the debug overlays: the
-sprites' boxes (`sub_004BC590`, called at `0x004BE53B` only with the debug
-byte `[0x5EADB1]`), their labels (`sub_004BACF0` and `sub_004BAEF0`, behind
-`[0x5EADA1]` and `[0x5EAD7F]`), `sub_00474530` (behind `[0x5EAD81]`) and
-`sub_004023E0`, which nothing calls. A normal game never draws them, and the
-3D view does not redraw them. The three `sub_00447390` calls in the frame
-(`0x0045A5D4`..`0x0045A5EA`) draw world objects through the sprite path, so
-the 3D view captures them like other sprites.
+The arrows are the only HUD draw tied to a place in the world. The lift
+reads the render camera (`[0x5E3CC4]`) at 22 places; `0x0045A5AE` is the
+write that sets it. They fall into four groups.
+- The world's own drawers, which the 3D view replaces or captures. The block
+  renderer projects and lights its corners in `sub_0046BBF0` (`0x0046BBFB`),
+  `sub_0046BC70` (`0x0046BCA4`, `0x0046BCCA`, `0x0046BD00`), `sub_0046BD40`
+  (`0x0046BD81`, `0x0046BDB4`) and `sub_0046BDF0` (`0x0046BE31`,
+  `0x0046BE64`), and the block loop `sub_00471F20` reads it at `0x00472010`.
+  The 3D city replaces all of these. The sprite drawer `sub_004BE060` reads
+  it at `0x004BE380` and projects a sprite's corners through `sub_004BA4D0`
+  (`0x004BA512`, `0x004BA53F`, `0x004BA58A`; called at
+  `0x004BE1BB`..`0x004BE1E5`). Those sprites are what the 3D view captures.
+  `sub_00447390` (`0x00447394`) feeds the sprite path for the frame's
+  objects (`0x0045A5D4`..`0x0045A5EA`), and `sub_00472110` (`0x00472162`)
+  sets the lights and the ambient.
+- The HUD itself, which reads only the camera's screen scale (`+0xA8`):
+  `sub_004C71B0` (`0x004C71B2`), `sub_004C7280` (`0x004C7282`),
+  `sub_0044B490` (`0x0044B492`) and `sub_004BA2C0` (`0x004BA2C4`, text, from
+  the HUD at `0x004C9677`). These stay as drawn.
+- Debug overlays that project a world point through `sub_004BA3C0`
+  (`0x004BA3C4`, `0x004BA45F`). These are the sprites' boxes
+  (`sub_004BC590`, called at `0x004BE53B` only with the debug byte
+  `[0x5EADB1]`) and their labels (`sub_004BACF0` and `sub_004BAEF0`, behind
+  `[0x5EADA1]` and `[0x5EAD7F]`). `sub_00474530` is behind `[0x5EAD81]`, and
+  `sub_004023E0` (`0x004024B2`) has no caller. A normal game never draws
+  them, and the 3D view does not redraw them.
+- The arrows (`sub_004C82C0`), which the 3D pass draws over their targets.
 
 In 3D the sky and the fog take their colour from the scene's ambient light,
 which the game hands d3ddll each frame (`gbh_SetAmbient`, d3ddll's

@@ -959,6 +959,19 @@ static void anim_update(void) {
     if (n && !said_on)
         said_on = 1, fprintf(stderr, "[3d] animated tiles: %d of the map's tiles drawn as another now, from the game's table "
                              "[[0x670684]+0x40] (sub_004BF770)\n", n);
+    /* Every 5 s: how often the table changed (a frame stepped) and how many tiles it remapped at most. */
+    static uint64_t last_hash;
+    static uint32_t changes, frames, most, at, have;
+    uint64_t hsh = 1469598103934665603ull;
+    for (int t = 0; t < V3D_TILES; t++) hsh = (hsh ^ g_anim[t]) * 1099511628211ull;
+    changes += have && hsh != last_hash, have = 1, last_hash = hsh, frames++, most = (uint32_t)n > most ? (uint32_t)n : most;
+    uint32_t now = hle_ticks_ms();
+    if (!at) at = now;
+    if (now - at >= 5000) {
+        fprintf(stderr, "[3d] animated tiles: the table changed %u times over %u frames, up to %u tiles drawn as another\n",
+                changes, frames, most);
+        at = now, changes = frames = most = 0;
+    }
     if (bad && !said_bad) said_bad = 1, fprintf(stderr, "[3d] animated tiles: %d entries past tile 1023 in the game's table, drawn as themselves\n", bad);
 }
 
@@ -2368,7 +2381,7 @@ void gta2_view3d_draw_begin(void) {
         return;
     }
     static int mirror_read;
-    if (!mirror_read && getenv("GTA2_3D_SIDE_MIRROR")) {   /* a diagnostic: which sides' tiles run b to a (before the map is built) */
+    if (!mirror_read && getenv("GTA2_3D_SIDE_MIRROR")) {   /* a diagnostic: sides mirrored against the game's rule (before the map is built) */
         v3d_side_mirror = (unsigned)strtoul(getenv("GTA2_3D_SIDE_MIRROR"), NULL, 0) & 15;
         fprintf(stderr, "[3d] map: sides mirrored 0x%x (GTA2_3D_SIDE_MIRROR)\n", v3d_side_mirror);
     }

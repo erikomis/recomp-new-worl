@@ -3075,18 +3075,48 @@ mesmo caso. As imagens aos 17 s e aos 27 s (`work/t9/r3/dwil`) não têm mais
 pixels sem face 3D e diferem 0,66% e 0,17%. Sem o código 63, essas imagens
 tinham 3,80% e 2,03% de pixels sem face.
 
-**O que resta: o verso de um lado plano.** É o letreiro da igreja em wil,
-(158-160, 133, 5), com a primeira janela em 2,25%, e o verso das rosáceas em
-bil. No bloco comum, `sub_00471D60` não desenha o verso com o desenho do
-outro lado. Ele o passa a ajudantes próprios, com o bit plano somado e dois
-deslocamentos de canto (`[0x663450]`, um bloco, e `[0x6634B4]`):
-- `sub_00470060` e `sub_00470250` para esquerda e direita (0x00471DA2,
-  0x00471DD4);
-- `sub_00470440` e `sub_00470620` para cima e baixo.
+**Os lados pela regra do jogo, os blocos parciais e o verso.** Todo lado
+passa por `sub_0046BEA0`: a tabela do lado no índice palavra >> 13
+(esquerda 0x5930D4, direita 0x5930F4, cima 0x593114, baixo 0x593134; a tampa
+0x593154) escolhe os cantos do tile, e o vértice i recebe o canto i. Feita a
+conta para as oito combinações de espelho e rotação dos quatro lados e da
+tampa (40 casos), todas dão o mesmo: o tile em pé visto de fora, a coluna 0 à
+esquerda de quem olha, espelhado e girado como numa tampa. A direita e o
+baixo já estavam assim (medidos na Tarefa 5); a esquerda e o cima estavam
+invertidos e foram virados.
 
-Como eles posicionam e mapeiam a face não foi lido. Medido: desenhar o verso
-sem espelho não mudou nada no letreiro (`work/t9/r1`). Nada foi ajustado a
-olho.
+Os blocos parciais (53-61, os nove desenhos de `sub_00471C30`, tabela em
+0x00471C8C) e o bloco comum (`sub_00471D60`) desenham os lados pelos mesmos
+quatro ajudantes, `sub_00470060`, `sub_00470250`, `sub_00470440` e
+`sub_00470620` (palavra, a1, a2, a3): esquerda e direita em x a1, de y a2 a
+a3; cima e baixo em y a3, de x a1 a a2. As medidas vêm de `[0x6634FC]` 0x1800
+e `[0x6635B8]` 0x2800 em ponto fixo de 14 bits (0,375 e 0,625). Cada face
+mostra a janela do tile que a face inteira do bloco mostraria ali
+(`sub_0046C0C0`). Num par com um lado plano, a outra palavra é desenhada na
+linha do lado plano pelo ajudante dela (virada como o lado dela), e a face
+própria dessa outra palavra não é desenhada. As faces de lado são de uma face
+só, como os desenhos do jogo as cortam (`sub_0046C2C0` em 0x0046C31A,
+`sub_00470620` em 0x0047069C). O verso fica 1/256 de bloco para dentro do seu
+bloco: o jogo desenha primeiro o bloco mais perto (anéis da borda da tela para
+dentro, 0x004724C1..0x0047250A, e a lista desenhada do fim por
+`sub_004720E0`), e o lado vizinho na mesma linha perde o empate.
+
+O letreiro "JESUS SAVES" de wil é o lado de baixo de um bloco parcial
+(159-160, 138, 3, código 55) e agora se lê como no jogo; as rosáceas de bil
+aparecem. Conferência de cima (`work/t9/r9.log`, `work/t9/r10.log`):
+
+| Cidade | Antes | Agora | Esquerda e cima ao contrário (`GTA2_3D_SIDE_MIRROR=5`) |
+|---|---|---|---|
+| wil, primeira janela | 2,25% | 1,22% | 1,52% |
+| wil, estável | 0,12% | 0,07% | 0,12% |
+| ste | 1,12, 0,58% | 0,97, 0,58% | 1,16, 0,58% |
+| bil | 1,77, 0,63% | 0,62, 0,55% | 1,40, 0,54% |
+
+A coluna da direita foi medida antes do passo de 1/256 (com ele, wil abriu
+em 1,12% e bil em 1,35%). O 0,55% estável de bil é a marquise iluminada,
+igual nas duas rodadas; o que muda entre elas são as máscaras dos pedestres.
+As rampas (1-44, `sub_00471CE0` e os quatro desenhos por direção a partir de
+`sub_0046EF10`) continuam sem pares planos e sem espelho nem rotação.
 
 **Céu e neblina.** A cor é `k_sky` vezes a luz ambiente da cena, a mesma
 leitura de `gta2_lighting.c`: o `[0xE10838]` do d3ddll sobre 255.
@@ -3116,13 +3146,22 @@ até 256 texels por lado. O recorte (índice 0) continua o do tile original.
 Neste computador não há pack, e gerar um está fora de questão; a conversão
 tem teste (`gta2_view3d_tiles_test`).
 
-**HUD presa ao mundo.** Só as setas desenham num lugar do mundo num jogo
-normal, e já são redesenhadas (Tarefa 8). As outras funções que leem a câmera
-de render ficam como estão:
-- as que só usam a escala `+0xA8`: `sub_004C71B0`, `sub_004C7280`,
-  `sub_0044B490` e `sub_004BA2C0`;
-- as de depuração (`sub_004BC590`, `sub_004BACF0`, `sub_004BAEF0` e
-  `sub_00474530`), que dependem de bytes de debug;
-- `sub_004023E0`, que ninguém chama.
+**HUD presa ao mundo.** O lift lê a câmera de render (`[0x5E3CC4]`) em 22
+lugares; o 0x0045A5AE é a escrita que a define. Nenhuma dessas leituras
+precisa ser redesenhada além das setas:
+- Desenho do mundo, que a 3D substitui ou captura:
+  - projeção e luz dos cantos dos blocos: `sub_0046BBF0`, `sub_0046BC70`,
+    `sub_0046BD40` e `sub_0046BDF0`, oito leituras de 0x0046BBFB a 0x0046BE64;
+  - o laço de blocos, `sub_00471F20` (0x00472010);
+  - os sprites: `sub_004BE060` (0x004BE380), que projeta os cantos por
+    `sub_004BA4D0` (0x004BA512, 0x004BA53F, 0x004BA58A), e `sub_00447390`;
+  - as luzes e o ambiente, `sub_00472110` (0x00472162).
+- HUD que só usa a escala `+0xA8`: `sub_004C71B0`, `sub_004C7280`,
+  `sub_0044B490` e `sub_004BA2C0`.
+- Sobreposições de depuração, que projetam por `sub_004BA3C0`:
+  `sub_004BC590`, `sub_004BACF0` e `sub_004BAEF0`, cada uma atrás de um byte
+  de debug. Além delas, `sub_00474530` também depende de um byte de debug, e
+  `sub_004023E0` não tem quem a chame.
+- As setas, que já são redesenhadas (Tarefa 8).
 
-A lista com os endereços está em `docs/macos.md`.
+Os endereços de cada leitura estão em `docs/macos.md`.
