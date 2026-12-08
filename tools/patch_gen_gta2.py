@@ -27,8 +27,10 @@ HOOKS = {
     'sub_004BA2C0': 'extern void gta2_ws_hud(uint32_t); gta2_ws_hud(8);',
     # --fps 60/120 (src/macos/gta2_fps.c): the loop step, the draw, a sprite's draw.
     'sub_00462A30': 'extern void gta2_fps_step_begin(void); gta2_fps_step_begin();',
-    'sub_00461960': 'extern void gta2_fps_draw_begin(void); gta2_fps_draw_begin();',
-    'sub_004BE060': 'extern void gta2_fps_sprite(void); gta2_fps_sprite();',
+    'sub_00461960': 'extern void gta2_fps_draw_begin(void); gta2_fps_draw_begin(); extern void gta2_view3d_draw_begin(void); gta2_view3d_draw_begin();',
+    'sub_004BE060': 'extern void gta2_fps_sprite(void); gta2_fps_sprite(); extern void gta2_view3d_sprite(uint32_t); gta2_view3d_sprite(g_ecx);',
+    # GTA2 in 3D (src/macos/gta2_view3d.m): the HUD's arrow pointers (thiscall, ret).
+    'sub_004C84C0': 'extern int gta2_view3d_skip_arrows(void); if (gta2_view3d_skip_arrows()) { g_esp += 4; return; }',
     # Replay by world tick (src/macos/gta2_replay.c): the tick about to run.
     'sub_00445A20': 'extern void gta2_replay_tick(void); gta2_replay_tick();',
     # The rolling counters (money, multiplier, lives): the HUD's right group.
@@ -88,12 +90,17 @@ LINES = {
     # sub_0045A5A0, a frame's drawing: the world and its sprites are drawn,
     # the HUD (sub_004CA440) comes next. Bloom takes the world's bright parts here.
     '0x0045A619': ('ecx = MEM32(0x672F40);',
-                   '{ extern void gta2_world_drawn(void); RECOMP_REGS_OUT(); gta2_world_drawn(); RECOMP_REGS_IN(); } ecx = MEM32(0x672F40);'),
+                   '{ extern void gta2_view3d_draw_end(void); RECOMP_REGS_OUT(); gta2_view3d_draw_end(); RECOMP_REGS_IN(); } { extern void gta2_world_drawn(void); RECOMP_REGS_OUT(); gta2_world_drawn(); RECOMP_REGS_IN(); } ecx = MEM32(0x672F40);'),
     # sub_004B92B0, screen-space sprites culled at 640 x 480: the real size.
     '0x004B9392': ('PUSH32(esp, 0x280u);',
                    '{ extern uint32_t gta2_ws_screen_w(uint32_t); PUSH32(esp, gta2_ws_screen_w(0x280u)); }'),
     '0x004B93C0': ('PUSH32(esp, 0x1E0u);',
                    '{ extern uint32_t gta2_ws_screen_h(uint32_t); PUSH32(esp, gta2_ws_screen_h(0x1E0u)); }'),
+}
+
+# Earlier replacements of a LINES entry, still in a lift patched before: taken as the original.
+LEGACY = {
+    '0x0045A619': ['{ extern void gta2_world_drawn(void); RECOMP_REGS_OUT(); gta2_world_drawn(); RECOMP_REGS_IN(); } ecx = MEM32(0x672F40);'],
 }
 
 # d3ddll.dll: gbh's screen table. MakeScreenTable (0x00E02690) writes a row
@@ -161,7 +168,7 @@ for p in sorted(glob.glob(os.path.join(out, 'recomp_0*.c'))):
         code, comment = line[:line.index('/*')], line[line.index('/*'):]
         if code.strip() == new:
             lines_seen.add(m.group(1))
-        elif code.strip() == old:
+        elif code.strip() == old or code.strip() in LEGACY.get(m.group(1), ()):
             lines[i] = code[:len(code) - len(code.lstrip())] + new + ' ' + comment
             lines_seen.add(m.group(1))
             done += 1

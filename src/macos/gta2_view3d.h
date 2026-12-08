@@ -1,0 +1,34 @@
+/*
+ * gta2_view3d.h - GTA2 in 3D: the optional third-person view (--3d).
+ *
+ * The game's world is drawn flat, from above. With the option on, the same
+ * world is drawn as a 3D city seen from behind the player, on the GPU: the
+ * buildings and the ground from the map, the cars and the people as models
+ * in place of their sprites, the game's own camera and logic untouched. It
+ * needs Direct3D on Metal (not GTA2_SOFTWARE_D3D) and a game in progress
+ * (not a menu or a loading screen); otherwise the 2D picture is shown.
+ *
+ * Chosen by --3d, by F10's "3D view" item and the ini's [game] mode3d=on,
+ * and flipped in the game by F9 (SDL scancode F9, DirectInput 0x43). F9 is a
+ * host key like F10: the host takes it and the game never sees it; GTA2's
+ * own keys are the ones of its controls screen and none of them is F9.
+ *
+ * This file holds the plumbing only. The hooks below are wired in the lift by
+ * tools/patch_gen_gta2.py; with the option off each one tests a flag and
+ * returns. Their bodies are empty on purpose: the later tasks of the plan
+ * (the draw, the sprites, the arrows) fill them in.
+ */
+#ifndef GTA2_VIEW3D_H
+#define GTA2_VIEW3D_H
+
+#include <stdint.h>
+
+extern int g_gta2_3d_want;          /* --3d / ini / menu: 0 off, 1 on */
+int  gta2_view3d_on(void);          /* wanted, Metal present (not GTA2_SOFTWARE_D3D), in a game ([0x5EB4FC] != 0) */
+void gta2_view3d_toggle(void);      /* F9 */
+void gta2_view3d_draw_begin(void);  /* top of the game's draw, sub_00461960 */
+void gta2_view3d_draw_end(void);    /* after the world is drawn, 0x0045A619, before gta2_world_drawn's work */
+void gta2_view3d_sprite(uint32_t spr); /* sub_004BE060 entry, ecx = the sprite */
+int  gta2_view3d_skip_arrows(void); /* 1: skip sub_004C84C0 */
+
+#endif

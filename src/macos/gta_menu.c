@@ -24,7 +24,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -43,6 +43,8 @@ static int k_views[] = { 100, 90, 75, 60, 45 };
 static char g_ini[PATH_MAX];
 static int g_muted;
 static int g_wide;                      /* GTA2: Hor+ widescreen, for the next start */
+extern int g_gta2_3d_want;               /* gta2_view3d.m: GTA2 in 3D */
+void gta2_view3d_toggle(void);
 static int g_gta2;                     /* GTA2's menu: its own ini, no remaster view */
 int gta_menu_gta2_widescreen(void) { return g_gta2 && g_wide; }
 static int g_fps = 30;                  /* GTA2: frames a second, for the next start */
@@ -121,6 +123,7 @@ void gta_menu_set_gamma(float g) { if (g >= 0.5f && g <= 3.0f) g_gamma = g; }
 static const int k_gview[] = { 100, 115, 130, 150 };
 static int g_gview = 100;
 static hle_menu_item_t g_gviewm[4];
+static hle_menu_item_t g_3dm[2];
 static char g_gview_label[4][32];
 int gta_menu_gta2_view(void) { return g_gta2 ? g_gview : 100; }
 void gta_menu_gta2_set_view(int pct) { if (pct >= 100 && pct <= 150) g_gview = pct; }   /* --view too: any step */
@@ -200,6 +203,7 @@ static void save_all(void) {
     }
     ini_set("sound", "mute", g_muted ? "1" : "0");
     if (g_gta2) ini_set("game", "widescreen", g_wide ? "1" : "0");
+    if (g_gta2) ini_set("game", "mode3d", g_gta2_3d_want ? "on" : "off");
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_gview); ini_set("game", "camera", v); }
     snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v);
     ini_set("present", "picture", k_pic[g_pic]);
@@ -239,6 +243,7 @@ static void menu_chosen(int id) {
     }
     else if (id >= ID_VIEW && id < ID_VIEW + 5) g_rm.view = k_views[id - ID_VIEW];
     else if (id == ID_WIDE) g_wide = !g_wide;
+    else if (id == ID_3D || id == ID_3D + 1) g_gta2_3d_want = id - ID_3D;
     else if (id >= ID_GVIEW && id < ID_GVIEW + 4) g_gview = k_gview[id - ID_GVIEW];
     else if (id >= ID_FPS && id < ID_FPS + 3) g_fps = k_fps[id - ID_FPS];
     else if (id >= ID_PIC && id < ID_PIC + 3) g_pic = id - ID_PIC;
@@ -344,6 +349,10 @@ static void menu_open(void) {
     if (g_gta2) {   /* more world at the sides, past 4:3; it widens what the game counts as on screen */
         g_main[n].label = "Widescreen (Hor+)"; g_main[n].hint = "next start";
         g_main[n].id = ID_WIDE, g_main[n].checked = g_wide, n++;
+        g_3dm[0].label = "Off", g_3dm[0].id = ID_3D, g_3dm[0].checked = !g_gta2_3d_want;
+        g_3dm[1].label = "On", g_3dm[1].id = ID_3D + 1, g_3dm[1].checked = g_gta2_3d_want;
+        g_main[n].label = "3D view"; g_main[n].hint = "F9";   /* the city seen from behind the player, on the GPU */
+        g_main[n].sub = g_3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
         for (int k = 0; k < 4; k++) {   /* more of the city around the player; like Widescreen, more counts as on screen */
             snprintf(g_gview_label[k], sizeof g_gview_label[k], k ? "%d%%" : "%d%% (original)", k_gview[k]);
             g_gviewm[k].label = g_gview_label[k], g_gviewm[k].id = ID_GVIEW + k, g_gviewm[k].checked = g_gview == k_gview[k];
@@ -383,6 +392,10 @@ static int menu_key(int sdl_scancode, int down) {
         menu_open();
         return 1;
     }
+    if (sdl_scancode == SDL_SCANCODE_F9 && g_gta2) {   /* GTA2 in 3D, at once */
+        gta2_view3d_toggle();
+        return 1;
+    }
     return 0;
 }
 
@@ -409,6 +422,7 @@ void gta_menu_start(void) {
             if (z >= 25 && z <= 100) g_rm.view = z;
         }
         if (g_gta2 && ini_get("game", "widescreen", v, sizeof v)) g_wide = !strcmp(v, "1");
+        if (g_gta2 && ini_get("game", "mode3d", v, sizeof v)) g_gta2_3d_want = !strcasecmp(v, "on");
         if (g_gta2 && ini_get("game", "camera", v, sizeof v)) gta_menu_gta2_set_view(atoi(v));
         if (g_gta2 && ini_get("present", "fxaa", v, sizeof v)) g_aa = !strcmp(v, "1");   /* the older key */
         if (ini_get("present", "aa", v, sizeof v))

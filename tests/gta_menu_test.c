@@ -26,9 +26,11 @@ static int g_n;
 static void (*g_chosen)(int);
 void hle_screen_menu(const hle_menu_item_t *items, int n, void (*chosen)(int)) { g_items = items, g_n = n, g_chosen = chosen; }
 void mixer_mute(int m) { (void)m; }
+int g_gta2_3d_want;
+void gta2_view3d_toggle(void) { g_gta2_3d_want = !g_gta2_3d_want; }
 SDL_Keymod SDL_GetModState(void) { return KMOD_NONE; }
 
-void gta_menu_start(void), gta_menu_open(void);
+void gta_menu_start(void), gta_menu_open(void), gta_menu_start_gta2(void);
 float gta_menu_bloom(void), gta_menu_gamma(void);
 int gta_menu_hud(void), gta_menu_hud_smooth(void), gta_menu_hud_text(void);
 void gta_menu_set_bloom(float), gta_menu_set_gamma(float), gta_menu_set_hud(int), gta_menu_set_hud_smooth(int);
@@ -159,9 +161,30 @@ int main(void) {
     gta_menu_set_gamma(1), gta_menu_start();
     CHECK(gta_menu_gamma() == 1.0f);                   /* out of range: left as it was */
 
+    /* GTA2 in 3D: the GTA2 menu has "3D view" Off/On; On is saved as [game] mode3d=on and read back; GTA1 has none */
+    remove(g_ini);
+    g_gta2_3d_want = 0;
+    gta_menu_start(), gta_menu_open();
+    CHECK(!item("3D view"));                           /* GTA1's menu */
+    gta_menu_start_gta2();
+    snprintf(g_ini, sizeof g_ini, "%s/gta2-macos.ini", d);
+    remove(g_ini);
+    gta_menu_open();
+    CHECK(item("3D view") && item("3D view")->nsub == 2 && ticked("3D view") == 0);
+    choose("3D view", 1);
+    CHECK(g_gta2_3d_want == 1 && ticked("3D view") == 1);
+    ini_is("[game]\nmode3d=on\n");
+    g_gta2_3d_want = 0, gta_menu_start_gta2();
+    CHECK(g_gta2_3d_want == 1);                        /* read back from the ini */
+    choose("3D view", 0);
+    CHECK(g_gta2_3d_want == 0);
+    g_gta2_3d_want = 1, gta_menu_start_gta2();
+    CHECK(g_gta2_3d_want == 0);                        /* mode3d=off */
+    remove(g_ini);
+
     remove(g_ini);
     rmdir(d);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
-    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text and Gamma chosen, saved and read back\n");
+    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma and GTA2 3D view chosen, saved and read back\n");
     return 0;
 }

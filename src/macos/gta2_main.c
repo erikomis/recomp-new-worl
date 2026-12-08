@@ -311,6 +311,8 @@ void recomp_trace_enter(uint32_t va) {
 #define GTA2_MAX_RES 8192
 uint32_t g_gta2_screen_table;
 extern int g_gta2_ws;                    /* gta2_widescreen.c */
+extern int g_gta2_3d_want;               /* gta2_view3d.m */
+static int cli_3d;
 extern int g_gta2_fps;                   /* gta2_fps.c */
 static const char *g_hd_pack;            /* --hd-pack: a compiled HD pack (gta2_hd.c) */
 static int g_preset_arg = -1;            /* --preset; else GTA2_PRESET, else F10's Picture */
@@ -580,6 +582,7 @@ int main(int argc, char **argv) {
                 return 1;
             }
         }
+        else if (!strcmp(argv[i], "--3d")) g_gta2_3d_want = cli_3d = 1;   /* the third-person view (gta2_view3d.m) */
         else if (!strcmp(argv[i], "--widescreen")) g_gta2_ws = 1;   /* Hor+ (gta2_widescreen.c) */
         else if (!strcmp(argv[i], "--ui-scale") && i + 1 < argc) {   /* the HUD's size: 0.5 .. 1.5 of the original's */
             char *end;
@@ -641,7 +644,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--autotap") && i + 1 < argc) g_autotap = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace")) win32hle_trace = 1;
         else {
-            printf("usage: gta2 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer] [--res WxH] [--widescreen] [--view 1.0..1.5] [--ui-scale 0.5..1.5] [--fps 30|60|120] [--hd-pack DIR] [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--lut FILE.cube[:0..1]] [--bloom 0..2[:0..1]] [--lighting vertex|pixel] [--shadows soft|original] [--aniso 0|2..16] [--ao 0..1[:blocks]] [--scaler off|lanczos|metalfx] [--gamma 0.5..3.0]\n"
+            printf("usage: gta2 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer] [--res WxH] [--widescreen] [--3d] [--view 1.0..1.5] [--ui-scale 0.5..1.5] [--fps 30|60|120] [--hd-pack DIR] [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--lut FILE.cube[:0..1]] [--bloom 0..2[:0..1]] [--lighting vertex|pixel] [--shadows soft|original] [--aniso 0|2..16] [--ao 0..1[:blocks]] [--scaler off|lanczos|metalfx] [--gamma 0.5..3.0]\n"
                    "            [--game DIR] [--mute] [--watchdog S] [--trace]\n"
                    "\n"
                    "--game DIR is the game's install folder (default ./gta2-game/extracted).\n");
@@ -718,6 +721,7 @@ int main(int argc, char **argv) {
 
     g_rm.res_w = 1920, g_rm.res_h = 1080;   /* the default, as GTA1's here */
     gta_menu_start_gta2();               /* gta2-macos.ini's settings, and F10 */
+    if (cli_3d || getenv("GTA2_3D")) g_gta2_3d_want = 1;   /* --3d (or GTA2_3D=1) over the ini */
     if (g_res_w) g_rm.res_w = g_res_w, g_rm.res_h = g_res_h;   /* --res wins, this run */
     if (g_rm.res_w > GTA2_MAX_RES || g_rm.res_h > GTA2_MAX_RES || g_rm.res_w < 640 || g_rm.res_h < 480)
         g_rm.res_w = 1920, g_rm.res_h = 1080;

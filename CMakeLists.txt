@@ -151,6 +151,7 @@ if(APPLE)
             src/macos/gta2_widescreen.c
             src/macos/gta2_replay.c
             src/macos/gta2_fps.c
+            src/macos/gta2_view3d.m
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
