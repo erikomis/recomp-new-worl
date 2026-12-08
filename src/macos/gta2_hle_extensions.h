@@ -39,6 +39,10 @@ extern void (*hle_metal_flip_hook)(void *cmdbuf, void *frame, int slot, const ui
 /* fn sees the render target being drawn as it is now, with the command buffer
  * drawing it (work there runs between the draws so far and the next). */
 void hle_metal_at_target(void (*fn)(void *cmdbuf, void *color, const uint32_t bits[4]));
+/* The same; with no pass drawing (the 3D view leaves the world's triangles
+ * out, so none began one) the target of the last triangle or clear is begun
+ * for fn, its pixels brought up first unless `whole` (fn draws all of it). */
+void hle_metal_at_target_ex(void (*fn)(void *cmdbuf, void *color, const uint32_t bits[4]), int whole);
 /* Per-pixel lighting (gta2_lighting.c): on or off; the lights (12 floats
  * each: x y z radius, r g b intensity, radius^2 1/radius) and the added
  * ambient for the draws from here; the next draw's lit vertices (0: none). */

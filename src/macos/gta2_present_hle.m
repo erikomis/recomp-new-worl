@@ -25,6 +25,7 @@
 #include "gta2_gamma.h"
 #include "gta2_metal_present.h"
 #include "gta2_cube.h"
+#include "gta2_view3d.h"
 
 static int g_on;
 static void (*g_capture)(const uint8_t *px, int w, int h, int pitch, int bpp);
@@ -142,13 +143,22 @@ static void flip_hook(void *cmdbuf, void *frame, int slot, const uint32_t bits[4
 }
 
 /* The world is drawn and the HUD comes next (patch_gen_gta2.py, in
- * sub_0045A5A0 before sub_004CA440): SMAA on the world, in place, so the HUD
- * drawn over it keeps its pixels; then bloom's bright parts, of the world alone. */
+ * sub_0045A5A0 before sub_004CA440): the 3D view's city first, when it is
+ * on (gta2_view3d.m: it draws the whole frame, or with GTA2_3D_CHECK=topdown
+ * only compares); then SMAA on the world, in place, so the HUD drawn over it
+ * keeps its pixels; then bloom's bright parts, of the world alone. Ambient
+ * occlusion by distance needs the 2D draw's distances, which the 3D view
+ * leaves undrawn: off under it, said once. */
 static void world_cb(void *cmdbuf, void *color, const uint32_t bits[4]) {
-    static int told, told_aa, told_ao;
+    static int told, told_aa, told_ao, told_ao3d;
+    int v3d = gta2_view3d_on();
+    if (v3d) gta2_view3d_pass(cmdbuf, color);
+    if (!g_on) return;                                   /* the effects need the direct presentation */
     float block_px = 0;
     void *dist = hle_metal_world_dist(&block_px);
-    if (gta2_metal_present_ao_world(cmdbuf, color, dist, block_px) != 0 && !told_ao) {
+    if (v3d && gta2_view3d_drawn() && gta2_metal_present_ao_on()) {
+        if (!told_ao3d) told_ao3d = 1, fprintf(stderr, "[3d] ambient occlusion by distance is off in the 3D view\n");
+    } else if (gta2_metal_present_ao_world(cmdbuf, color, dist, block_px) != 0 && !told_ao) {
         told_ao = 1;
         fprintf(stderr, "[present] ambient occlusion: the world's could not be made; shown without it\n");
     }
@@ -162,8 +172,9 @@ static void world_cb(void *cmdbuf, void *color, const uint32_t bits[4]) {
     }
 }
 void gta2_world_drawn(void) {
-    if (g_on && (gta2_metal_present_bloom_on() || gta2_metal_present_smaa_on() || gta2_metal_present_ao_on()))
-        hle_metal_at_target(world_cb);
+    int fx = g_on && (gta2_metal_present_bloom_on() || gta2_metal_present_smaa_on() || gta2_metal_present_ao_on());
+    int v3d = gta2_view3d_on();
+    if (fx || v3d) hle_metal_at_target_ex(world_cb, v3d && gta2_view3d_drawn());
 }
 
 int gta2_present_direct(void) { return g_on; }

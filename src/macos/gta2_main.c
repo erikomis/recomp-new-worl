@@ -429,8 +429,9 @@ static void capture_presented(const uint8_t *px, int w, int h, int pitch, int bp
 }
 
 #define QUIT_GRACE_S 3
-/* ExitProcess (hle_exit), before the process goes: the host's own GPU
- * resources are released (the 3D view's atlas). */
+/* ExitProcess (hle_exit), before the process goes, from whichever thread
+ * calls it (the game's, quit_grace's or the watchdog's): the 3D view's hook
+ * is taken away; its GPU objects stay until _exit, which follows at once. */
 static void gta2_on_exit(int code) {
     (void)code;
     gta2_view3d_shutdown();

@@ -53,7 +53,10 @@
  * which is counted among the other draws and not kept.
  */
 #import <Metal/Metal.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <math.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +66,7 @@
 #include "gta2_view3d.h"
 #include "gta2_view3d_cam.h"
 #include "gta2_view3d_map.h"
+#include "gta2_view3d_shaders.metal.h"
 
 #define GAME_VA 0x005EB4FCu                  /* nonzero in a game */
 
@@ -118,6 +122,40 @@ static int g_nspr;
 static int g_phase;                                  /* in the world phase, hook installed */
 static int g_state;                                  /* 0 outside a sprite's draw, 1 its quad awaited, 2 its first
                                                         half seen, 3 its quad complete */
+static int g_tile_bilinear;                          /* the game's tiles' filter, from their draws */
+/* The game's colour of its tiles (d3ddll's vertex colour: the level's light
+ * and the dynamic lights, which the textures are multiplied by), averaged
+ * over the frame's tile triangles. The commonest evenly coloured triangle
+ * was tried first and was wrong: lit lids are rarely even, so it picked a
+ * light's pool (wil 1.000 0.298 0.298) or a dark corner (bil 0.098 grey).
+ * See-through overlays (shadows, light pools: blended, vertex alpha under
+ * 1) are left out. Taken from the tiles' own draws, which the hook sees
+ * before it leaves them out. */
+static double g_tint_sum[3];
+static uint64_t g_tint_n, g_tint_frames;
+static float g_tint[3] = { 1, 1, 1 };
+static int g_tint_have;
+static int tile_overlay(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
+    return st->blend && (a->a < 0.99f || b->a < 0.99f || c->a < 0.99f);
+}
+static void tint_note(const rvert_t *a, const rvert_t *b, const rvert_t *c) {
+    const rvert_t *v[3] = { a, b, c };
+    for (int i = 0; i < 3; i++) g_tint_sum[0] += v[i]->r, g_tint_sum[1] += v[i]->g, g_tint_sum[2] += v[i]->b;
+    g_tint_n += 3;
+}
+/* At a frame's start: last frame's mean, eased in (a light passing by does not flash the city). */
+static void tint_take(void) {
+    if (g_tint_n >= 300) {
+        float t[3];
+        for (int i = 0; i < 3; i++) t[i] = (float)(g_tint_sum[i] / (double)g_tint_n);
+        float k = g_tint_have ? 0.05f : 1.0f;
+        for (int i = 0; i < 3; i++) g_tint[i] += (t[i] - g_tint[i]) * k;
+        g_tint_have = 1;
+        if (++g_tint_frames == 300)
+            fprintf(stderr, "[3d] tint: the game lights its tiles, on average, with %.3f %.3f %.3f\n", g_tint[0], g_tint[1], g_tint[2]);
+    }
+    g_tint_sum[0] = g_tint_sum[1] = g_tint_sum[2] = 0, g_tint_n = 0;
+}
 static v3d_sprite_t g_pend;                          /* the sprite called last */
 static int g_body = -1;                                 /* its entry in g_spr, -1 none */
 static float g_body_xy[2];                           /* its quad's first corner on the screen */
@@ -268,7 +306,11 @@ static int tri_hook(const void *vst, const void *va, const void *vb, const void 
                 st->tex ? st->tex->h : 0, st->blend, st->srcblend, st->dstblend, st->colorkey, a->r, a->g, a->b, a->a, a->u,
                 a->v, b->u, b->v, c->u, c->v, hle_metal_is_sprite_shadow(st, a, b, c));
     if (!g_phase) return 0;                          /* the trace frame, after the world phase: drawn */
-    if (g_state == 0) { g_ck_tiles++; return !g_dump_frame; }
+    if (g_state == 0) {
+        g_ck_tiles++, g_tile_bilinear = st->bilinear;
+        if (!tile_overlay(st, a, b, c)) tint_note(a, b, c);
+        return !g_dump_frame;
+    }
     if (hle_metal_is_sprite_shadow(st, a, b, c)) { g_ck_shadows++; return 1; }
     if (g_state == 1 && st->tex) {
         g_pend_tex = st->tex, g_state = 2;
@@ -357,12 +399,845 @@ static void atlas_free(void) {
     g_atlas = nil;
 }
 
+/* ---- the city: the map's faces and the style's tiles, drawn on the GPU ----
+ *
+ * The map is [[0x662C08]] (v3d_dmap_from_guest). Once a world tick (the tick
+ * counter at 0x5E5BF8, as gta2_replay.c reads it) each 16x16 chunk's hash is
+ * taken (v3d_chunk_hash) and a chunk whose hash changed has its vertices made
+ * again; a new map pointer or another level (the byte at 0x5EC070+0x403,
+ * which sub_0045E550 returns as the level's number) makes them all again,
+ * the old buffers released. Leaving the game releases them too.
+ *
+ * The tiles: sub_004C3040 registers tiles 0..1023 with d3ddll (0x004C3083,
+ * call [0x5952E4]: 64, 64, pixels, palette). Their pixels come from
+ * sub_004C2EB0: [style+0x3C] + ((tile & ~3) * 64 + (tile & 3)) * 64, rows
+ * 256 bytes apart (four tiles side by side in 64 KB pages); [style+0x3C] is
+ * the TILE chunk's 64 KB-aligned copy (sub_004BFAD0 after the tag "TILE",
+ * 0x00575498, at 0x004C06FB). The palette is sub_004BF530: the word
+ * [[style+0x28] + 2 * tile], PALX (sub_004BFB80 after "PALX", 0x005754B0),
+ * the physical palette: a tile's virtual palette is its own number (PALB's
+ * tile range comes first). The physical palettes are PPAL, [style+0x2C]
+ * (sub_004BFB50 after "PPAL", 0x005754A8), in the file's layout: pages of 64
+ * palettes, colour c of palette p at (p / 64) * 65536 + c * 256 + (p % 64) *
+ * 4, as B, G, R. The tile count is PALB's first word, [[style+0x10]]
+ * (sub_004BFF20 keeps PALB's raw counts there, 0x004BFF4F). Index 0 is
+ * transparent (alpha 0): only the flat faces are drawn with it cut (alpha
+ * test), the others take its colour, as the game draws them. CHECKED: the
+ * side drawer adds draw flag 0x80 only for the flat bit (sub_0046C2C0,
+ * 0x0046C79D; the base flags at 0x5930D4 hold none), d3ddll blends only
+ * for 0x180/0x200 (sub_00E02960), its alpha test is off (0x00E01B12) and
+ * no tile triangle has the colour key on (the top-down check counts them),
+ * and its upload gives index 0 the palette colour (0x00E062E1). In ste's
+ * station (r9) the game shows a non-flat lid's index-0 texels as dark
+ * stripes; cutting them there left 4.2% of the picture with no 3D face. The style
+ * pointer is [0x670684], as gta2_hd.c reads it.
+ *
+ * The camera of the top-down check is the game's own projection, from the
+ * block renderer's vertex projection sub_0046BC70 (checked in the lift): a
+ * vertex x, y, z (blocks) of the render camera [0x5E3CC4] at +0x98, +0x9C,
+ * +0xA0 (Q14) goes to the screen at sx = [cam+0x70] + (x - camx) * S / d,
+ * sy = [cam+0x74] + (y - camy) * S / d, rhw 1 / d, with d = 8 - z + camz
+ * (0x0046BC9E: [0x573C98] = 8.0 less z, plus +0xA0; 0x0046BCBD: [0x56E3D4]
+ * = 1.0 over it) and S = [cam+0x60] (Q14, sub_0041E7A0's W * zoom) for x and
+ * y both (0x0046BCD0, 0x0046BD06). sub_0046BBF0 takes x - camx and y - camy
+ * (+0x98, +0x9C) for the lights. */
+typedef struct { float p[3]; float uv[2]; uint32_t info; } v3d_vert_t;   /* the shaders' V */
+typedef struct { float vp[16]; float eye[4], fog[4], sky[4], lid[4], side[4], misc[4], tint[4]; } v3d_uni_t;   /* ...and U */
+#define DMAP_PTR_VA 0x00662C08u
+#define STYLE_VA 0x00670684u
+#define FRONT_VA 0x005EC070u                         /* +0x403: the level's number (sub_0045E550) */
+#define TICK_VA 0x005E5BF8u
+#define RENDER_CAM_VA 0x005E3CC4u
+#define NCHUNK 256
+#define FOG_END 40.0f                                /* blocks: the city's fog (spec: 40 to start with) */
+#define FOG_START 20.0f
+#define FOVY 60.0f
+/* The light levels, calibrated by the top-down check (GTA2_3D_CHECK=topdown
+ * prints each face class's game shade as a fraction of a level-0 lid's).
+ * Lids: level 3 measured 0.60 in wil (1.8% of the picture, steady); levels
+ * 1 and 2 never showed in the three cities' views, so they stay on the line
+ * from 1.0 to the measured 0.60 (0.87, 0.73); ste's one reading of level 3
+ * (1.01, 0.3% of the picture, the camera still moving) is not taken.
+ * Sides: the game has no fixed shade per side. Its vertex light falls on a
+ * wall by where the wall stands, not by which way it faces: steady readings
+ * ran left 0.95..1.32, right 0.58..0.80, top 0.56..0.63, bottom 0.60..0.90
+ * of the lid. A 3D view needs walls that read as walls, so these are the
+ * readings' middles, held fixed: left 1.0, right 0.7, top 0.6, bottom 0.75. */
+static float g_lid_light[4] = { 1.0f, 0.87f, 0.73f, 0.60f };
+static float g_side_shade[4] = { 1.0f, 0.7f, 0.6f, 0.75f };   /* left, right, top, bottom */
+static const float k_sky[3] = { 0.48f, 0.55f, 0.62f };      /* the fog's colour until the level's ambient gives it (Task 9) */
+
+typedef struct { uint64_t hash; int have; id<MTLBuffer> vb; uint32_t nopaque, none, nalpha; } chunk_t;   /* opaque, flat one-sided, flat both sides: the vertices in that order */
+static chunk_t g_ch[NCHUNK];
+static v3d_dmap_t g_map;
+static uint32_t g_dmap_va;
+static int g_level = -1, g_map_live;
+static uint32_t g_map_tick = 0xFFFFFFFFu;
+static uint64_t g_map_faces;
+static id<MTLTexture> g_tiles;                       /* 64x64 x 1024, BGRA8, mipmapped */
+static uint32_t g_tiles_key[5];                      /* style, TILE, PALX, PPAL, level it was made from */
+static int g_tiles_mips;                             /* its upload and mip levels to be made, in the next pass */
+static id<MTLTexture> g_tiles_stage;                 /* ...from here (shared) */
+static MTLCullMode g_cull = MTLCullModeBack;         /* GTA2_3D_CULL=front|none: a diagnostic of the winding */
+static id<MTLRenderPipelineState> g_pp[2][2];        /* [check: with the class target][alpha test] */
+static id<MTLRenderPipelineState> g_mask_pp, g_shade_pp;
+static id<MTLComputePipelineState> g_cmp_pp;
+static id<MTLDepthStencilState> g_ds_on, g_ds_off;
+static id<MTLSamplerState> g_smp[2][2];              /* [bilinear][mipmapped] */
+static id<MTLTexture> g_depth, g_ck_color, g_ck_id, g_ck_depth, g_ck_shade, g_ck_shade_b;
+static int g_city = 0;                               /* 1 made, -1 could not be */
+static v3d_cam_t g_cam;
+static double g_cam_t;
+
+static int topdown_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "topdown");
+    return on;
+}
+
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec * 1e-9; }
+
+/* The level's name for the log: a "....gmp" in the frontend's object if one
+ * is there, else its number. */
+static const char *level_name(char *buf, size_t n) {
+    const uint8_t *p = (const uint8_t *)hle_ptr(FRONT_VA);
+    for (int i = 4; i < 0x800; i++) {
+        if ((p[i] | 0x20) == 'g' && (p[i + 1] | 0x20) == 'm' && (p[i + 2] | 0x20) == 'p' && p[i - 1] == '.') {
+            int s = i - 1;
+            while (s > 0 && p[s - 1] >= 0x21 && p[s - 1] < 0x7F && i - s < 40) s--;
+            int k = 0;
+            for (int j = s; j < i + 3 && k + 1 < (int)n; j++) buf[k++] = (char)p[j];
+            buf[k] = 0;
+            return buf;
+        }
+    }
+    snprintf(buf, n, "level %u", MEM8(FRONT_VA + 0x403));
+    return buf;
+}
+
+/* ---- the map's chunks ---- */
+static void chunk_free(chunk_t *c) { [c->vb release]; memset(c, 0, sizeof *c); }
+static void map_free(void) {
+    for (int i = 0; i < NCHUNK; i++) chunk_free(&g_ch[i]);
+    memset(&g_map, 0, sizeof g_map);
+    g_dmap_va = 0, g_level = -1, g_map_live = 0, g_map_tick = 0xFFFFFFFFu, g_map_faces = 0;
+}
+
+static v3d_face_t *g_faces;
+static size_t g_faces_cap;
+static v3d_vert_t *g_verts;
+static size_t g_verts_cap;
+static uint32_t face_info(const v3d_face_t *f) {
+    return (uint32_t)f->tile | (uint32_t)(f->light & 3) << 10 | (uint32_t)(f->kind & 7) << 12 | (uint32_t)(f->flat & 1) << 15;
+}
+static v3d_vert_t *put_face(v3d_vert_t *o, const v3d_face_t *f) {
+    static const int T[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+    int tri = !memcmp(f->p[3], f->p[2], sizeof f->p[2]);   /* a triangle repeats its last corner */
+    for (int t = 0; t < (tri ? 1 : 2); t++)
+        for (int k = 0; k < 3; k++, o++) {
+            int i = T[t][k];
+            memcpy(o->p, f->p[i], sizeof o->p), memcpy(o->uv, f->uv[i], sizeof o->uv), o->info = face_info(f);
+        }
+    return o;
+}
+static int chunk_build(int ci) {
+    chunk_t *c = &g_ch[ci];
+    int cx = ci % 16, cy = ci / 16;
+    size_t n = v3d_chunk_faces(&g_map, cx, cy, NULL, 0);
+    if (n > g_faces_cap) {
+        free(g_faces);
+        g_faces_cap = n + n / 2;
+        g_faces = malloc(sizeof *g_faces * g_faces_cap);
+        if (!g_faces) { g_faces_cap = 0; return -1; }
+    }
+    n = v3d_chunk_faces(&g_map, cx, cy, g_faces, n);
+    if (6 * n > g_verts_cap) {
+        free(g_verts);
+        g_verts_cap = 6 * n + 3 * n;
+        g_verts = malloc(sizeof *g_verts * g_verts_cap);
+        if (!g_verts) { g_verts_cap = 0; return -1; }
+    }
+    v3d_vert_t *o = g_verts;
+    for (int pass = 0; pass < 3; pass++) {            /* opaque, then flat one-sided (cut), then flat both sides (cut) */
+        v3d_vert_t *start = o;
+        for (size_t i = 0; i < n; i++) {
+            const v3d_face_t *f = &g_faces[i];
+            if (f->tile >= 992 || f->tile == 0) continue;   /* 992-1022 the engine's own; 0 none */
+            int cls = !f->flat ? 0 : f->two_sided ? 2 : 1;
+            if (cls != pass) continue;
+            o = put_face(o, f);
+        }
+        uint32_t k = (uint32_t)(o - start);
+        if (pass == 0) c->nopaque = k; else if (pass == 1) c->none = k; else c->nalpha = k;
+    }
+    [c->vb release], c->vb = nil;
+    size_t bytes = (size_t)(o - g_verts) * sizeof *g_verts;
+    if (bytes) {
+        id<MTLDevice> dev = (id<MTLDevice>)hle_metal_device();
+        c->vb = [dev newBufferWithBytes:g_verts length:bytes options:MTLResourceStorageModeShared];
+        if (!c->vb) { c->nopaque = c->none = c->nalpha = 0; return -1; }
+    }
+    g_map_faces += n;
+    return 0;
+}
+
+/* Once a tick: the chunks whose hash changed made again. */
+static void map_update(void) {
+    uint32_t gmap = MEM32(DMAP_PTR_VA), dmap = gmap ? MEM32(gmap) : 0;   /* [[0x662C08]]: sub_004653C0 takes esi = [ecx], ecx = [0x662C08] */
+    int level = MEM8(FRONT_VA + 0x403);
+    if (!dmap) { if (g_map_live) map_free(); return; }
+    int all = dmap != g_dmap_va || level != g_level || !g_map_live;
+    uint32_t tick = MEM16(TICK_VA);
+    if (!all && tick == g_map_tick) return;
+    g_map_tick = tick;
+    double t0 = now_s();
+    if (all) {
+        map_free();
+        if (v3d_dmap_from_guest(dmap, &g_map) != 0) {
+            static int said;
+            if (!said) said = 1, fprintf(stderr, "[3d] map: [[0x662C08]] = %08X has no column words or blocks; no city\n", dmap);
+            return;
+        }
+        g_dmap_va = dmap, g_level = level, g_map_live = 1, g_map_tick = tick;
+    }
+    int rebuilt = 0, failed = 0;
+    for (int i = 0; i < NCHUNK; i++) {
+        uint64_t h = v3d_chunk_hash(&g_map, i % 16, i / 16);
+        if (g_ch[i].have && g_ch[i].hash == h) continue;
+        if (chunk_build(i) != 0) failed++;
+        g_ch[i].hash = h, g_ch[i].have = 1, rebuilt++;
+    }
+    if (failed) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] map: %d chunks could not be made (no memory); left out\n", failed);
+    }
+    char name[64];
+    if (all) {
+        uint64_t v = 0;
+        for (int i = 0; i < NCHUNK; i++) v += g_ch[i].nopaque + g_ch[i].none + g_ch[i].nalpha;
+        fprintf(stderr, "[3d] map: rebuilt for %s: %llu faces, %llu triangles in %d chunks, %.1f ms\n", level_name(name, sizeof name),
+                (unsigned long long)g_map_faces, (unsigned long long)(v / 3), NCHUNK, (now_s() - t0) * 1000.0);
+    } else if (rebuilt) {
+        fprintf(stderr, "[3d] map: %d chunk%s changed at tick %u, made again in %.2f ms\n", rebuilt, rebuilt == 1 ? "" : "s",
+                tick, (now_s() - t0) * 1000.0);
+    }
+}
+
+/* ---- the tiles ---- */
+static void tiles_free(void) { [g_tiles release], g_tiles = nil, memset(g_tiles_key, 0, sizeof g_tiles_key); }
+/* n bytes of guest memory at va, checked (a page not mapped is not read): 0 ok. */
+static int guest_read(uint32_t va, void *out, size_t n) {
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr_t)hle_ptr(va), n,
+                                  (mach_vm_address_t)(uintptr_t)out, &got) == KERN_SUCCESS && got == n ? 0 : -1;
+}
+static void tiles_update(void) {
+    uint32_t style = MEM32(STYLE_VA);
+    uint32_t tile = style ? MEM32(style + 0x3C) : 0, palx = style ? MEM32(style + 0x28) : 0, ppal = style ? MEM32(style + 0x2C) : 0;
+    uint32_t key[5] = { style, tile, palx, ppal, (uint32_t)g_level };
+    if (g_tiles && !memcmp(key, g_tiles_key, sizeof key)) return;
+    tiles_free();
+    if (!style || !tile || !palx || !ppal) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] tiles: no style in memory ([0x670684] %08X); the city is drawn untextured\n", style);
+        return;
+    }
+    uint32_t palb = MEM32(style + 0x10), ntiles = palb ? MEM16(palb) : 0, npal = MEM16(style + 0x8);
+    if (ntiles > 1024) ntiles = 1024;
+    id<MTLDevice> dev = (id<MTLDevice>)hle_metal_device();
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:YES];
+    d.textureType = MTLTextureType2DArray, d.arrayLength = 1024;
+    d.usage = MTLTextureUsageShaderRead, d.storageMode = MTLStorageModePrivate;
+    g_tiles = [dev newTextureWithDescriptor:d];
+    if (!g_tiles) { fprintf(stderr, "[3d] tiles: no texture array; the city is drawn untextured\n"); return; }
+    /* Up through a shared staging texture, then a blit in the next pass (with the mip levels). */
+    MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
+    sd.textureType = MTLTextureType2DArray, sd.arrayLength = 1024, sd.usage = MTLTextureUsageShaderRead, sd.storageMode = MTLStorageModeShared;
+    id<MTLTexture> st = [dev newTextureWithDescriptor:sd];
+    uint8_t *page = malloc(65536), *ppage = malloc(65536), *rgba = malloc(64 * 64 * 4), pal[256][4];
+    int bad_pages = 0, bad_pal = 0;
+    int page_ok = 0, ppage_ok = 0;
+    uint32_t page_at = 0xFFFFFFFFu, ppage_at = 0xFFFFFFFFu;
+    for (uint32_t t = 0; st && page && ppage && rgba && t < 1024; t++) {
+        memset(rgba, 0, 64 * 64 * 4);
+        if (t < ntiles) {
+            uint32_t px = tile + ((t & ~3u) * 64 + (t & 3u)) * 64;   /* sub_004C2EB0 */
+            if ((px & ~0xFFFFu) != page_at) page_at = px & ~0xFFFFu, page_ok = guest_read(page_at, page, 65536) == 0, bad_pages += !page_ok;
+            uint32_t p = MEM16(palx + 2 * t);                    /* sub_004BF530: PALX[tile], the physical palette */
+            int pal_ok = p < npal;
+            if (pal_ok && ppal + (p >> 6) * 65536 != ppage_at)
+                ppage_at = ppal + (p >> 6) * 65536, ppage_ok = guest_read(ppage_at, ppage, 65536) == 0;
+            pal_ok = pal_ok && ppage_ok;
+            bad_pal += !pal_ok;
+            if (page_ok && pal_ok) {
+                for (int c = 0; c < 256; c++) {
+                    const uint8_t *q = ppage + c * 256 + (p & 63) * 4;   /* B, G, R */
+                    pal[c][0] = q[0], pal[c][1] = q[1], pal[c][2] = q[2], pal[c][3] = c ? 255 : 0;
+                }
+                const uint8_t *src = page + (px & 0xFFFFu);
+                for (int y = 0; y < 64; y++)
+                    for (int x = 0; x < 64; x++) memcpy(rgba + 4 * (y * 64 + x), pal[src[y * 256 + x]], 4);
+            }
+        }
+        [st replaceRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0 slice:t withBytes:rgba bytesPerRow:256 bytesPerImage:64 * 64 * 4];
+    }
+    free(ppage);
+    free(page), free(rgba);
+    if (!st) { tiles_free(); fprintf(stderr, "[3d] tiles: no staging texture; the city is drawn untextured\n"); return; }
+    [g_tiles_stage release];
+    g_tiles_stage = st, g_tiles_mips = 1;
+    memcpy(g_tiles_key, key, sizeof key);
+    char name[64];
+    fprintf(stderr, "[3d] tiles: %u of the style's tiles for %s (%u physical palettes; %d pages and %d palettes unreadable)\n", ntiles,
+            level_name(name, sizeof name), npal, bad_pages, bad_pal);
+    static int said_hd;
+    if (!said_hd) said_hd = 1, fprintf(stderr, "[3d] HD tiles not used yet\n");
+}
+
+/* ---- pipelines ---- */
+static id<MTLRenderPipelineState> make_pp(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *vs, NSString *fs, int check, int mask) {
+    MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
+    id<MTLFunction> v = [lib newFunctionWithName:vs], f = [lib newFunctionWithName:fs];
+    d.vertexFunction = v, d.fragmentFunction = f;
+    if (mask == 2) d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;   /* the game's shade, alone */
+    else {
+        d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        if (mask) d.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+        if (check) d.colorAttachments[1].pixelFormat = MTLPixelFormatR8Uint;
+        d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    }
+    NSError *err = nil;
+    id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+    if (!p) fprintf(stderr, "[3d] pipeline %s: %s\n", fs.UTF8String, err ? err.localizedDescription.UTF8String : "?");
+    [v release], [f release], [d release];
+    return p;
+}
+static int city_init(void) {
+    if (g_city) return g_city > 0 ? 0 : -1;
+    g_city = -1;
+    id<MTLDevice> dev = (id<MTLDevice>)hle_metal_device();
+    if (!dev) return -1;
+    @autoreleasepool {
+        NSError *err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:k_v3d_src] options:nil error:&err];
+        if (!lib) {
+            fprintf(stderr, "[3d] the city's shaders did not compile: %s; the world is drawn in 2D\n",
+                    err ? err.localizedDescription.UTF8String : "?");
+            return -1;
+        }
+        g_pp[0][0] = make_pp(dev, lib, @"v3d_vs", @"v3d_fs", 0, 0);
+        g_pp[0][1] = make_pp(dev, lib, @"v3d_vs", @"v3d_fs_alpha", 0, 0);
+        g_pp[1][0] = make_pp(dev, lib, @"v3d_vs", @"v3d_fs_id", 1, 0);
+        g_pp[1][1] = make_pp(dev, lib, @"v3d_vs", @"v3d_fs_id_alpha", 1, 0);
+        g_mask_pp = make_pp(dev, lib, @"v3d_mask_vs", @"v3d_mask_fs", 1, 1);
+        g_shade_pp = make_pp(dev, lib, @"v3d_shade_vs", @"v3d_shade_fs", 0, 2);
+        id<MTLFunction> k = [lib newFunctionWithName:@"v3d_cmp"];
+        g_cmp_pp = k ? [dev newComputePipelineStateWithFunction:k error:&err] : nil;
+        [k release], [lib release];
+        MTLDepthStencilDescriptor *dd = [[MTLDepthStencilDescriptor alloc] init];
+        dd.depthCompareFunction = MTLCompareFunctionLess, dd.depthWriteEnabled = YES;
+        g_ds_on = [dev newDepthStencilStateWithDescriptor:dd];
+        dd.depthCompareFunction = MTLCompareFunctionAlways, dd.depthWriteEnabled = NO;
+        g_ds_off = [dev newDepthStencilStateWithDescriptor:dd];
+        [dd release];
+        for (int b = 0; b < 2; b++)
+            for (int m = 0; m < 2; m++) {
+                MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+                sd.minFilter = sd.magFilter = b ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+                sd.mipFilter = m ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNotMipmapped;
+                sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+                g_smp[b][m] = [dev newSamplerStateWithDescriptor:sd];
+                [sd release];
+            }
+    }
+    for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) if (!g_pp[i][j]) return -1;
+    if (!g_mask_pp || !g_shade_pp || !g_cmp_pp || !g_ds_on || !g_ds_off) return -1;
+    g_city = 1;
+    return 0;
+}
+
+static id<MTLTexture> sized(id<MTLTexture> t, id<MTLTexture> like, MTLPixelFormat f, MTLTextureUsage use) {
+    if (t && t.width == like.width && t.height == like.height) return t;
+    [t release];
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:like.width height:like.height mipmapped:NO];
+    d.usage = use, d.storageMode = MTLStorageModePrivate;
+    return [like.device newTextureWithDescriptor:d];
+}
+
+/* ---- matrices (column-major, m[col * 4 + row]) ---- */
+static void mat_mul(const float a[16], const float b[16], float o[16]) {
+    for (int c = 0; c < 4; c++)
+        for (int r = 0; r < 4; r++) {
+            float s = 0;
+            for (int k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+            o[c * 4 + r] = s;
+        }
+}
+/* The game's own top-down projection (see above), into Metal's clip space:
+ * w = d = 8 + camz - z, x and y the screen place times d, z (d - n) f / (f - n). */
+static int topdown_matrix(float W, float H, float m[16], float cam_out[3]) {
+    uint32_t cam = MEM32(RENDER_CAM_VA);
+    if (!cam) return -1;
+    float cx = (float)(int32_t)MEM32(cam + 0x98) / 16384.0f, cy = (float)(int32_t)MEM32(cam + 0x9C) / 16384.0f;
+    float cz = (float)(int32_t)MEM32(cam + 0xA0) / 16384.0f, S = (float)(int32_t)MEM32(cam + 0x60) / 16384.0f;
+    float ox = (float)MEM32(cam + 0x70), oy = (float)MEM32(cam + 0x74), D = 8.0f + cz;
+    const float n = 0.05f, f = 64.0f, k = f / (f - n);
+    float ax = 2 * ox / W - 1, ay = 2 * oy / H - 1;
+    memset(m, 0, 16 * sizeof(float));
+    m[0] = 2 * S / W, m[8] = -ax, m[12] = -2 * S / W * cx + ax * D;   /* x */
+    m[5] = -2 * S / H, m[9] = ay, m[13] = 2 * S / H * cy - ay * D;    /* y */
+    m[10] = -k, m[14] = k * (D - n);                                   /* z */
+    m[11] = -1, m[15] = D;                                             /* w */
+    cam_out[0] = cx, cam_out[1] = cy, cam_out[2] = cz;
+    return S > 0 ? 0 : -1;
+}
+
+/* The chunks the frustum (and the fog, when on) leave in: planes from the matrix. */
+static int chunk_visible(const float m[16], int ci, const float eye[3], float far) {
+    float lo[3] = { (float)(ci % 16) * 16, (float)(ci / 16) * 16, 0 }, hi[3] = { lo[0] + 16, lo[1] + 16, 8 };
+    for (int p = 0; p < 5; p++) {
+        float pl[4];
+        for (int c = 0; c < 4; c++) {
+            float r3 = m[c * 4 + 3];
+            pl[c] = p == 0 ? r3 + m[c * 4] : p == 1 ? r3 - m[c * 4] : p == 2 ? r3 + m[c * 4 + 1] : p == 3 ? r3 - m[c * 4 + 1] : m[c * 4 + 2];
+        }
+        float x = pl[0] >= 0 ? hi[0] : lo[0], y = pl[1] >= 0 ? hi[1] : lo[1], z = pl[2] >= 0 ? hi[2] : lo[2];
+        if (pl[0] * x + pl[1] * y + pl[2] * z + pl[3] < 0) return 0;
+    }
+    if (far > 0) {
+        float d2 = 0;
+        for (int i = 0; i < 3; i++) {
+            float v = eye[i] < lo[i] ? lo[i] - eye[i] : eye[i] > hi[i] ? eye[i] - hi[i] : 0;
+            d2 += v * v;
+        }
+        if (d2 > far * far) return 0;
+    }
+    return 1;
+}
+
+static void uniforms(v3d_uni_t *u, const float vp[16], const float eye[3], int fog, int lit) {
+    memset(u, 0, sizeof *u);
+    memcpy(u->vp, vp, sizeof u->vp);
+    u->eye[0] = eye[0], u->eye[1] = eye[1], u->eye[2] = eye[2];
+    u->fog[0] = FOG_START, u->fog[1] = FOG_END, u->fog[2] = fog ? 1.0f : 0.0f;
+    u->sky[0] = k_sky[0], u->sky[1] = k_sky[1], u->sky[2] = k_sky[2], u->sky[3] = 1;
+    for (int i = 0; i < 4; i++) u->lid[i] = lit ? g_lid_light[i] : 1, u->side[i] = lit ? g_side_shade[i] : 1;
+    for (int i = 0; i < 3; i++) u->tint[i] = lit ? g_tint[i] : 1;
+    u->tint[3] = 1;
+    /* d3ddll maps a tile's 64 texels with 63 of them (its UVs span 63/64; see the AO's note in
+     * d3d_metal-present.patch): the same here, from the first texel's centre to the last's. */
+    u->misc[0] = 63.0f / 64.0f, u->misc[1] = 0.5f / 64.0f;
+}
+
+/* The city's draws, into an encoder: the opaque faces, then the flat ones with alpha test, one-sided, then both sides. */
+static uint32_t g_drawn_chunks;
+static void draw_city(id<MTLRenderCommandEncoder> e, int check, const float vp[16], const float eye[3], float far, const v3d_uni_t *u) {
+    [e setDepthStencilState:g_ds_on];
+    [e setFrontFacingWinding:MTLWindingClockwise];
+    [e setVertexBytes:u length:sizeof *u atIndex:1];
+    [e setFragmentBytes:u length:sizeof *u atIndex:0];
+    [e setFragmentTexture:g_tiles atIndex:0];
+    [e setFragmentSamplerState:g_smp[g_tile_bilinear != 0][!check] atIndex:0];
+    uint8_t vis[NCHUNK];
+    g_drawn_chunks = 0;
+    for (int i = 0; i < NCHUNK; i++) vis[i] = g_ch[i].vb && chunk_visible(vp, i, eye, far), g_drawn_chunks += vis[i];
+    for (int a = 0; a < 3; a++) {                    /* opaque; flat one-sided; flat both sides (both cut) */
+        [e setRenderPipelineState:g_pp[check][a != 0]];
+        [e setCullMode:a == 2 ? MTLCullModeNone : g_cull];
+        for (int i = 0; i < NCHUNK; i++) {
+            if (!vis[i]) continue;
+            uint32_t n = a == 0 ? g_ch[i].nopaque : a == 1 ? g_ch[i].none : g_ch[i].nalpha;
+            if (!n) continue;
+            NSUInteger first = a == 0 ? 0 : a == 1 ? g_ch[i].nopaque : g_ch[i].nopaque + g_ch[i].none;
+            [e setVertexBuffer:g_ch[i].vb offset:first * sizeof(v3d_vert_t) atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:n];
+        }
+    }
+}
+
+/* The tiles' upload and mip levels, before the first pass that samples them. */
+static void tiles_blit(id<MTLCommandBuffer> c) {
+    if (!g_tiles_mips || !g_tiles || !g_tiles_stage) return;
+    id<MTLBlitCommandEncoder> b = [c blitCommandEncoder];
+    [b copyFromTexture:g_tiles_stage sourceSlice:0 sourceLevel:0 toTexture:g_tiles destinationSlice:0 destinationLevel:0 sliceCount:1024 levelCount:1];
+    [b generateMipmapsForTexture:g_tiles];
+    [b endEncoding];
+    [g_tiles_stage release], g_tiles_stage = nil, g_tiles_mips = 0;
+}
+
+/* ---- GTA2_3D_CHECK=topdown: the 3D city through the game's projection, against its own picture ----
+ * The world is drawn in 2D as always. At its end the city is drawn offscreen
+ * with the same projection, its faces' classes into a second target, the
+ * sprites' screen triangles (the frame's, from the capture's window: image,
+ * shadow and a car's second quad) over it as class 255; then v3d_cmp counts,
+ * by class, the pixels that differ by more than 24/255 in a channel. Every
+ * TD_EVERY frames; a line every 5 s. The 3D picture is drawn unlit and
+ * multiplied, pixel by pixel, by the game's own lighting of its tiles: their
+ * triangles drawn with their vertex colours (d3ddll's light), so that what
+ * is compared is the geometry and the texels; the light levels are measured
+ * from that shade (the line's "of lid 0"). GTA2_3D_TOPDOWN_DUMP=DIR: the
+ * game's, the 3D (lit so) and the difference (red differs, magenta no 3D
+ * face, yellow no tile of the game's, blue masked, else the game's picture
+ * dimmed) as PPMs, twice a run. */
+#define TD_EVERY 10
+#define TD_CLASSES 21
+#define MAX_MASK 16384
+static float g_mask[MAX_MASK][3][2];
+static int g_nmask, g_mask_lost;
+#define TD_WORDS (2 + TD_CLASSES * 5)
+static uint64_t g_td_acc[TD_WORDS], g_td_checks;   /* added from completion handlers (atomic) */
+static uint32_t g_td_t0, g_td_frames;
+static int g_td_dumps;
+static double g_td_start;
+
+#define MAX_SHADE 65536
+static float g_shade[MAX_SHADE][3][5];                 /* the game's tile triangles: x, y, r, g, b a corner */
+static float g_shade_b[MAX_SHADE / 4][3][5];         /* ...and the blended ones, shaded under the opaque */
+static int g_nshade, g_nshade_b, g_shade_lost;
+static uint64_t g_td_cut[2][2][2];                    /* [wall][blend][colour key] tile triangles */
+static uint64_t g_td_over, g_td_opaque, g_td_keyed;   /* tile-phase triangles: see-through overlays, opaque, blended but solid */
+static int tri_hook_topdown(const void *vst, const void *va, const void *vb, const void *vc) {
+    const rstate_t *st = vst;
+    const rvert_t *v[3] = { va, vb, vc };
+    if (!g_phase) return 0;
+    if (g_state == 0 && tile_overlay(st, v[0], v[1], v[2])) {
+        /* Drawn among the tiles but see-through by its vertices' alpha: a shadow or a light pool laid over the
+         * ground, which the map does not hold. Its colour is not the tile's light: masked with the sprites. */
+        g_td_over++;
+        if (g_nmask == MAX_MASK) { g_mask_lost++; return 0; }
+        for (int i = 0; i < 3; i++) g_mask[g_nmask][i][0] = v[i]->x, g_mask[g_nmask][i][1] = v[i]->y;
+        g_nmask++;
+        return 0;
+    }
+    if (g_state == 0) {
+        g_tile_bilinear = st->bilinear, g_ck_tiles++, g_td_opaque += !st->blend, g_td_keyed += st->blend != 0;
+        /* walls (their corners at different depths) and lids, by blend and colour key: which tiles the game cuts */
+        int wall = fabsf(v[0]->rhw - v[1]->rhw) > 1e-5f || fabsf(v[0]->rhw - v[2]->rhw) > 1e-5f;
+        g_td_cut[wall][st->blend != 0][st->colorkey != 0]++;
+        tint_note(va, vb, vc);
+        /* A see-through tile over the ground (ste's overhead wires, a lid a level up) has its own light:
+         * as the last drawn it took the whole block's shade (ste 2.4% differing); left out, the
+         * see-through tiles that do show (bil's) lost theirs (bil 5.6%). So the blended and the opaque
+         * are shaded apart, and the compare takes the one of the 3D face that shows. */
+        int b = st->blend != 0;
+        if (b ? g_nshade_b == MAX_SHADE / 4 : g_nshade == MAX_SHADE) { g_shade_lost++; return 0; }
+        for (int i = 0; i < 3; i++) {
+            float *o = b ? g_shade_b[g_nshade_b][i] : g_shade[g_nshade][i];
+            o[0] = v[i]->x, o[1] = v[i]->y, o[2] = v[i]->r, o[3] = v[i]->g, o[4] = v[i]->b;
+        }
+        if (b) g_nshade_b++; else g_nshade++;
+        return 0;
+    }
+    if (g_nmask == MAX_MASK) { g_mask_lost++; return 0; }
+    for (int i = 0; i < 3; i++) g_mask[g_nmask][i][0] = v[i]->x, g_mask[g_nmask][i][1] = v[i]->y;
+    g_nmask++;
+    return 0;
+}
+
+static void td_dump(id<MTLCommandBuffer> c, id<MTLTexture> color, int n) {
+    const char *dir = getenv("GTA2_3D_TOPDOWN_DUMP");
+    if (!dir) return;
+    id<MTLDevice> dev = color.device;
+    NSUInteger W = color.width, H = color.height;
+    id<MTLBuffer> b2 = [dev newBufferWithLength:W * H * 4 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> b3 = [dev newBufferWithLength:W * H * 4 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> bi = [dev newBufferWithLength:W * H options:MTLResourceStorageModeShared];
+    id<MTLBuffer> bs = [dev newBufferWithLength:W * H * 8 options:MTLResourceStorageModeShared];
+    if (!b2 || !b3 || !bi || !bs) { [b2 release], [b3 release], [bi release], [bs release]; return; }
+    id<MTLBlitCommandEncoder> e = [c blitCommandEncoder];
+    MTLOrigin o = MTLOriginMake(0, 0, 0);
+    MTLSize sz = MTLSizeMake(W, H, 1);
+    [e copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:o sourceSize:sz toBuffer:b2 destinationOffset:0 destinationBytesPerRow:W * 4 destinationBytesPerImage:W * H * 4];
+    [e copyFromTexture:g_ck_color sourceSlice:0 sourceLevel:0 sourceOrigin:o sourceSize:sz toBuffer:b3 destinationOffset:0 destinationBytesPerRow:W * 4 destinationBytesPerImage:W * H * 4];
+    [e copyFromTexture:g_ck_id sourceSlice:0 sourceLevel:0 sourceOrigin:o sourceSize:sz toBuffer:bi destinationOffset:0 destinationBytesPerRow:W destinationBytesPerImage:W * H];
+    [e copyFromTexture:g_ck_shade sourceSlice:0 sourceLevel:0 sourceOrigin:o sourceSize:sz toBuffer:bs destinationOffset:0 destinationBytesPerRow:W * 8 destinationBytesPerImage:W * H * 8];
+    [e endEncoding];
+    char *base = strdup(dir);
+    [c addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        (void)done;
+        const uint8_t *p2 = b2.contents, *p3 = b3.contents, *pi = bi.contents;
+        const __fp16 *ps = bs.contents;
+        const char *names[3] = { "2d", "3d", "diff" };
+        for (int k = 0; k < 3; k++) {
+            char path[1200];
+            snprintf(path, sizeof path, "%s/topdown-%d-%s.ppm", base, n, names[k]);
+            FILE *f = fopen(path, "wb");
+            if (!f) continue;
+            fprintf(f, "P6\n%lu %lu\n255\n", (unsigned long)W, (unsigned long)H);
+            for (NSUInteger i = 0; i < W * H; i++) {
+                const uint8_t *a = p2 + 4 * i, *b3 = p3 + 4 * i;
+                const __fp16 *sh = ps + 4 * i;               /* R G B A */
+                uint8_t b[3], rgb[3];                        /* the 3D picture lit by the game's shade, B G R */
+                for (int j = 0; j < 3; j++) {
+                    float v = (float)b3[j] * (float)sh[2 - j];
+                    b[j] = (uint8_t)(v > 255 ? 255 : v < 0 ? 0 : v + 0.5f);
+                }
+                if (k == 0) rgb[0] = a[2], rgb[1] = a[1], rgb[2] = a[0];
+                else if (k == 1) rgb[0] = b[2], rgb[1] = b[1], rgb[2] = b[0];
+                else {
+                    int d = 0;
+                    for (int j = 0; j < 3; j++) d |= abs((int)a[j] - (int)b[j]) > 24;
+                    if (pi[i] == 255) rgb[0] = 0, rgb[1] = 0, rgb[2] = 160;
+                    else if ((float)sh[3] < 0.5f) rgb[0] = 255, rgb[1] = 230, rgb[2] = 0;
+                    else if (pi[i] == 0) rgb[0] = 255, rgb[1] = 0, rgb[2] = 255;
+                    else if (d) rgb[0] = 255, rgb[1] = 0, rgb[2] = 0;
+                    else rgb[0] = a[2] / 3, rgb[1] = a[1] / 3, rgb[2] = a[0] / 3;
+                }
+                fwrite(rgb, 1, 3, f);
+            }
+            fclose(f);
+        }
+        fprintf(stderr, "[3d] topdown: dump %d written to %s\n", n, base);
+        [b2 release], [b3 release], [bi release], [bs release];
+        free(base);
+    }];
+}
+
+static void td_report(void) {
+    uint32_t t = hle_ticks_ms();
+    if (!g_td_t0) g_td_t0 = t;
+    if (t - g_td_t0 < 5000) return;
+    g_td_t0 = t;
+    uint64_t a[TD_WORDS], checks = __atomic_exchange_n(&g_td_checks, 0, __ATOMIC_RELAXED);
+    for (int i = 0; i < TD_WORDS; i++) a[i] = __atomic_exchange_n(&g_td_acc[i], 0, __ATOMIC_RELAXED);
+    if (!checks) return;
+    uint64_t px = 0, diff = 0;
+    for (int k = 0; k < TD_CLASSES; k++) px += a[2 + k * 5], diff += a[3 + k * 5];
+    uint64_t all = a[0] + a[1] + px;
+    uint32_t cam = MEM32(RENDER_CAM_VA);
+    fprintf(stderr, "[3d] topdown: %.2f%% pixels differ by > 24/255 (%llu frames compared; of the picture %.1f%% masked as sprites and overlays, "
+            "%.1f%% without a tile of the game's; camera %.2f %.2f %.2f)\n", px ? 100.0 * (double)diff / (double)px : 0.0,
+            (unsigned long long)checks, 100.0 * (double)a[0] / (double)(all + !all), 100.0 * (double)a[1] / (double)(all + !all),
+            cam ? (int32_t)MEM32(cam + 0x98) / 16384.0 : 0, cam ? (int32_t)MEM32(cam + 0x9C) / 16384.0 : 0,
+            cam ? (int32_t)MEM32(cam + 0xA0) / 16384.0 : 0);
+    static const char *kinds[5] = { "lid", "left", "right", "top", "bottom" };
+    char line[2400];
+    const uint64_t *z = a + 2;                               /* class 0: no 3D face */
+    int n = snprintf(line, sizeof line, "[3d] topdown by face: no 3D face %.2f%% of pixels (%.1f%% differ)",
+                     px ? 100.0 * (double)z[0] / (double)px : 0.0, z[0] ? 100.0 * (double)z[1] / (double)z[0] : 0.0);
+    const uint64_t *l0 = a + 2 + 1 * 5;                      /* lid, light 0 */
+    double s0 = l0[0] ? (double)l0[2] / (double)l0[0] : 0;
+    for (int k = 1; k < TD_CLASSES && n < (int)sizeof line - 160; k++) {
+        const uint64_t *q = a + 2 + k * 5;
+        if (!q[0] || q[0] * 1000 < px) continue;             /* under 0.1% of the picture: left out of the line */
+        double sh = (double)q[2] / (double)q[0];
+        n += snprintf(line + n, sizeof line - (size_t)n, "; %s light %d %.1f%% (%.1f%% differ, game shade %.1f = %.3f of lid 0, "
+                      "luma game %.1f 3D %.1f)", kinds[(k - 1) / 4], (k - 1) % 4, 100.0 * (double)q[0] / (double)px,
+                      100.0 * (double)q[1] / (double)q[0], sh, s0 > 0 ? sh / s0 : 0.0, (double)q[3] / (double)q[0],
+                      (double)q[4] / (double)q[0]);
+    }
+    fprintf(stderr, "%s\n", line);
+    fprintf(stderr, "[3d] topdown: the game's tile triangles: %llu opaque, %llu blended with solid vertices (their light not taken as the shade), %llu see-through "
+            "overlays (shadows, light pools) masked\n", (unsigned long long)g_td_opaque, (unsigned long long)g_td_keyed,
+            (unsigned long long)g_td_over);
+    fprintf(stderr, "[3d] topdown: tile triangles by blend and colour key (none/key/blend/both): lids %llu %llu %llu %llu, walls %llu %llu %llu %llu\n",
+            (unsigned long long)g_td_cut[0][0][0], (unsigned long long)g_td_cut[0][0][1], (unsigned long long)g_td_cut[0][1][0],
+            (unsigned long long)g_td_cut[0][1][1], (unsigned long long)g_td_cut[1][0][0], (unsigned long long)g_td_cut[1][0][1],
+            (unsigned long long)g_td_cut[1][1][0], (unsigned long long)g_td_cut[1][1][1]);
+    memset(g_td_cut, 0, sizeof g_td_cut);
+    g_td_opaque = g_td_keyed = g_td_over = 0;
+    if (g_mask_lost) fprintf(stderr, "[3d] topdown: %d sprite triangles not masked (the list is full)\n", g_mask_lost), g_mask_lost = 0;
+    if (g_shade_lost) fprintf(stderr, "[3d] topdown: %d tile triangles not shaded (the list is full)\n", g_shade_lost), g_shade_lost = 0;
+}
+
+static void topdown_check(id<MTLCommandBuffer> c, id<MTLTexture> color) {
+    if (++g_td_frames % TD_EVERY) return;
+    float vp[16], cam[3];
+    if (topdown_matrix((float)color.width, (float)color.height, vp, cam) != 0) return;
+    g_ck_color = sized(g_ck_color, color, MTLPixelFormatBGRA8Unorm, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    g_ck_id = sized(g_ck_id, color, MTLPixelFormatR8Uint, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    g_ck_depth = sized(g_ck_depth, color, MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget);
+    if (!g_ck_color || !g_ck_id || !g_ck_depth || !g_tiles) return;
+    static int said;
+    if (!said) {
+        uint32_t rc = MEM32(RENDER_CAM_VA);
+        said = 1, fprintf(stderr, "[3d] topdown: the game's projection: camera %.3f %.3f %.3f, scale %.2f px a block at depth 1, "
+                          "centre %u %u, target %lux%lu\n", cam[0], cam[1], cam[2], (int32_t)MEM32(rc + 0x60) / 16384.0,
+                          MEM32(rc + 0x70), MEM32(rc + 0x74), (unsigned long)color.width, (unsigned long)color.height);
+    }
+    MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
+    pd.colorAttachments[0].texture = g_ck_color;
+    pd.colorAttachments[0].loadAction = MTLLoadActionClear, pd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    pd.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pd.colorAttachments[1].texture = g_ck_id;
+    pd.colorAttachments[1].loadAction = MTLLoadActionClear, pd.colorAttachments[1].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    pd.colorAttachments[1].storeAction = MTLStoreActionStore;
+    pd.depthAttachment.texture = g_ck_depth;
+    pd.depthAttachment.loadAction = MTLLoadActionClear, pd.depthAttachment.clearDepth = 1.0;
+    pd.depthAttachment.storeAction = MTLStoreActionDontCare;
+    id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:pd];
+    v3d_uni_t u;
+    float eye[3] = { cam[0], cam[1], 8.0f + cam[2] };
+    uniforms(&u, vp, eye, 0, 0);                             /* unlit: the game's own lighting is applied in v3d_cmp */
+    draw_city(e, 1, vp, eye, 0, &u);
+    if (g_nmask) {                                           /* the sprites' pixels: not compared */
+        [e setRenderPipelineState:g_mask_pp];
+        [e setDepthStencilState:g_ds_off];
+        [e setCullMode:MTLCullModeNone];
+        float size[2] = { (float)color.width, (float)color.height };
+        size_t bytes = sizeof(float) * 6 * (size_t)g_nmask;
+        id<MTLBuffer> mb = [color.device newBufferWithBytes:g_mask length:bytes options:MTLResourceStorageModeShared];
+        if (mb) {
+            [e setVertexBuffer:mb offset:0 atIndex:0];
+            [e setVertexBytes:size length:sizeof size atIndex:1];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:(NSUInteger)g_nmask * 3];
+            [mb release];
+        }
+    }
+    [e endEncoding];
+    /* The game's lighting: its tile triangles, with their vertex colours, in its order. */
+    /* Two of them: the opaque tiles' and the blended tiles'. The compare takes the blended one where the
+     * 3D face seen is flat (the see-through tile is what shows) and it has one, else the opaque one. */
+    g_ck_shade = sized(g_ck_shade, color, MTLPixelFormatRGBA16Float, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    g_ck_shade_b = sized(g_ck_shade_b, color, MTLPixelFormatRGBA16Float, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    if (!g_ck_shade || !g_ck_shade_b) return;
+    for (int k = 0; k < 2; k++) {
+        MTLRenderPassDescriptor *sp = [MTLRenderPassDescriptor renderPassDescriptor];
+        sp.colorAttachments[0].texture = k ? g_ck_shade : g_ck_shade_b;
+        sp.colorAttachments[0].loadAction = MTLLoadActionClear, sp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        sp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> se = [c renderCommandEncoderWithDescriptor:sp];
+        int n = k ? g_nshade : g_nshade_b;
+        id<MTLBuffer> sb = [color.device newBufferWithBytes:k ? (void *)g_shade : (void *)g_shade_b length:sizeof(float) * 15 * (size_t)n
+                                                    options:MTLResourceStorageModeShared];
+        if (sb) {
+            float size[2] = { (float)color.width, (float)color.height };
+            [se setRenderPipelineState:g_shade_pp];
+            [se setCullMode:MTLCullModeNone];
+            [se setVertexBuffer:sb offset:0 atIndex:0];
+            [se setVertexBytes:size length:sizeof size atIndex:1];
+            [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:(NSUInteger)n * 3];
+            [sb release];
+        }
+        [se endEncoding];
+    }
+    id<MTLBuffer> cnt = [color.device newBufferWithLength:sizeof(uint32_t) * TD_WORDS options:MTLResourceStorageModeShared];
+    if (!cnt) return;
+    memset(cnt.contents, 0, cnt.length);
+    id<MTLComputeCommandEncoder> k = [c computeCommandEncoder];
+    [k setComputePipelineState:g_cmp_pp];
+    [k setTexture:color atIndex:0];
+    [k setTexture:g_ck_color atIndex:1];
+    [k setTexture:g_ck_id atIndex:2];
+    [k setTexture:g_ck_shade atIndex:3];
+    [k setTexture:g_ck_shade_b atIndex:4];
+    [k setBuffer:cnt offset:0 atIndex:0];
+    [k dispatchThreads:MTLSizeMake(color.width, color.height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    [k endEncoding];
+    [c addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status == MTLCommandBufferStatusCompleted) {
+            const uint32_t *v = cnt.contents;
+            for (int i = 0; i < TD_WORDS; i++) __atomic_fetch_add(&g_td_acc[i], v[i], __ATOMIC_RELAXED);
+            __atomic_fetch_add(&g_td_checks, 1, __ATOMIC_RELAXED);
+        }
+        [cnt release];
+    }];
+    double t = now_s();
+    if (!g_td_start) g_td_start = t;
+    if ((g_td_dumps == 0 && t - g_td_start > 15) || (g_td_dumps == 1 && t - g_td_start > 40)) td_dump(c, color, ++g_td_dumps);
+}
+
+/* ---- the camera behind the player (Task 7 makes it the live one) ----
+ * The player's ped and its car, as gta2_replay.c reads them for its tick
+ * log: [[0x5EB4FC]+0x38] the player, +0x2C4 its ped, the ped's place at
+ * +0x1AC (Q14), its car at +0x16C and the car's sprite at car+0x50 (place
+ * +0x14, heading +0x00), the ped's heading at [ped+0x168]+0x40 (Ang16). */
+static int solid_cb(void *ctx, float x, float y, float z) { return v3d_solid(ctx, x, y, z); }
+static int cam_target(v3d_target_t *t) {
+    uint32_t game = MEM32(GAME_VA), player = game ? MEM32(game + 0x38) : 0, ped = player ? MEM32(player + 0x2C4) : 0;
+    if (!ped) return -1;
+    uint32_t car = MEM32(ped + 0x16C), spr = car ? MEM32(car + 0x50) : 0, phys = MEM32(ped + 0x168);
+    memset(t, 0, sizeof *t);
+    uint32_t at = spr ? spr + 0x14 : ped + 0x1AC;
+    t->x = (float)(int32_t)MEM32(at) / 16384.0f, t->y = (float)(int32_t)MEM32(at + 4) / 16384.0f;
+    t->z = (float)(int32_t)MEM32(at + 8) / 16384.0f;
+    t->heading = spr ? v3d_heading_of_ang16(MEM16(spr)) : phys ? v3d_heading_of_ang16(MEM16(phys + 0x40)) : g_cam.yaw;
+    t->in_car = spr != 0;
+    return 0;
+}
+
+static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
+    v3d_target_t t;
+    if (cam_target(&t) != 0) {                                /* no ped: above the render camera's centre */
+        uint32_t rc = MEM32(RENDER_CAM_VA);
+        memset(&t, 0, sizeof t);
+        if (rc) t.x = (int32_t)MEM32(rc + 0x98) / 16384.0f, t.y = (int32_t)MEM32(rc + 0x9C) / 16384.0f, t.z = 2;
+        t.heading = g_cam.yaw;
+    }
+    double now = now_s();
+    v3d_cam_update(&g_cam, &t, g_cam_t > 0 ? now - g_cam_t : 0, g_map_live ? solid_cb : NULL, &g_map);
+    g_cam_t = now;
+    float view[16], proj[16], vp[16];
+    v3d_cam_matrices(&g_cam, (float)color.width / (float)color.height, FOVY, view, proj);
+    mat_mul(proj, view, vp);
+    g_depth = sized(g_depth, color, MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget);
+    MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
+    pd.colorAttachments[0].texture = color;
+    pd.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pd.colorAttachments[0].clearColor = MTLClearColorMake(k_sky[0], k_sky[1], k_sky[2], 1);
+    pd.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pd.depthAttachment.texture = g_depth;
+    pd.depthAttachment.loadAction = MTLLoadActionClear, pd.depthAttachment.clearDepth = 1.0;
+    pd.depthAttachment.storeAction = MTLStoreActionDontCare;
+    id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:pd];
+    if (g_depth && g_tiles) {
+        v3d_uni_t u;
+        uniforms(&u, vp, g_cam.eye, 1, 1);
+        draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
+    }
+    [e endEncoding];
+}
+
+/* hle_metal_at_target's callback (gta2_present_hle.m's world_cb), with the 3D view on. */
+void gta2_view3d_pass(void *cmdbuf, void *color) {
+    id<MTLCommandBuffer> c = (id<MTLCommandBuffer>)cmdbuf;
+    id<MTLTexture> t = (id<MTLTexture>)color;
+    if (g_city <= 0 || !c || !t) return;
+    tiles_blit(c);
+    if (topdown_on()) { topdown_check(c, t); td_report(); return; }
+    city_pass(c, t);
+}
+
+/* The 3D pass draws the frame's world (not the check, which only compares). */
+int gta2_view3d_drawn(void) { return gta2_view3d_on() && g_city > 0 && !topdown_on(); }
+
+static void city_free(void) {
+    if (g_map_live) map_free();
+    tiles_free();
+    [g_tiles_stage release], g_tiles_stage = nil, g_tiles_mips = 0;
+    [g_depth release], g_depth = nil;
+    [g_ck_color release], [g_ck_id release], [g_ck_depth release], [g_ck_shade release], [g_ck_shade_b release];
+    g_ck_color = g_ck_id = g_ck_depth = g_ck_shade = g_ck_shade_b = nil;
+    memset(&g_cam, 0, sizeof g_cam), g_cam_t = 0;
+}
+
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
     if (g_tr == 1) g_tr = 2;
     if (!g_tr && ++g_tr_frames == 400 && getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "trace")) g_tr = 1;
     if (!gta2_view3d_on()) {                         /* off, or not in a game: no hook */
         if (g_atlas && !g_gta2_3d_want) atlas_free();   /* turned off: the atlas goes (kept across the frontend) */
+        city_free();                                 /* the level's map and tiles go */
+        return;
+    }
+    if (city_init() != 0) {                          /* no shaders: the world stays 2D */
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] the city could not be made ready; the world is drawn in 2D\n");
+        return;
+    }
+    static int mirror_read;
+    if (!mirror_read && getenv("GTA2_3D_SIDE_MIRROR")) {   /* a diagnostic: which sides' tiles run b to a (before the map is built) */
+        v3d_side_mirror = (unsigned)strtoul(getenv("GTA2_3D_SIDE_MIRROR"), NULL, 0) & 15;
+        fprintf(stderr, "[3d] map: sides mirrored 0x%x (GTA2_3D_SIDE_MIRROR)\n", v3d_side_mirror);
+    }
+    mirror_read = 1;
+    map_update();
+    tiles_update();
+    tint_take();
+    if (getenv("GTA2_3D_CULL")) g_cull = !strcmp(getenv("GTA2_3D_CULL"), "front") ? MTLCullModeFront : MTLCullModeNone;
+    if (topdown_on()) {                              /* the check: everything drawn in 2D, the sprites' triangles noted */
+        g_nmask = g_nshade = g_nshade_b = 0, g_state = 0, g_phase = 1;
+        hle_metal_tri_hook = tri_hook_topdown;
         return;
     }
     if (!g_atlas) {
@@ -387,11 +1262,13 @@ void gta2_view3d_draw_begin(void) {
 }
 
 void gta2_view3d_draw_end(void) {
-    hle_metal_tri_hook = g_tr == 1 && g_phase ? tri_hook : NULL;   /* the trace frame: the rest of it too */
+    int td = hle_metal_tri_hook == tri_hook_topdown;
+    hle_metal_tri_hook = g_tr == 1 && g_phase && !td ? tri_hook : NULL;   /* the trace frame: the rest of it too */
     if (!g_phase) return;
     g_phase = 0;
     sprite_done();
     g_state = 0;
+    if (td) return;
     if (g_full) {
         static uint32_t last;
         uint32_t t = hle_ticks_ms();
@@ -429,10 +1306,12 @@ void gta2_view3d_sprite_end(void) {
     if (g_phase) sprite_done();
 }
 
-/* The process is leaving (gta2_main.c's hle_on_exit): the atlas goes. */
+/* The process is leaving (gta2_main.c's hle_on_exit). That can be the
+ * quit_grace or the watchdog thread while the game thread draws: only the
+ * hook is taken away; the GPU objects are left to the process's end
+ * (_exit follows at once), not released under a draw that may use them. */
 void gta2_view3d_shutdown(void) {
-    hle_metal_tri_hook = NULL, g_phase = 0;
-    if (g_atlas) atlas_free();
+    hle_metal_tri_hook = NULL;
 }
 
 int gta2_view3d_skip_arrows(void) { if (!gta2_view3d_on()) return 0; return 0; }

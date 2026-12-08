@@ -71,5 +71,25 @@
     "required": [
       "movement"
     ]
+  },
+  "city-ste": {
+    "description": "Start area 2, Residential (ste) in a fresh session: on the frontend the player name GOURANGA (the original name code that turns the codes on; hash 0x49362 at 0x0045912E), then DSERAAAA (hash 0x45B2C, the comparison that calls the area unlock sub_004A8B00 at 0x00459425-0x00459442), then Start Play in Area, Right 1x and Enter. Keyboard input only, on the private copy; then the replay-walk's first steps by world tick.",
+    "seconds": 120,
+    "res": "1280x720",
+    "keys": "10:enter,16:enter,18:up,20:up,22:enter,24.0:backspace,24.3:backspace,24.6:backspace,24.9:backspace,25.2:backspace,25.5:backspace,25.8:backspace,26.1:backspace,28.0:g,28.3:o,28.6:u,28.9:r,29.2:a,29.5:n,29.8:g,30.1:a,32:enter,34:enter,36.0:backspace,36.3:backspace,36.6:backspace,36.9:backspace,37.2:backspace,37.5:backspace,37.8:backspace,38.1:backspace,40.0:d,40.3:s,40.6:e,40.9:r,41.2:a,41.5:a,41.8:a,42.1:a,44:enter,46:down,48:down,50:right,55:enter",
+    "tick_keys": "40:up*60,110:right*8,125:up*40",
+    "required": [
+      "movement"
+    ]
+  },
+  "city-bil": {
+    "description": "Start area 3, Industrial (bil) in a fresh session: on the frontend the player name GOURANGA (the original name code that turns the codes on; hash 0x49362 at 0x0045912E), then DSERAAAA (hash 0x45B2C, the comparison that calls the area unlock sub_004A8B00 at 0x00459425-0x00459442), then Start Play in Area, Right 2x and Enter. Keyboard input only, on the private copy; then the replay-walk's first steps by world tick.",
+    "seconds": 120,
+    "res": "1280x720",
+    "keys": "10:enter,16:enter,18:up,20:up,22:enter,24.0:backspace,24.3:backspace,24.6:backspace,24.9:backspace,25.2:backspace,25.5:backspace,25.8:backspace,26.1:backspace,28.0:g,28.3:o,28.6:u,28.9:r,29.2:a,29.5:n,29.8:g,30.1:a,32:enter,34:enter,36.0:backspace,36.3:backspace,36.6:backspace,36.9:backspace,37.2:backspace,37.5:backspace,37.8:backspace,38.1:backspace,40.0:d,40.3:s,40.6:e,40.9:r,41.2:a,41.5:a,41.8:a,42.1:a,44:enter,46:down,48:down,50:right,52:right,55:enter",
+    "tick_keys": "40:up*60,110:right*8,125:up*40",
+    "required": [
+      "movement"
+    ]
   }
 }
