@@ -9,6 +9,7 @@
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d ", __func__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); fails++; } } while (0)
 static int near_(float a, float b) { return fabsf(a - b) < 1e-4f; }
+static int nearr_(float a, float b) { return fabsf(a - b) < 0.01f; }   /* a reverse stands 1/256 block into its own block */
 
 /* ---- a synthetic map: columns and blocks built in memory ---- */
 #define NBLK 16
@@ -52,15 +53,18 @@ static void test_cube(void) {
     for (size_t i = 0; i < n; i++) if (F[i].kind == V3D_RIGHT) {   /* x+1: the wall runs from its north end (y 6) to its south end (y 7) */
         CHECK(near_(F[i].p[0][0], 6) && near_(F[i].p[0][1], 6) && near_(F[i].p[0][2], 2), "right wall start");
         CHECK(near_(F[i].p[2][1], 7) && near_(F[i].p[2][2], 3), "right wall end");
-        /* its tile runs the other way, south to north (the game's picture: gta2_view3d_map.c) */
+        /* seen from the east its column 0 is at the south end (the game's rule, side_u) */
         CHECK(near_(F[i].uv[0][0], 1) && near_(F[i].uv[1][0], 0) && near_(F[i].uv[2][0], 0) && near_(F[i].uv[3][0], 1),
-              "right wall mirrored: u %g %g %g %g", F[i].uv[0][0], F[i].uv[1][0], F[i].uv[2][0], F[i].uv[3][0]);
+              "right wall: u %g %g %g %g", F[i].uv[0][0], F[i].uv[1][0], F[i].uv[2][0], F[i].uv[3][0]);
     }
-    for (size_t i = 0; i < n; i++) {   /* the bottom side mirrored too (measured, Task 5); left and top as they are */
-        int mirrored = F[i].kind == V3D_RIGHT || F[i].kind == V3D_BOTTOM;
+    /* every side: column 0 on the viewer's left as seen from outside - the left side's north end, the top's east
+     * end, the bottom's west end - which is each side's b end (sub_0046BEA0 through the four side tables) */
+    static const float want_ub[4][2] = { { 5, 6 }, { 6, 7 }, { 6, 6 }, { 5, 7 } };   /* L, R, T, B: the b end (x, y) */
+    for (size_t i = 0; i < n; i++) {
         if (F[i].kind == V3D_LID) continue;
-        CHECK(near_(F[i].uv[0][0], mirrored ? 1 : 0) && near_(F[i].uv[1][0], mirrored ? 0 : 1),
-              "side kind %d: u %g %g", F[i].kind, F[i].uv[0][0], F[i].uv[1][0]);
+        int e = F[i].kind - 1;
+        CHECK(near_(F[i].uv[0][0], 1) && near_(F[i].uv[1][0], 0) && near_(F[i].p[1][0], want_ub[e][0]) && near_(F[i].p[1][1], want_ub[e][1]),
+              "side kind %d: u %g %g, b (%g,%g)", F[i].kind, F[i].uv[0][0], F[i].uv[1][0], F[i].p[1][0], F[i].p[1][1]);
     }
 }
 
@@ -78,24 +82,28 @@ static void test_flat_pair(void) {
     CHECK(n == 4, "flat pair: %zu faces", n);
     int seen[2][2] = { { 0 } };
     for (size_t i = 0; i < n; i++) {
-        CHECK(F[i].two_sided && F[i].flat, "face %zu not two-sided", i);
-        int xi = near_(F[i].p[0][0], 10) ? 0 : near_(F[i].p[0][0], 11) ? 1 : -1;
+        /* both flat (sub_00471D60): each word at its own line and, by its own helper, at the other's: one-sided,
+         * the left word facing west at x and x+1, the right word facing east */
+        CHECK(!F[i].two_sided && F[i].flat, "face %zu two-sided", i);
+        CHECK(F[i].tile == T ? F[i].kind == V3D_LEFT && near_(F[i].p[0][1], 11) : F[i].kind == V3D_RIGHT && near_(F[i].p[0][1], 10),
+              "face %zu faces as its word's side", i);
+        int xi = nearr_(F[i].p[0][0], 10) ? 0 : nearr_(F[i].p[0][0], 11) ? 1 : -1;
         CHECK(xi >= 0, "x %f", F[i].p[0][0]);
         if (xi >= 0) seen[xi][F[i].tile == T ? 0 : 1]++;
     }
     CHECK(seen[0][0] == 1 && seen[0][1] == 1 && seen[1][0] == 1 && seen[1][1] == 1, "each tile at x and x+1");
-    /* one flat side of two (sub_0046EF10): the flat face at its own edge, one-sided; the other word only at the
+    /* one flat side of two (sub_00471D60, 0x00471D85): the flat face at its own edge, one-sided; the other word only at the
      * flat side's edge, flat, facing the other way (its reverse), not at its own edge (bil's church windows) */
     reset(); blk(1, T | 0x1000, T + 1, 0, 0, 0, 0); put(10, 10, 0, 1);
     n = faces(0, 0, F, 64);
     CHECK(n == 2, "one flat side of two: %zu faces", n);
     int own = 0, back = 0, other = 0;
     for (size_t i = 0; i < n; i++) {
-        int at10 = near_(F[i].p[0][0], 10) && near_(F[i].p[2][0], 10), at11 = near_(F[i].p[0][0], 11) && near_(F[i].p[2][0], 11);
+        int at10 = nearr_(F[i].p[0][0], 10) && nearr_(F[i].p[2][0], 10), at11 = nearr_(F[i].p[0][0], 11) && nearr_(F[i].p[2][0], 11);
         if (F[i].tile == T && at10 && F[i].kind == V3D_LEFT && F[i].flat && !F[i].two_sided) own++;
         /* the reverse faces east, as the right side does: its corners run north to south (y 10 then 11) */
         if (F[i].tile == T + 1 && at10 && F[i].kind == V3D_RIGHT && F[i].flat && !F[i].two_sided &&
-            near_(F[i].p[0][1], 10) && near_(F[i].p[1][1], 11)) back++;
+            near_(F[i].p[0][1], 10) && near_(F[i].p[1][1], 11) && F[i].p[0][0] > 10.001f) back++;   /* east of x 10, in its block */
         if (F[i].tile == T + 1 && at11 && F[i].kind == V3D_RIGHT && !F[i].flat) other++;
     }
     CHECK(own == 1 && back == 1 && other == 0, "one flat: own %d, reverse %d, other %d", own, back, other);
@@ -104,7 +112,7 @@ static void test_flat_pair(void) {
     n = faces(0, 0, F, 64);
     int post = 0;
     for (size_t i = 0; i < n; i++)
-        post += F[i].tile == 0x37F && F[i].kind == V3D_BOTTOM && F[i].flat && near_(F[i].p[0][1], 10) && near_(F[i].p[2][1], 10);
+        post += F[i].tile == 0x37F && F[i].kind == V3D_BOTTOM && F[i].flat && nearr_(F[i].p[0][1], 10) && nearr_(F[i].p[2][1], 10);
     CHECK(n == 1 && post == 1, "a flat side with no tile: the other's reverse there only (%zu faces, %d)", n, post);
 }
 
@@ -252,6 +260,37 @@ static void test_partial_53_61(void) {
         CHECK(near_(l->p[0][0], x0) && near_(l->p[0][1], y0) && near_(l->p[2][0], x1) && near_(l->p[2][1], y1) && near_(l->p[0][2], 2),
               "partial %d lid box", c);
     }
+    /* 55 (sub_00470DE0), wil's sign at (159,138,3): left 0x12EF flat, right 0x02EF, top 0x02EF, bottom 0x1EE6 flat.
+     * The bottom at y 0.375 (sub_00470620(bottom, 0, 1, 0.375)) facing south, column 0 at its west end; the top
+     * word's reverse there too, facing north (the bottom is flat), and not at y 0 (its own face skipped); the left
+     * at x 0 and the right word's reverse there (the left is flat), the right's own face skipped. */
+    reset(); blk(1, 0x12EF, 0x02EF, 0x02EF, 0x1EE6, 0x90C2, 55); put(159, 138, 3, 1);
+    size_t n = faces(9, 8, F, 64);
+    int bottom = 0, topback = 0, top0 = 0, left = 0, rightback = 0, right1 = 0;
+    for (size_t i = 0; i < n; i++) {
+        const v3d_face_t *f = &F[i];
+        CHECK(f->kind == V3D_LID || !f->two_sided, "partial 55: face %zu two-sided", i);
+        if (f->kind == V3D_BOTTOM && f->tile == 0x2E6 && near_(f->p[0][1], 138.375f) && near_(f->p[0][0], 160) && near_(f->p[1][0], 159) &&
+            near_(f->uv[0][0], 1) && near_(f->uv[1][0], 0) && near_(f->uv[0][1], 1) && near_(f->uv[3][1], 0)) bottom++;
+        if (f->kind == V3D_TOP && nearr_(f->p[0][1], 138.375f) && f->p[0][1] < 138.375f && near_(f->p[0][0], 159) && f->flat) topback++;
+        if (f->kind == V3D_TOP && near_(f->p[0][1], 138)) top0++;
+        if (f->kind == V3D_LEFT && near_(f->p[0][0], 159) && near_(f->p[0][1], 138.375f) && near_(f->p[1][1], 138) &&
+            near_(f->uv[0][0], 0.375f) && near_(f->uv[1][0], 0)) left++;
+        if (f->kind == V3D_RIGHT && nearr_(f->p[0][0], 159) && f->p[0][0] > 159 && f->flat) rightback++;
+        if (f->kind == V3D_RIGHT && near_(f->p[0][0], 160)) right1++;
+    }
+    CHECK(n == 5 && bottom == 1 && topback == 1 && top0 == 0 && left == 1 && rightback == 1 && right1 == 0,
+          "partial 55: %zu faces, bottom %d, top's reverse %d, top at 0 %d, left %d, right's reverse %d, right %d",
+          n, bottom, topback, top0, left, rightback, right1);
+    /* 57, the north-west corner box: its right side at x 0.375 from y 0 to 0.375 shows the right side's window of
+     * the tile there, columns 1 to 0.625 (sub_004711E0: sub_00470250(right, 0.375, 0, 0.375)) */
+    reset(); blk(1, T + 1, T + 2, T + 3, T + 4, T, 57); put(20, 30, 1, 1);
+    n = faces(1, 1, F, 64);
+    int win = 0;
+    for (size_t i = 0; i < n; i++)
+        win += F[i].kind == V3D_RIGHT && near_(F[i].p[0][0], 20.375f) && near_(F[i].p[0][1], 30) && near_(F[i].p[1][1], 30.375f) &&
+               near_(F[i].uv[0][0], 1) && near_(F[i].uv[1][0], 0.625f);
+    CHECK(win == 1, "partial 57: the right side's window");
     /* 62 and 63 go to the plain block's drawer (sub_00471F20 -> sub_00471D60): four sides and a lid at z + 1 */
     for (int c = 62; c <= 63; c++) {
         reset(); blk(1, T, T + 1, T + 2, T + 3, T + 4, (unsigned)c); put(2, 1, 1, 1);
@@ -285,10 +324,10 @@ static void test_rotation_flip_uv(void) {
     for (int i = 0; i < 4; i++) CHECK(near_(F[0].uv[i][0], base[i][1]) && near_(F[0].uv[i][1], base[i][0]), "flip and rotation 1 corner %d", i);
     blk(1, T | (3u << 14), 0, 0, 0, 0, 0);                       /* a side takes the bits too */
     faces(0, 0, F, 64);
-    CHECK(F[0].kind == V3D_LEFT && near_(F[0].uv[0][0], 0) && near_(F[0].uv[0][1], 0), "side rotation 3: corner 0's uv (0,1) turned three times is (0,0)");
+    CHECK(F[0].kind == V3D_LEFT && near_(F[0].uv[0][0], 0) && near_(F[0].uv[0][1], 1), "side rotation 3: corner 0's uv (1,1) turned three times is (0,1)");
     blk(1, T | (1u << 14), 0, 0, 0, 0, 9);                       /* not on a slope's side */
     faces(0, 0, F, 64);
-    CHECK(near_(F[0].uv[0][0], 0) && near_(F[0].uv[0][1], 1), "slope side ignores rotation");
+    CHECK(near_(F[0].uv[0][0], 1) && near_(F[0].uv[0][1], 1), "slope side ignores rotation");
 }
 
 static void test_chunk_hash_changes(void) {

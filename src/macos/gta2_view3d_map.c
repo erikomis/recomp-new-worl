@@ -113,38 +113,100 @@ static void tri_fix(float p[4][3], float uv[4][2], int n) {
     if (n == 3) { memcpy(p[3], p[2], sizeof p[3]); memcpy(uv[3], uv[2], sizeof uv[3]); }
 }
 
-/* A wall on the segment a->b (xy), from z to z+ha at a and z+hb at b. a->b
- * runs left to right as seen from outside, so the corners are
- * counter-clockwise: bottom-a, bottom-b, top-b, top-a. The uv is the tile with
- * its top cut at the wall's height. */
-/* The sides whose tile runs from b to a, not a to b (bits 1 << edge: L 1, R 2, T 4, B 8).
- * CHECKED against the game's picture (GTA2_3D_CHECK=topdown, wil, the railing at x 167, y 142..144,
- * a right word 0x167b): the column profiles of the game's wall match ours mirrored within the block
- * (correlation 0.83..0.95 in 7 of 8 columns), not as it was (-0.50..0.08). The bottom side the same,
- * MEASURED (Task 5, work/t5/r11, the same views with GTA2_3D_SIDE_MIRROR 2 and 10): the bottom faces' pixels
- * differing by more than 24/255, as they were / mirrored: ste 53.4% / 18.5% (2.2% of the picture), bil
- * 4.3% / 3.1%, 17.4% / 14.9%, 16.2% / 13.8% (4.9%, 1.0%, 1.0%); wil's views show no bottom face. The left and
- * top sides as they are: the left at x 167 and bil's top faces (1.2% differing) match unmirrored. */
-unsigned v3d_side_mirror = V3D_SIDE_MIRROR_DEFAULT;
-
+/* A wall on the segment a->b (xy), from z to z+ha at a and z+hb at b, its
+ * corners bottom-a, bottom-b, top-b, top-a. The tile's column is ua at a and
+ * ub at b; its top is cut at the wall's height. */
 static void wall(fctx *c, int kind, unsigned word, float ax, float ay, float bx, float by,
-                 float z, float ha, float hb, int xf) {
+                 float z, float ha, float hb, float ua, float ub, int xf) {
     if (!has_tile(word) || (ha <= 0 && hb <= 0)) return;
     float p[4][3] = { { ax, ay, z }, { bx, by, z }, { bx, by, z + hb }, { ax, ay, z + ha } };
-    float uv[4][2] = { { 0, 1 }, { 1, 1 }, { 1, 1 - hb }, { 0, 1 - ha } };
-    if (xf & 2) uv[0][0] = uv[3][0] = 1, uv[1][0] = uv[2][0] = 0;   /* mirrored (edge_wall) */
-    if (xf & 1) xform(uv, word);
+    float uv[4][2] = { { ua, 1 }, { ub, 1 }, { ub, 1 - hb }, { ua, 1 - ha } };
+    if (xf) xform(uv, word);
     emit(c, p, uv, word, kind);
 }
 
 /* The corners, 0 NW, 1 NE, 2 SE, 3 SW (in the lid's order), and the corners
- * each side runs between, a to b as seen from outside. */
+ * each side runs between, a to b. */
 static const int CX[4] = { 0, 1, 1, 0 }, CY[4] = { 0, 0, 1, 1 };
 static const int EA[4] = { 3, 1, 0, 2 }, EB[4] = { 0, 2, 1, 3 };   /* L: SW->NW, R: NE->SE, T: NW->NE, B: SE->SW */
 
-static void edge_wall(fctx *c, int e, int kind, unsigned word, float x, float y, float z, const float h[4], int xf) {
-    wall(c, kind, word, x + CX[EA[e]], y + CY[EA[e]], x + CX[EB[e]], y + CY[EB[e]], z, h[EA[e]], h[EB[e]],
-         (xf ? 1 : 0) | (v3d_side_mirror >> e & 1 ? 2 : 0));
+/* The tile's column at the point (ox, oy) of the block (0..1) on side e's face: the game's rule, CHECKED in the
+ * lift. Every side face goes through sub_0046BEA0 (0x0046BEA0): the flag word's bits 0x60 pick the tile's four
+ * corners P0..P3 (0x00 and 0x40: (0,0) (1,0) (1,1) (0,1), 0x40 with bits 8 and 0x10 toggled; 0x20: (0,1) (0,0)
+ * (1,0) (1,1); 0x60: (1,0) (1,1) (0,1) (0,0)), bit 8 swaps P0/P1 and P2/P3, bit 0x10 P0/P3 and P1/P2, and vertex
+ * slot i (0x6632A0 + 0x20 i) gets Pi. The flag word is the side's table at word >> 13: left 0x5930D4 (0x23 0x33
+ * 0x43 ...), right 0x5930F4 (0x64 0x74 0x04 ...), top 0x593114 (0x41 0x49 0x61 ...), bottom 0x593134 (0x02 0x0A
+ * 0x22 ...); the lid's is 0x593154 (0 8 0x20 ...). The slots' corners (the left drawer sub_0046C2C0 and the left
+ * helper sub_00470060: A0 bottom-NW, C0 top-NW, E0 top-SW, 300 bottom-SW; the right ones sub_0046C7F0 and
+ * sub_00470250: A0 top-NE, C0 bottom-NE, E0 bottom-SE, 300 top-SE; the top sub_0046CE30 and sub_00470440: A0
+ * bottom-NW, C0 bottom-NE, E0 top-NE, 300 top-NW; the bottom sub_0046D9A0 and sub_00470620: A0 top-SW, C0 top-SE,
+ * E0 bottom-SE, 300 bottom-SW) run clockwise as seen from outside, as the lid's NW, NE, SE, SW do from above.
+ * Worked through for all 8 flip/rotation values of the four sides and the lid (40 cases), every one gives the
+ * same picture: the tile upright as seen from outside, its column 0 on the viewer's left (the left side's north
+ * end, the right side's south end, the top side's east end, the bottom side's west end), flipped and turned as
+ * xform does on a lid - which Task 5 checked on wil's road lids. The helpers draw a face narrower than the
+ * block (partial blocks, below) with the corners' texel coordinates P0 + s (P3 - P0) + t (P1 - P0)
+ * (sub_0046C0C0), s and t the corners' offsets in the block: the window of the tile that the block's full face
+ * would show there. Task 5 had measured the right and bottom sides this way round (bil, ste) and had kept the
+ * left and top the other way; the rule here turns those two. */
+static float side_u(int e, float ox, float oy) {
+    switch (e) { case L: return oy; case R: return 1 - oy; case T: return 1 - ox; default: return ox; }
+}
+
+unsigned v3d_side_mirror = V3D_SIDE_MIRROR_DEFAULT;
+
+/* A face of side e's kind, facing as side e does, on the line `at` (x for the left and right sides, y for the top
+ * and bottom) from r0 to r1 along it (0..1 in the block), h0 and h1 high at r0 and r1. One-sided: the game's side
+ * drawers and helpers draw a side only when its top edge projects beyond its bottom one (sub_0046C2C0 at
+ * 0x0046C31A, sub_00470620 at 0x0047069C), flat or not; a flat side's back is the other word's reverse
+ * (box_sides). */
+static void side_face(fctx *c, int e, unsigned word, float x, float y, float z, float at, float r0, float r1,
+                      float h0, float h1, int xf) {
+    int lr = e == L || e == R, rev = e == L || e == B;          /* a->b runs toward r0 on the left and bottom sides */
+    float ra = rev ? r1 : r0, rb = rev ? r0 : r1, ha = rev ? h1 : h0, hb = rev ? h0 : h1;
+    float ax = lr ? at : ra, ay = lr ? ra : at, bx = lr ? at : rb, by = lr ? rb : at;
+    float ua = side_u(e, ax, ay), ub = side_u(e, bx, by);
+    if (v3d_side_mirror >> e & 1) ua = 1 - ua, ub = 1 - ub;
+    size_t n0 = c->n;
+    wall(c, 1 + e, word, x + ax, y + ay, x + bx, y + by, z, ha, hb, ua, ub, xf);
+    for (size_t i = n0; i < c->n && i < c->cap; i++) c->out[i].two_sided = 0;
+}
+
+/* Side e at the block's own edge, the lid's heights h at its ends. */
+static void edge_wall(fctx *c, int e, unsigned word, float x, float y, float z, const float h[4], int xf) {
+    static const int R0[4] = { 0, 1, 0, 3 }, R1[4] = { 3, 2, 1, 2 };   /* the corners at r 0 and r 1 */
+    side_face(c, e, word, x, y, z, e == R || e == B ? 1.0f : 0.0f, 0, 1, h[R0[e]], h[R1[e]], xf);
+}
+
+/* A box's four sides, [x0,x1] x [y0,y1] in the block, full height: the game's plain block sub_00471D60 (the box
+ * 0..1) and the partial blocks' nine drawers (sub_00471C30's table at 0x00471C8C: 53 0x004709E0, 54 0x00470BE0,
+ * 55 0x00470DE0, 56 0x00470FE0, 57-60 0x004711E0..0x00471810, 61 0x00471A20), CHECKED in the lift. Each side is
+ * drawn by its own drawer or helper (sub_00470060 left, sub_00470250 right, sub_00470440 top, sub_00470620
+ * bottom: (word, a1, a2, a3), the left and right at x a1 from y a2 to a3, the top and bottom at y a3 from x a1 to
+ * a2), the bounds read from [0x6634B4] 0, [0x663450] 1, [0x6634FC] 0x1800 and [0x6635B8] 0x2800 (14-bit fixed
+ * point: 0.375 and 0.625, set at 0x0052C050 and 0x0052C070); e.g. 55 draws its bottom with sub_00470620(bottom,
+ * 0, 1, 0.375) at 0x00470FAC, wil's "JESUS SAVES" sign at (159..160,138,3). Before the four sides, a pair whose
+ * two words are both set and one of them flat draws the other word again, flat bit or'd, at the flat side's line,
+ * by the other word's own helper (so facing as that side does, and mapped as it is): 0x00471D85..0x00471E4E in
+ * sub_00471D60, the first four calls in each partial drawer. A side's own face is then drawn unless the opposite
+ * word is set and flat and its own is not (0x00470ED7..0x00470FAC). bil's rose windows, blocks (42,101..102,3..4)
+ * left 0x1D84 flat and right 0x8184 / 0x2184 / 0xA184 / 0x0184: the flat left face at x 42 facing west, and the
+ * right words at x 42 facing east - the window from inside the church, each quarter turned by its word. */
+/* A reverse stands this far into its own block, in front of the neighbour's side on the same line facing the
+ * same way (bil's rose windows at x 42: block 41's right side 0x0CA5 / 0x0CA2 there too). The game draws the
+ * nearer block first: the loop at 0x004724C1..0x0047250A adds each level's blocks ring by ring from the screen's
+ * edge inward (sub_0046BB90), and sub_004720E0 draws the list from its end (0x004720ED, 8 bytes back a block at
+ * 0x00472105), so the block on the face's own side - the nearer one whenever the face is seen - wins the tie.
+ * 1/256 block, a quarter of a texel. */
+#define REV_IN (1.0f / 256)
+
+static void box_sides(fctx *c, const unsigned s[4], float x, float y, float z, float x0, float x1, float y0, float y1) {
+    const float at[4] = { x0, x1, y0, y1 }, r0[4] = { y0, y0, x0, x0 }, r1[4] = { y1, y1, x1, x1 };
+    for (int e = 0; e < 4; e++) {
+        int o = e ^ 1, oflat = s[o] && (s[o] & 0x1000);
+        if (s[e] && oflat) side_face(c, e, s[e] | 0x1000, x, y, z, at[o] + (e == L || e == T ? -REV_IN : REV_IN), r0[e], r1[e], 1, 1, 1);
+        if (s[e] && !(oflat && !(s[e] & 0x1000))) side_face(c, e, s[e], x, y, z, at[e], r0[e], r1[e], 1, 1, 1);
+    }
 }
 
 /* A free-standing triangle or quad with the normal pointed toward (tx,ty)
@@ -200,46 +262,11 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
             xform(uv, lid);
             emit(c, p, uv, lid, V3D_LID);
         }
-        /* INFERRED: a block draws its own side words at its own edge (left at x, right at x+1, top at
-         * y, bottom at y+1). On a slope each wall reaches the lid's height at both ends. */
-        for (int pair = 0; pair < 2 && !sloped; pair++) {
-            int a = pair * 2, b = a + 1;
-            if (has_tile(s[a]) && has_tile(s[b]) && (s[a] & 0x1000) && (s[b] & 0x1000)) {
-                /* both opposite sides flat: both tiles at both positions (spec) */
-                edge_wall(c, a, 1 + a, s[a], fx, fy, fz, h, 1); edge_wall(c, a, 1 + b, s[b], fx, fy, fz, h, 1);
-                edge_wall(c, b, 1 + a, s[a], fx, fy, fz, h, 1); edge_wall(c, b, 1 + b, s[b], fx, fy, fz, h, 1);
-                s[a] = s[b] = 0;
-            } else if (s[a] && s[b] && ((s[a] ^ s[b]) & 0x1000)) {
-                /* One side flat, both words set: the game draws the other word again, with the flat bit, at
-                 * the flat side's place, facing the other way: its reverse (sub_0046EF10: [0x6633A4] right,
-                 * [0x6633C4] left, [0x6633C0] top, [0x6633B0] bottom, sub_00471F20; a right that is flat
-                 * moves the corners a block east, 0x0046EF46, and draws the left word with the left's own
-                 * sub_0046C2C0, flat bit or'd at 0x0046EF4F). So the flat face is the front, one-sided, and
-                 * the other tile its back, and only that: the game's picture shows nothing at the other
-                 * word's own edge. bil's church, blocks (42,101..102,3..4): left 0x1D84 flat, right 0x8184,
-                 * the cells east empty at z 3..4; the game draws the rose window at x 42 only, where a
-                 * face at x 43 would stand in front of the floor (work/t5/r18 dump-bil, 0.3 s). ste's
-                 * start: block (110,124,2), top 0x1000 (flat, no tile), bottom 0x037F, a lamp post: the
-                 * post stands at y 124, cut, and the game draws no face at y 125 (task 5's black faces).
-                 * NOT FOLLOWED (Task 9): a plain block's pairs are drawn by sub_00471D60 (0x00471D60..), which
-                 * hands the reverse to its own helpers, sub_00470060 / sub_00470250 (left and right,
-                 * 0x00471DA2, 0x00471DD4) and sub_00470440 / sub_00470620 (top and bottom), with the
-                 * word's flat bit or'd and two corner offsets ([0x663450] one block, [0x6634B4]); how
-                 * those place and map the face was not read out. wil's church sign (158..160,133,5) and
-                 * bil's rose windows (42 and 46,101..102,3..4) still differ from the game's picture there;
-                 * the reverse drawn unmirrored changed nothing at the sign (work/t9/r1). */
-                int fl = (s[a] & 0x1000) ? a : b, ot = fl ^ 1;
-                if (has_tile(s[ot])) {
-                    size_t n0 = c->n;
-                    if (has_tile(s[fl])) edge_wall(c, fl, 1 + fl, s[fl], fx, fy, fz, h, 1);
-                    wall(c, 1 + ot, s[ot] | 0x1000, fx + CX[EB[fl]], fy + CY[EB[fl]], fx + CX[EA[fl]], fy + CY[EA[fl]], fz,
-                         h[EB[fl]], h[EA[fl]], 1 | (v3d_side_mirror >> ot & 1 ? 2 : 0));
-                    for (size_t i = n0; i < c->n && i < c->cap; i++) c->out[i].two_sided = 0;
-                    s[fl] = s[ot] = 0;
-                }
-            }
-        }
-        for (int e = 0; e < 4; e++) edge_wall(c, e, 1 + e, s[e], fx, fy, fz, h, !sloped);
+        /* A block draws its own side words at its own edges (box_sides). On a slope (1-44: sub_00471CE0, which
+         * jumps by the slope's direction to sub_0046EF10, 0x0046F370, 0x0046F7C0 or 0x0046FC10; not ported) each wall reaches the lid's height at both ends, with
+         * no flat pairs and the word's flip and rotation not followed. */
+        if (!sloped) box_sides(c, s, fx, fy, fz, 0, 1, 0, 1);
+        else for (int e = 0; e < 4; e++) edge_wall(c, e, s[e], fx, fy, fz, h, 0);
         return;
     }
 
@@ -265,9 +292,9 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
         float ax = fx + CX[d0], ay = fy + CY[d0], bx = fx + CX[d1], by = fy + CY[d1];
         if ((bx - ax) * -ny + (by - ay) * nx < 0) { float t; t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; }
         int left = (miss == 0 || miss == 3);            /* up-left (NW) and down-left (SW) */
-        wall(c, left ? V3D_LEFT : V3D_RIGHT, left ? s[L] : s[R], ax, ay, bx, by, fz, 1, 1, 0);
+        wall(c, left ? V3D_LEFT : V3D_RIGHT, left ? s[L] : s[R], ax, ay, bx, by, fz, 1, 1, 0, 1, 0);
         for (int e = 0; e < 4; e++)                     /* the two edges that meet at the right-angle corner */
-            if (EA[e] == right || EB[e] == right) edge_wall(c, e, 1 + e, s[e], fx, fy, fz, h, 0);
+            if (EA[e] == right || EB[e] == right) edge_wall(c, e, s[e], fx, fy, fz, h, 0);
         return;
     }
 
@@ -292,7 +319,7 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
                 emit(c, p, uv, lid, V3D_LID);
             }
             for (int e = 0; e < 4; e++)
-                if (EA[e] == o || EB[e] == o) edge_wall(c, e, 1 + e, s[e], fx, fy, fz, h, 0);
+                if (EA[e] == o || EB[e] == o) edge_wall(c, e, s[e], fx, fy, fz, h, 0);
             return;
         }
         for (int i = 0; i < 4; i++) h[i] = i == o ? 1.0f : 0.0f;
@@ -305,14 +332,14 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
         unsigned w = west ? s[L] : s[R];
         if (has_tile(w)) emit(c, p, uv, w, west ? V3D_LEFT : V3D_RIGHT);
         for (int e = 0; e < 4; e++)
-            if (EA[e] == o || EB[e] == o) edge_wall(c, e, 1 + e, s[e], fx, fy, fz, h, 0);
+            if (EA[e] == o || EB[e] == o) edge_wall(c, e, s[e], fx, fy, fz, h, 0);
         return;
     }
 
-    /* mode 3: partial blocks. INFERRED sizes: 24/64 = 0.375 wide, the centre 16/64 = 0.25 (0.375..0.625);
-     * full height. 53-56 left, right, top, bottom; 57-60 corners TL, TR, BR, BL; 61 centre. The lid's
-     * uv is the block's own tile window (the box's position in the tile); each side word is drawn on the
-     * box's face of that name, its uv across the face. */
+    /* mode 3: partial blocks, CHECKED in the lift (box_sides): 0.375 wide, the centre 0.375..0.625; full
+     * height. 53-56 left, right, top, bottom; 57-60 corners TL, TR, BR, BL; 61 centre. The lid (sub_00470800,
+     * x a1..a2, y a3..a4) is the box's window of the tile: its corners' texel coordinates are their offsets in
+     * the block, through the lid's table 0x593154. */
     float x0 = 0, x1 = 1, y0 = 0, y1 = 1;
     const float N = 0.375f, FAR = 0.625f;
     switch (code) {
@@ -332,10 +359,7 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
         xform(uv, lid);
         emit(c, p, uv, lid, V3D_LID);
     }
-    wall(c, V3D_LEFT, s[L], fx + x0, fy + y1, fx + x0, fy + y0, fz, 1, 1, 1);
-    wall(c, V3D_RIGHT, s[R], fx + x1, fy + y0, fx + x1, fy + y1, fz, 1, 1, 1);
-    wall(c, V3D_TOP, s[T], fx + x0, fy + y0, fx + x1, fy + y0, fz, 1, 1, 1);
-    wall(c, V3D_BOTTOM, s[B], fx + x1, fy + y1, fx + x0, fy + y1, fz, 1, 1, 1);
+    box_sides(c, s, fx, fy, fz, x0, x1, y0, y1);
 }
 
 size_t v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap) {

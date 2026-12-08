@@ -44,15 +44,15 @@ typedef struct {
     uint16_t tile;       /* 0..1022 */
     uint8_t light;       /* a lid's light level 0..3 (0 normal, darker above) */
     uint8_t flat;        /* the face word's flat bit */
-    uint8_t two_sided;   /* flat faces are seen from both sides */
+    uint8_t two_sided;   /* seen from both sides: a flat lid or slope face; a side face never is (the game culls them) */
     uint8_t kind;        /* V3D_* */
 } v3d_face_t;
 enum { V3D_LID, V3D_LEFT, V3D_RIGHT, V3D_TOP, V3D_BOTTOM };
 
 #define V3D_CHUNK 16
 
-#define V3D_SIDE_MIRROR_DEFAULT 10u  /* the right and bottom sides' tiles run the other way; see gta2_view3d_map.c */
-extern unsigned v3d_side_mirror;     /* bits 1 << edge (L, R, T, B): those sides' tiles mirrored; GTA2_3D_SIDE_MIRROR sets it */
+#define V3D_SIDE_MIRROR_DEFAULT 0u   /* the game's own rule for every side; see side_u in gta2_view3d_map.c */
+extern unsigned v3d_side_mirror;     /* a diagnostic, bits 1 << edge (L, R, T, B): those sides' tiles mirrored against the game's rule; GTA2_3D_SIDE_MIRROR sets it */
 /* The faces of chunk (cx,cy), 0..15, all 8 levels. Returns the number of
  * faces; writes up to cap of them, so a call with cap 0 sizes the buffer. */
 size_t   v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap);
