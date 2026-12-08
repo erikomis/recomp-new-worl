@@ -1,0 +1,117 @@
+/* gta2_view3d_cam_test.c: the chase camera of GTA2 in 3D, pure C. */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "gta2_view3d_cam.h"
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d ", __func__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); fails++; } } while (0)
+static int near_(float a, float b, float e) { return fabsf(a - b) < e; }
+static const float PI = 3.14159265358979f;
+
+static void settle(v3d_cam_t *c, const v3d_target_t *t, v3d_solid_fn s, void *ctx) {
+    memset(c, 0, sizeof *c);
+    v3d_cam_update(c, t, 10.0, s, ctx);
+    v3d_cam_update(c, t, 10.0, s, ctx);
+}
+
+static void test_behind_on_foot(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    settle(&c, &t, NULL, NULL);
+    CHECK(near_(c.eye[0], 10, 0.01f) && near_(c.eye[1], 14, 0.01f) && near_(c.eye[2], 3.5f, 0.01f),
+          "eye %g %g %g", c.eye[0], c.eye[1], c.eye[2]);
+    CHECK(near_(c.look[0], 10, 0.01f) && near_(c.look[1], 9, 0.01f) && near_(c.look[2], 2, 0.01f),
+          "look %g %g %g", c.look[0], c.look[1], c.look[2]);
+}
+
+static void test_car_speed_distance(void) {
+    float want[2] = { 5, 7 }, sp[2] = { 0, 10 };
+    for (int i = 0; i < 2; i++) {
+        v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, sp[i], 1 };
+        settle(&c, &t, NULL, NULL);
+        float d = hypotf(c.eye[0] - t.x, c.eye[1] - t.y);
+        CHECK(near_(d, want[i], 0.01f), "speed %g: distance %g", sp[i], d);
+        CHECK(near_(c.eye[2], 4, 0.01f), "car height %g", c.eye[2]);
+    }
+}
+
+static void test_jump_snaps(void) {
+    v3d_cam_t c, s; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    settle(&c, &t, NULL, NULL);
+    t.x = 15;
+    v3d_cam_update(&c, &t, 1.0 / 120, NULL, NULL);
+    settle(&s, &t, NULL, NULL);
+    CHECK(near_(c.eye[0], s.eye[0], 1e-4f) && near_(c.eye[1], s.eye[1], 1e-4f) && near_(c.eye[2], s.eye[2], 1e-4f),
+          "eye %g %g %g", c.eye[0], c.eye[1], c.eye[2]);
+    /* dt <= 0 snaps as well */
+    t.x = 10.5f; v3d_cam_update(&c, &t, 0.0, NULL, NULL);
+    CHECK(near_(c.eye[0], 10.5f, 1e-4f), "dt 0: eye x %g", c.eye[0]);
+}
+
+static void test_smooth_small_move(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    settle(&c, &t, NULL, NULL);
+    float x0 = c.eye[0];
+    t.x = 10.1f;
+    v3d_cam_update(&c, &t, 1.0 / 120, NULL, NULL);
+    float m = fabsf(c.eye[0] - x0);
+    CHECK(m > 0 && m < 0.1f, "moved %g", m);
+}
+
+static int slab(void *ctx, float x, float y, float z) { (void)ctx; (void)x; (void)z; return y >= 12 && y <= 13; }
+
+static void test_collision(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    settle(&c, &t, slab, NULL);
+    CHECK(c.eye[1] < 12 && c.eye[1] > 11.5f, "eye y %g", c.eye[1]);
+    settle(&c, &t, NULL, NULL);
+    CHECK(near_(c.eye[1], 14, 0.01f), "no solid: eye y %g", c.eye[1]);
+}
+
+static void test_ang16(void) {
+    CHECK(v3d_heading_of_ang16(0) == 0, "0");
+    CHECK(near_(v3d_heading_of_ang16(360), PI / 2, 1e-5f), "360");
+    CHECK(near_(v3d_heading_of_ang16(720), PI, 1e-5f), "720");
+    CHECK(near_(v3d_heading_of_ang16(1440), 0, 1e-5f), "1440");
+}
+
+/* clip-space (x/w, y/w, z/w) of a world point */
+static void project(const float v[16], const float p[16], const float w[3], float o[3]) {
+    float a[4] = { w[0], w[1], w[2], 1 }, e[4], q[4];
+    for (int r = 0; r < 4; r++) e[r] = v[r] * a[0] + v[4 + r] * a[1] + v[8 + r] * a[2] + v[12 + r] * a[3];
+    for (int r = 0; r < 4; r++) q[r] = p[r] * e[0] + p[4 + r] * e[1] + p[8 + r] * e[2] + p[12 + r] * e[3];
+    o[0] = q[0] / q[3]; o[1] = q[1] / q[3]; o[2] = q[2] / q[3];
+}
+
+static void test_matrices(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0.7f, 0, 0 };
+    float V[16], P[16], o[3];
+    settle(&c, &t, NULL, NULL);
+    v3d_cam_matrices(&c, 16.0f / 9, 60, V, P);
+    project(V, P, c.look, o);
+    CHECK(near_(o[0], 0, 1e-4f) && near_(o[1], 0, 1e-4f) && o[2] > 0 && o[2] < 1, "look -> %g %g %g", o[0], o[1], o[2]);
+}
+
+static void test_no_mirror(void) {
+    float V[16], P[16], o[3], p[3];
+    for (int k = 0; k < 2; k++) {                       /* facing north, then east */
+        v3d_cam_t c; v3d_target_t t = { 10, 10, 2, k ? PI / 2 : 0, 0, 0 };
+        settle(&c, &t, NULL, NULL);
+        v3d_cam_matrices(&c, 1.5f, 60, V, P);
+        /* the right-hand side: east when facing north, south when facing east */
+        p[0] = c.look[0] + (k ? 0 : 1); p[1] = c.look[1] + (k ? 1 : 0); p[2] = c.look[2];
+        project(V, P, p, o);
+        CHECK(o[0] > 0, "facing %s: right-hand point x %g", k ? "east" : "north", o[0]);
+        p[0] = c.look[0]; p[1] = c.look[1]; p[2] = c.look[2] + 1;
+        project(V, P, p, o);
+        CHECK(o[1] > 0, "facing %s: point above y %g", k ? "east" : "north", o[1]);
+    }
+}
+
+int main(void) {
+    test_behind_on_foot(); test_car_speed_distance(); test_jump_snaps(); test_smooth_small_move();
+    test_collision(); test_ang16(); test_matrices(); test_no_mirror();
+    if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
+    puts("gta2_view3d_cam: all passed");
+    return 0;
+}

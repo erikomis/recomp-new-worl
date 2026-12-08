@@ -246,6 +246,11 @@ if(APPLE)
             # Run from the source tree: the test's default data dir is relative, and an exported GTA2_DATA still wins.
             set_tests_properties(gta2_view3d_map PROPERTIES SKIP_RETURN_CODE 77
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+            # GTA2 in 3D's chase camera: pure C and libm.
+            add_executable(gta2_view3d_cam_test tests/gta2_view3d_cam_test.c src/macos/gta2_view3d_cam.c)
+            target_include_directories(gta2_view3d_cam_test PRIVATE src/macos)
+            target_link_libraries(gta2_view3d_cam_test PRIVATE m)
+            add_test(NAME gta2_view3d_cam COMMAND gta2_view3d_cam_test)
             add_test(NAME gta2_hd_pack COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_hd_pack.py")
             add_test(NAME gta2_replay_compare COMMAND "${Python3_EXECUTABLE}"

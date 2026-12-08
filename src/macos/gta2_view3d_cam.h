@@ -1,0 +1,29 @@
+/*
+ * gta2_view3d_cam.h - GTA2 in 3D: the chase camera.
+ *
+ * Pure C and libm, no map library and no Metal. World units are blocks, x east,
+ * y south, z up (a left-handed frame). Heading is in radians, 0 = north (-y),
+ * growing clockwise seen from above, so pi/2 faces east (+x). The camera
+ * follows a target behind and above it, smoothed by real time; the map's
+ * collision comes in through a callback the caller adapts (v3d_solid).
+ */
+#ifndef GTA2_VIEW3D_CAM_H
+#define GTA2_VIEW3D_CAM_H
+
+#include <stdint.h>
+
+typedef struct { float x, y, z, heading, speed; int in_car; } v3d_target_t;   /* blocks; speed in blocks/s */
+typedef struct {
+    float eye[3], look[3];
+    float yaw;          /* the smoothed heading the camera sits behind */
+    int   have;         /* 0 until the first update, which snaps */
+    float tgt[3];       /* the target of the last update, for the snap test */
+} v3d_cam_t;
+typedef int (*v3d_solid_fn)(void *ctx, float x, float y, float z);
+
+void  v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_fn solid, void *ctx);
+/* Column-major, for Metal: clip x right, y up, z in 0..1 (near 0.05, far 200 blocks). */
+void  v3d_cam_matrices(const v3d_cam_t *c, float aspect, float fovy_deg, float view[16], float proj[16]);
+float v3d_heading_of_ang16(uint16_t a);   /* Ang16, 1440 to a turn, to radians in [0, 2pi) */
+
+#endif
