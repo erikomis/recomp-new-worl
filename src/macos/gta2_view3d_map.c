@@ -170,7 +170,13 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
     float h[4] = { 1, 1, 1, 1 };                        /* the lid's height above z at NW, NE, SE, SW */
     int mode = 0;                                       /* 0 plain/sloped lid, 1 diagonal wall, 2 diagonal slope, 3 partial box */
 
-    if (code >= 62) return;                             /* 62 reserved; 63: the block above is a slope, no geometry of its own */
+    /* 62 and 63 are drawn as a plain block, CHECKED in the lift: sub_00471F20 dispatches on the slope byte & 0xFC
+     * (0x00472063..0x004720CC): 0xB4..0xC0 (45-48) to sub_0046EDD0, 0xC4..0xD0 (49-52) to sub_0046EE40, 0xD4..0xF4
+     * (53-61) to sub_00471C30, 0x04..0xB0 (1-44) to sub_00471CE0, and the rest - 0, 62 (0xF8) and 63 (0xFC) - to
+     * sub_00471D60, the plain block's drawer: its side pairs, then the lid (sub_0046DFE0, at z + 1 whatever the
+     * slope byte, which it does not read) when the lid word is not 0. ste's rails at (116-117,128,1) are such a
+     * lid under a flat slope (Task 5's first window). */
+    if (code >= 62) code = 0;
 
     if (code >= 1 && code <= 44) {
         /* INFERRED heights (the spec gives no numbers): 26 degrees in two steps, low 0->0.5 and high
@@ -214,7 +220,14 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
                  * the cells east empty at z 3..4; the game draws the rose window at x 42 only, where a
                  * face at x 43 would stand in front of the floor (work/t5/r18 dump-bil, 0.3 s). ste's
                  * start: block (110,124,2), top 0x1000 (flat, no tile), bottom 0x037F, a lamp post: the
-                 * post stands at y 124, cut, and the game draws no face at y 125 (task 5's black faces). */
+                 * post stands at y 124, cut, and the game draws no face at y 125 (task 5's black faces).
+                 * NOT FOLLOWED (Task 9): a plain block's pairs are drawn by sub_00471D60 (0x00471D60..), which
+                 * hands the reverse to its own helpers, sub_00470060 / sub_00470250 (left and right,
+                 * 0x00471DA2, 0x00471DD4) and sub_00470440 / sub_00470620 (top and bottom), with the
+                 * word's flat bit or'd and two corner offsets ([0x663450] one block, [0x6634B4]); how
+                 * those place and map the face was not read out. wil's church sign (158..160,133,5) and
+                 * bil's rose windows (42 and 46,101..102,3..4) still differ from the game's picture there;
+                 * the reverse drawn unmirrored changed nothing at the sign (work/t9/r1). */
                 int fl = (s[a] & 0x1000) ? a : b, ot = fl ^ 1;
                 if (has_tile(s[ot])) {
                     size_t n0 = c->n;

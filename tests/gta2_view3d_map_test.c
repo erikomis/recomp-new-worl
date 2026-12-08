@@ -252,8 +252,16 @@ static void test_partial_53_61(void) {
         CHECK(near_(l->p[0][0], x0) && near_(l->p[0][1], y0) && near_(l->p[2][0], x1) && near_(l->p[2][1], y1) && near_(l->p[0][2], 2),
               "partial %d lid box", c);
     }
-    reset(); blk(1, T, T, T, T, T, 62); put(1, 1, 1, 1); blk(2, T, T, T, T, T, 63); put(2, 1, 1, 2);
-    CHECK(faces(0, 0, F, 64) == 0, "62 and 63 have no geometry");
+    /* 62 and 63 go to the plain block's drawer (sub_00471F20 -> sub_00471D60): four sides and a lid at z + 1 */
+    for (int c = 62; c <= 63; c++) {
+        reset(); blk(1, T, T + 1, T + 2, T + 3, T + 4, (unsigned)c); put(2, 1, 1, 1);
+        size_t n = faces(0, 0, F, 64); const v3d_face_t *l = the_lid(n);
+        CHECK(n == 5 && l && l->tile == T + 4, "code %d: %zu faces, a lid %d", c, n, l != NULL);
+        if (l) for (int i = 0; i < 4; i++) CHECK(near_(l->p[i][2], 2), "code %d: the lid at z + 1 (%g)", c, l->p[i][2]);
+    }
+    /* ste's rails, (116,128): a code-63 block with only a lid, under a slope with a flat lid */
+    reset(); blk(1, 0, 0, 0, 0, 0x0285, 63); put(3, 3, 1, 1);
+    CHECK(faces(0, 0, F, 64) == 1 && F[0].kind == V3D_LID && F[0].tile == 0x285 && near_(F[0].p[0][2], 2), "code 63, a lid alone");
 }
 
 static void test_rotation_flip_uv(void) {
