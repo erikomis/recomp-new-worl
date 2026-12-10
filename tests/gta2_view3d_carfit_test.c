@@ -65,12 +65,13 @@ static void test_ground(void) {
     CHECK(v3d_ground_z(&map, -1.0f, 5.0f, 1.0f, &g) == -1 && v3d_ground_z(NULL, 1, 1, 1, &g) == -1);
     CHECK(v3d_solid(&map, 11.5f, 10.25f, 1.7f) == 1 && v3d_solid(&map, 11.5f, 10.25f, 1.8f) == 0);  /* the same heights */
 
-    /* A car on the ramp facing north (up the slope): nose up by 45 degrees. */
-    float c[4][3] = { { 11.4f, 10.3f, 1.5f }, { 11.6f, 10.3f, 1.5f }, { 11.6f, 10.7f, 1.5f }, { 11.4f, 10.7f, 1.5f } };
+    /* A car on the ramp facing north (up the slope): nose up by 45 degrees. Corners are the image's top-left,
+     * top-right, bottom-right, bottom-left, and a car's front is its image's bottom edge (see the .h). */
+    float c[4][3] = { { 11.6f, 10.7f, 1.5f }, { 11.4f, 10.7f, 1.5f }, { 11.4f, 10.3f, 1.5f }, { 11.6f, 10.3f, 1.5f } };
     v3d_car_place_t p;
     v3d_car_place(c, &p);
     CHECK(NEAR(v3d_car_pitch(&map, &p), PI_F / 4));
-    float s[4][3] = { { 11.4f, 10.7f, 1.5f }, { 11.6f, 10.7f, 1.5f }, { 11.6f, 10.3f, 1.5f }, { 11.4f, 10.3f, 1.5f } };
+    float s[4][3] = { { 11.4f, 10.3f, 1.5f }, { 11.6f, 10.3f, 1.5f }, { 11.6f, 10.7f, 1.5f }, { 11.4f, 10.7f, 1.5f } };
     v3d_car_place(s, &p);                              /* facing south: nose down */
     CHECK(NEAR(v3d_car_pitch(&map, &p), -PI_F / 4));
     float f[4][3] = { { 10.3f, 10.3f, 1 }, { 10.7f, 10.3f, 1 }, { 10.7f, 10.7f, 1 }, { 10.3f, 10.7f, 1 } };
@@ -80,12 +81,12 @@ static void test_ground(void) {
 }
 
 static void test_place_matrix(void) {
-    float c[4][3] = { { 0, 0, 1 }, { 1, 0, 1 }, { 1, 2, 1 }, { 0, 2, 1 } };   /* facing north, 1 wide, 2 long */
+    float c[4][3] = { { 1, 2, 1 }, { 0, 2, 1 }, { 0, 0, 1 }, { 1, 0, 1 } };   /* facing north (bottom edge at y 0), 1 wide, 2 long */
     v3d_car_place_t p;
     v3d_car_place(c, &p);
     CHECK(NEAR(p.centre[0], 0.5f) && NEAR(p.centre[1], 1) && NEAR(p.centre[2], 1));
     CHECK(NEAR(p.fwd[0], 0) && NEAR(p.fwd[1], -1) && NEAR(p.len, 2) && NEAR(p.width, 1));
-    float e[4][3] = { { 2, 0, 0 }, { 2, 1, 0 }, { 0, 1, 0 }, { 0, 0, 0 } };   /* facing east */
+    float e[4][3] = { { 0, 1, 0 }, { 0, 0, 0 }, { 2, 0, 0 }, { 2, 1, 0 } };   /* facing east (bottom edge at x 2) */
     v3d_car_place(e, &p);
     CHECK(NEAR(p.fwd[0], 1) && NEAR(p.fwd[1], 0) && NEAR(p.len, 2));
 
@@ -105,6 +106,59 @@ static void test_place_matrix(void) {
     CHECK(NEAR(m[4], 0) && NEAR(m[5], 0) && NEAR(m[6], 2));
     CHECK(NEAR(m[8], 0) && NEAR(m[9], 2) && NEAR(m[10], 0));
     CHECK(NEAR(m[13], 6.5f) && NEAR(m[14], 1));        /* the 0.5 lift turned backwards with it */
+}
+
+/* The whole chain for a car as the game places it: corners -> place -> yaw and matrix. GTA III's model
+ * space is +X right, +Y forward (headlights at +Y), +Z up; its driver sits on the left (-X). */
+static void map_point(const float m[16], const float p[3], float o[3]) {
+    for (int r = 0; r < 3; r++) o[r] = m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
+}
+static void test_heading(void) {
+    const float fit[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+    const float nose[3] = { 0, 2, 0 }, tail[3] = { 0, -2, 0 }, driver[3] = { -1, 0, 0 }, roof[3] = { 0, 0, 1 };
+    float pos[3] = { 0, 0, 0 }, m[16], o[3];
+    v3d_car_place_t p;
+    /* north: the image's bottom edge (corners 2, 3) on the north side, y 9; top edge at y 11 */
+    float n[4][3] = { { 11, 11, 0 }, { 10, 11, 0 }, { 10, 9, 0 }, { 11, 9, 0 } };
+    v3d_car_place(n, &p);
+    CHECK(NEAR(v3d_car_yaw(p.fwd), 0));
+    v3d_car_matrix(fit, 0, 0, p.fwd, p.centre, m);
+    map_point(m, nose, o);   CHECK(NEAR(o[0], 10.5f) && NEAR(o[1], 8));    /* the nose north (-y) */
+    map_point(m, tail, o);   CHECK(NEAR(o[0], 10.5f) && NEAR(o[1], 12));   /* the taillights south */
+    map_point(m, driver, o); CHECK(NEAR(o[0], 9.5f) && NEAR(o[1], 10));    /* the driver west: on the left, not swapped */
+    map_point(m, roof, o);   CHECK(NEAR(o[2], 1));                         /* the roof up */
+    /* east: the bottom edge on the east side */
+    float e[4][3] = { { 9, 11, 0 }, { 9, 10, 0 }, { 11, 10, 0 }, { 11, 11, 0 } };
+    v3d_car_place(e, &p);
+    CHECK(NEAR(v3d_car_yaw(p.fwd), PI_F / 2));
+    v3d_car_matrix(fit, 0, 0, p.fwd, pos, m);
+    map_point(m, nose, o);   CHECK(NEAR(o[0], 2) && NEAR(o[1], 0));        /* the nose east */
+    map_point(m, driver, o); CHECK(NEAR(o[0], 0) && NEAR(o[1], -1));       /* the driver north: the left of east */
+    /* south and west for the yaw's other half */
+    float s[4][3] = { { 10, 9, 0 }, { 11, 9, 0 }, { 11, 11, 0 }, { 10, 11, 0 } };
+    v3d_car_place(s, &p);
+    CHECK(NEAR(fabsf(v3d_car_yaw(p.fwd)), PI_F));
+    float w[4][3] = { { 11, 10, 0 }, { 11, 11, 0 }, { 9, 11, 0 }, { 9, 10, 0 } };
+    v3d_car_place(w, &p);
+    CHECK(NEAR(v3d_car_yaw(p.fwd), -PI_F / 2));
+    /* a car moving toward its front (its image's bottom edge), as every moving car did in the game: speed and
+     * spin forward; its image turning clockwise from above (a right turn): yaw rate and steer right */
+    static v3d_motions_t mt;
+    memset(&mt, 0, sizeof mt);
+    v3d_motion_t *mo = NULL;
+    for (int i = 0; i <= 10; i++) {
+        float a = 0.02f * (float)i, ca = cosf(a), sa = sinf(a), cx = 10 + 0.3f * (float)i * sa, cy = 10 - 0.3f * (float)i * ca;
+        float q[4][3];
+        const float lc[4][2] = { { 0.5f, 1 }, { -0.5f, 1 }, { -0.5f, -1 }, { 0.5f, -1 } };   /* right, back in the car's frame */
+        for (int k = 0; k < 4; k++) {   /* car frame (x right, y back) to the world: right (cos, sin), back (-sin, cos) */
+            q[k][0] = cx + lc[k][0] * ca - lc[k][1] * sa, q[k][1] = cy + lc[k][0] * sa + lc[k][1] * ca, q[k][2] = 0;
+        }
+        v3d_car_place(q, &p);
+        v3d_motion_frame(&mt);
+        mo = v3d_motion_note(&mt, 0x3000, p.centre, v3d_car_yaw(p.fwd), 0.1 * i, 0.3f);
+    }
+    CHECK(mo && mo->speed > 2.9f && mo->speed < 3.01f);    /* 0.3 blocks a 0.1 s, forward */
+    CHECK(mo && mo->spin > 0 && mo->yaw_rate > 0.19f && mo->steer > 0);
 }
 
 static void test_motion(void) {
@@ -189,6 +243,7 @@ int main(void) {
     test_slope();
     test_ground();
     test_place_matrix();
+    test_heading();
     test_motion();
     test_roof();
     test_extra();

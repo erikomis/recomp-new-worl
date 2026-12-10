@@ -6,8 +6,15 @@
  * Units are blocks, x east, y south, z up (the map's). A car comes as mode
  * A's corners: the world corners the game puts its image's top-left,
  * top-right, bottom-right and bottom-left on, trimmed to the part of the
- * image that shows (v3d_spr_part). A car's image has its front at the top,
- * so the car looks from the bottom edge's middle to the top edge's middle.
+ * image that shows (v3d_spr_part). A car's front is its image's bottom
+ * edge: the car looks from the top edge's middle to the bottom edge's
+ * middle. Measured, not assumed: in classic-driving (work/b6/r6), every
+ * moving car of the 14 models seen moved toward its corners' bottom edge
+ * (frame-to-frame steps of 0.02 to 1 block: 4,867 toward the bottom edge,
+ * none toward the top). The sprite's heading [sprite+0x00] as
+ * v3d_heading_of_ang16 reads it (0 north, clockwise) points the other way,
+ * at the top edge, in 84% of those frames (across or opposite in the rest):
+ * the car's facing is taken from the corners, not from it.
  *
  * GTA III's model space is +X right, +Y forward, +Z up (right-handed); the
  * GTA2 world is left-handed (y south), so the model-to-world matrix maps the
@@ -32,10 +39,11 @@
 int v3d_roof_rgb(const uint32_t *argb, const uint8_t *keyed, int stride, int x0, int y0, int w, int h,
                  uint16_t *hist, uint8_t out[3]);
 
-/* A car's place from its corners c (top-left, top-right, bottom-right,
- * bottom-left): the centre (x, y their mean, z the corners'), the unit
- * forward (x, y), the length (bottom edge's middle to top edge's) and the
- * width (top edge). */
+/* A car's place from its corners c (the image's top-left, top-right,
+ * bottom-right, bottom-left): the centre (x, y their mean, z the corners'),
+ * the unit forward (x, y: from the top edge's middle to the bottom edge's,
+ * the car's front), the length (between those middles) and the width (top
+ * edge). */
 typedef struct { float centre[3]; float fwd[2]; float len, width; } v3d_car_place_t;
 void v3d_car_place(const float c[4][3], v3d_car_place_t *p);
 
@@ -50,6 +58,9 @@ float v3d_car_pitch(const v3d_dmap_t *m, const v3d_car_place_t *p);
  * to the ground), turned up by pitch about the model's x, onto the car's
  * axes (forward fwd, right (-fwd.y, fwd.x), up z), at pos. */
 void v3d_car_matrix(const float fit[12], float lift, float pitch, const float fwd[2], const float pos[3], float out[16]);
+
+/* A forward (x, y) as a heading: radians, 0 north, clockwise (east pi/2), as v3d_motion_note takes it. */
+float v3d_car_yaw(const float fwd[2]);
 
 /* Each car's motion, keyed by the car (the guest pointer): speed along its
  * forward (blocks/s, negative backwards) and yaw rate (rad/s, heading per

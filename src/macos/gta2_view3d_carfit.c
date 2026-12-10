@@ -45,7 +45,7 @@ int v3d_roof_rgb(const uint32_t *argb, const uint8_t *keyed, int stride, int x0,
 void v3d_car_place(const float c[4][3], v3d_car_place_t *p) {
     float top[2] = { (c[0][0] + c[1][0]) * 0.5f, (c[0][1] + c[1][1]) * 0.5f };
     float bot[2] = { (c[3][0] + c[2][0]) * 0.5f, (c[3][1] + c[2][1]) * 0.5f };
-    float dx = top[0] - bot[0], dy = top[1] - bot[1], len = hypotf(dx, dy);
+    float dx = bot[0] - top[0], dy = bot[1] - top[1], len = hypotf(dx, dy);   /* the front is the image's bottom: see the .h */
     p->centre[0] = (c[0][0] + c[1][0] + c[2][0] + c[3][0]) * 0.25f;
     p->centre[1] = (c[0][1] + c[1][1] + c[2][1] + c[3][1]) * 0.25f;
     p->centre[2] = c[0][2];
@@ -84,6 +84,8 @@ void v3d_car_matrix(const float fit[12], float lift, float pitch, const float fw
     }
     out[12] += pos[0], out[13] += pos[1], out[14] += pos[2], out[15] = 1;
 }
+
+float v3d_car_yaw(const float fwd[2]) { return atan2f(fwd[0], -fwd[1]); }
 
 void v3d_motion_frame(v3d_motions_t *mt) { mt->frame++; }
 

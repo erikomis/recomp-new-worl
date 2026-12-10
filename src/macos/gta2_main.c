@@ -494,6 +494,7 @@ static int scripted_input_filter(void *unused, SDL_Event *event) {
  * full screen into its own Space). Logged at start too, once it exists. */
 static volatile int g_win_req, g_win_req_w, g_win_req_h;
 static atomic_int g_3d_req;              /* host-3d presses waiting for the pump */
+static atomic_int g_cars3d_req;          /* ...and host-cars3d's */
 static uint32_t g_win_report_at;
 static const char *g_win_why = "start";
 static void host_command(const char *cmd) {
@@ -501,7 +502,7 @@ static void host_command(const char *cmd) {
     if (!strcasecmp(cmd, "fullscreen")) g_win_req = 1;
     else if (!strcasecmp(cmd, "windowed")) g_win_req = 2;
     else if (sscanf(cmd, "size=%dx%d", &w, &h) == 2 && w >= 320 && h >= 240) g_win_req_w = w, g_win_req_h = h, g_win_req = 3;
-    else if (!strcasecmp(cmd, "cars3d")) gta_menu_gta2_toggle_cars3d();   /* F10's "3D cars", from a key script */
+    else if (!strcasecmp(cmd, "cars3d")) atomic_fetch_add(&g_cars3d_req, 1);   /* F10's "3D cars": in the pump too, as the menu */
     else if (!strcasecmp(cmd, "3d")) atomic_fetch_add(&g_3d_req, 1);   /* F9, from a key script's thread: done in the pump, as F9 itself */
     else fprintf(stderr, "[window] no host command '%s'\n", cmd);
 }
@@ -525,6 +526,7 @@ static void window_report(const char *why) {
 }
 static void window_pump(uint32_t now) {
     for (int n = atomic_exchange(&g_3d_req, 0); n > 0; n--) gta2_view3d_toggle();
+    for (int n = atomic_exchange(&g_cars3d_req, 0); n > 0; n--) gta_menu_gta2_toggle_cars3d();
     int req = g_win_req;
     if (req) {
         g_win_req = 0;

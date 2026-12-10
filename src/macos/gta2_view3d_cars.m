@@ -6,8 +6,9 @@
  * decisions 3-10):
  *  - the model is fitted to the GTA2 car: scaled so that its length is the
  *    length of the car's image's part that shows (times the table's scale),
- *    on its centre, turned to the car's heading (the image's top is the
- *    car's front; plus half a turn if the table says flip), pitched by the
+ *    on its centre, turned to the car's heading (the image's bottom is the
+ *    car's front, as measured: v3d_car_place; plus half a turn if the table
+ *    says flip), pitched by the
  *    ground's slope under it (v3d_car_pitch), its wheels' bottom on the
  *    car's z (gta2_view3d_carfit.h);
  *  - its parts are the cache's, all but the extras: GTA III shows one
@@ -525,7 +526,7 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     v3d_car_place_t pl;
     v3d_car_place(car->corner, &pl);
     float fwd[2] = { pl.fwd[0], pl.fwd[1] };
-    float yaw = atan2f(fwd[0], -fwd[1]);              /* the heading: 0 north, clockwise */
+    float yaw = v3d_car_yaw(fwd);                    /* the heading: 0 north, clockwise */
     float fit[12];
     g3c_fit(m, pl.len * (en ? en->scale : 1.0f), 1.0f, fit);
     float s = fit[10];                               /* the uniform scale */
