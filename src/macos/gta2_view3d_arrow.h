@@ -18,6 +18,10 @@
  *    arrow, the gang's colour for the level's three; an overlay for colours
  *    1 to 3; the base's other remap for the flashing colour 5), and the
  *    brief's when those cannot be read.
+ *
+ * The game's addresses cited here are from GTA 2 Recompiled (MIT,
+ * almost-drowned-rat, commit f0dbee9, docs/re/), each checked in this lift
+ * (src/recomp/gen_gta2): see the arrows' section of gta2_view3d.m.
  */
 #ifndef GTA2_VIEW3D_ARROW_H
 #define GTA2_VIEW3D_ARROW_H

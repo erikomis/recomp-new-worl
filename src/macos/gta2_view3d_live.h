@@ -7,6 +7,11 @@
  * camera's words) to these functions; the unit test hands them its own.
  * Units: blocks (x east, y south, z up) unless said Q14 (16384 a block, the
  * game's fixed point).
+ *
+ * The game's addresses cited here are from GTA 2 Recompiled (MIT,
+ * almost-drowned-rat, commit f0dbee9, docs/re/: camera_distance.md,
+ * framerate.md, minimap.md), each checked in this lift (src/recomp/gen_gta2):
+ * see the live camera's section of gta2_view3d.m.
  */
 #ifndef GTA2_VIEW3D_LIVE_H
 #define GTA2_VIEW3D_LIVE_H

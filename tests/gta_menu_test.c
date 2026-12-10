@@ -26,8 +26,7 @@ static int g_n;
 static void (*g_chosen)(int);
 void hle_screen_menu(const hle_menu_item_t *items, int n, void (*chosen)(int)) { g_items = items, g_n = n, g_chosen = chosen; }
 void mixer_mute(int m) { (void)m; }
-int g_gta2_3d_want;
-void gta2_view3d_toggle(void) { g_gta2_3d_want = !g_gta2_3d_want; }
+extern int g_gta2_3d_want;                         /* gta_menu.c's */
 SDL_Keymod SDL_GetModState(void) { return KMOD_NONE; }
 
 void gta_menu_start(void), gta_menu_open(void), gta_menu_start_gta2(void);

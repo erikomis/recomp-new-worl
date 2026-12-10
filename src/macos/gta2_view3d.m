@@ -108,11 +108,17 @@ int gta2_view3d_on(void) {
 
 void gta2_view3d_toggle(void) { gta_menu_gta2_toggle_3d(); }
 
+/* This frame's decision, taken once at its start (gta2_view3d_draw_begin) and
+ * read by everything after it in the frame (the world's end, the HUD's
+ * arrows): F9, the menu or a key script turning the view on or off mid-frame
+ * takes effect from the next frame, never half a frame without a world. */
+static int g_frame_on;
+
 /* ---- what moves: the sprites of a frame ---- */
-typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 3 decal */
+typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped */
                  uint16_t atlas_rect[4]; float uv[4][2]; uint32_t flags; float shade[4]; int blend;
                  float corner[4][3]; float part[4]; uint16_t over_rect[4]; float over_uv[4][2]; float over_shade[4]; } v3d_sprite_t;
-enum { K_OBJECT, K_CAR, K_PED, K_DECAL };
+enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
 /* flags: the image is mirrored on screen (the game's corners map it with the
  * other handedness); the draw uses the colour key; a car has a second image
  * (V3D_OVERLAID: sub_004BE060 draws a second quad on the same corners,
@@ -201,7 +207,7 @@ static uint64_t g_used_px;
 /* GTA2_3D_CHECK=capture: a line every 5 s. */
 static int g_check = -1;
 static uint32_t g_ck_t0;
-static uint64_t g_ck_frames, g_ck_spr, g_ck_kind[4], g_ck_tiles, g_ck_shadows, g_ck_other, g_ck_noimg, g_ck_skipped,
+static uint64_t g_ck_frames, g_ck_spr, g_ck_kind[K_KINDS], g_ck_tiles, g_ck_shadows, g_ck_other, g_ck_noimg, g_ck_skipped,
     g_ck_copyfail, g_ck_calls, g_ck_types[10], g_ck_over, g_ck_over_lost;
 static int g_tr_edges;                               /* GTA2_3D_CHECK=trace: quads at the screen's edge logged */
 static double g_ck_used_max;
@@ -235,8 +241,8 @@ static void mean_rgba(const rvert_t *a, const rvert_t *b, const rvert_t *c, floa
 static int g_spr_bilinear;                           /* the sprites' filter, from their draws */
 /* Each kind's blend states, as the hook saw them on the draws, said once each (the game's flags: see the file comment). */
 static void blend_note(const v3d_sprite_t *s) {
-    static int seen[4][8], said_more;
-    static const char *names[4] = { "an object", "a car", "a ped", "a decal" };
+    static int seen[K_KINDS][8], said_more;
+    static const char *names[K_KINDS] = { "an object", "a car", "a ped" };
     for (int i = 0; i < 8; i++) {
         if (seen[s->kind][i] == s->blend + 1) return;
         if (seen[s->kind][i]) continue;
@@ -495,7 +501,7 @@ static void check_tick(void) {
     if (t - g_ck_t0 < 5000 || !g_ck_frames) return;
     double f = (double)g_ck_frames;
     fprintf(stderr, "[3d] capture: %.0f sprites (cars %.0f, peds %.0f, objects %.0f), %.0f tiles dropped, atlas used %.1f%%\n",
-            g_ck_spr / f, g_ck_kind[K_CAR] / f, g_ck_kind[K_PED] / f, (g_ck_kind[K_OBJECT] + g_ck_kind[K_DECAL]) / f,
+            g_ck_spr / f, g_ck_kind[K_CAR] / f, g_ck_kind[K_PED] / f, g_ck_kind[K_OBJECT] / f,
             g_ck_tiles / f, g_ck_used_max);
     fprintf(stderr, "[3d] capture detail: per frame over %llu frames: %.1f sprite calls, %.1f copies, %.1f shadows dropped, "
             "%.1f car images composited (%.1f left out), %.1f other sprite triangles dropped, %.1f calls without a quad, %.1f skipped (atlas full), %.1f copies failed; "
@@ -873,7 +879,11 @@ static void tiles_update(void) {
     d.textureType = MTLTextureType2DArray, d.arrayLength = 1024;
     d.usage = MTLTextureUsageShaderRead, d.storageMode = MTLStorageModePrivate;
     g_tiles = [dev newTextureWithDescriptor:d];
-    if (!g_tiles) { fprintf(stderr, "[3d] tiles: no texture array; no city, the world is drawn in 2D\n"); return; }
+    if (!g_tiles) {                                  /* tried again each frame: said once */
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] tiles: no texture array; no city, the world is drawn in 2D\n");
+        return;
+    }
     /* Up through a shared staging texture, then a blit in the next pass (with the mip levels). */
     MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
     sd.textureType = MTLTextureType2DArray, sd.arrayLength = 1024, sd.usage = MTLTextureUsageShaderRead, sd.storageMode = MTLStorageModeShared;
@@ -943,7 +953,12 @@ static void tiles_update(void) {
     }
     free(ppage);
     free(page), free(rgba), free(hd_px), free(idx);
-    if (!st) { [hst release], tiles_free(); fprintf(stderr, "[3d] tiles: no staging texture; no city, the world is drawn in 2D\n"); return; }
+    if (!st) {                                       /* tried again each frame: said once */
+        static int said;
+        [hst release], tiles_free();
+        if (!said) said = 1, fprintf(stderr, "[3d] tiles: no staging texture; no city, the world is drawn in 2D\n");
+        return;
+    }
     [g_tiles_stage release];
     g_tiles_stage = st, g_tiles_mips = 1;
     memcpy(g_tiles_key, key, sizeof key);
@@ -1359,7 +1374,11 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     start[nb] = (int)(p - o);
     if (p == o) return;
     id<MTLBuffer> vb = [g_atlas.device newBufferWithBytes:o length:sizeof *o * (size_t)(p - o) options:MTLResourceStorageModeShared];
-    if (!vb) return;
+    if (!vb) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] sprites: no vertex buffer for %d vertices; that frame's sprites left out\n", (int)(p - o));
+        return;
+    }
     [e setCullMode:MTLCullModeNone];
     [e setVertexBuffer:vb offset:0 atIndex:0];
     [e setVertexBytes:u length:sizeof *u atIndex:1];
@@ -1892,8 +1911,6 @@ static uint64_t g_rect_frames, g_rect_spr, g_rect_changed;
 uint32_t gta2_tile_peak(void);                      /* gta2_widescreen.c: the block lists' peak */
 
 static float rect_f(void) {
-    if (g_rect_f < 0 && !getenv("GTA2_3D_RECT_F") && RECT_F <= 1.0f)
-        fprintf(stderr, "[3d] render rect not widened: the replay differed\n");   /* the brief's fallback, should a replay differ */
     if (g_rect_f < 0) {
         const char *e = getenv("GTA2_3D_RECT_F");
         g_rect_f = e ? (float)atof(e) : RECT_F;
@@ -2183,7 +2200,7 @@ static void arrow_seen(const rstate_t *st, const rvert_t *a, const rvert_t *b, c
         s->state = -1;
         static int said;
         if (said++ < 20)
-            fprintf(stderr, "[3d] arrows: arrow %d (colour %d): %s: its texels %s; the brief's colour used\n", g_arrow_cur, g_arrow_code,
+            fprintf(stderr, "[3d] arrows: arrow %d (colour %d): %s: its texels %s; a fixed colour for its code used\n", g_arrow_cur, g_arrow_code,
                     k_arrow_role[role ? 2 : g_arrow_phase], r.w > 0 && r.h > 0 && t->argb ? "show nothing" : "are not at hand");
     }
 }
@@ -2200,7 +2217,7 @@ static int arrow_tri(const void *vst, const void *va, const void *vb, const void
     return g_arrow_prev ? g_arrow_prev(vst, va, vb, vc) : 0;
 }
 void gta2_view3d_arrows_begin(void) {
-    if (!gta2_view3d_on() || g_arrow_win) return;
+    if (!g_frame_on || g_arrow_win) return;
     g_arrow_win = 1, g_arrow_cur = -1, g_arrow_tex = NULL;
     g_arrow_prev = hle_metal_tri_hook;
     hle_metal_tri_hook = arrow_tri;
@@ -2277,7 +2294,7 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
         }
         if (src == V3D_ARROW_COL_BRIEF) {
             static int said;
-            if (!said) said = 1, fprintf(stderr, "[3d] arrows: the brief's colours used for colour %d\n", code);
+            if (!said) said = 1, fprintf(stderr, "[3d] arrows: fixed colours (not read from the game's sprites) used for colour %d\n", code);
         }
         g_ar_shown++;
         int in = v3d_arrow_in_view(vp, p, clip);
@@ -2300,7 +2317,11 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
     for (int k = n3; k < 2 * n3; k++) o[k].col[3] = ARROW_GHOST;
     memcpy(o + 2 * n3, edge, sizeof edge[0] * (size_t)ne);
     id<MTLBuffer> vb = [g_atlas.device newBufferWithBytes:o length:sizeof o[0] * (size_t)(2 * n3 + ne) options:MTLResourceStorageModeShared];
-    if (!vb) return;
+    if (!vb) {                                       /* g_arrow_drawn stays clear: the 2D draws them */
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] arrows: no vertex buffer for %d vertices; that frame's arrows left to the 2D\n", 2 * n3 + ne);
+        return;
+    }
     v3d_uni_t w = *u, s = *u;
     w.fog[2] = 0;                                    /* a pointer: not lost in the fog */
     memset(s.vp, 0, sizeof s.vp), s.vp[0] = s.vp[5] = s.vp[10] = s.vp[15] = 1, s.fog[2] = 0;   /* the edge's: clip space as given */
@@ -2373,13 +2394,15 @@ void gta2_view3d_pass(void *cmdbuf, void *color) {
 }
 
 /* The 3D pass draws the frame's world (not the check, which only compares). */
-int gta2_view3d_drawn(void) { return gta2_view3d_on() && city_ready() && !topdown_on(); }
+int gta2_view3d_drawn(void) { return g_frame_on && city_ready() && !topdown_on(); }
 /* The 3D pass has work this frame: the city drawn, or the check. */
-int gta2_view3d_active(void) { return gta2_view3d_on() && city_ready(); }
+int gta2_view3d_active(void) { return g_frame_on && city_ready(); }
 
 static void city_free(void) {
     g_city_live = 0;
     if (g_map_live) map_free();
+    free(g_faces), g_faces = NULL, g_faces_cap = 0;  /* chunk_build's scratch (about 1 MB) */
+    free(g_verts), g_verts = NULL, g_verts_cap = 0;
     tiles_free();
     [g_tiles_stage release], g_tiles_stage = nil, g_tiles_mips = 0;
     [g_depth release], g_depth = nil;
@@ -2398,7 +2421,8 @@ void gta2_view3d_draw_begin(void) {
         if (!said) said = 1, fprintf(stderr, "[3d] render rect: still widened at a draw's start; put back\n");
     }
     g_draw_rect_ok = 0, g_tgt_ped = g_tgt_spr = 0, g_tgt_seen = 0;
-    if (!gta2_view3d_on()) {                         /* off, or not in a game: no hook */
+    g_frame_on = gta2_view3d_on();
+    if (!g_frame_on) {                               /* off, or not in a game: no hook */
         if (g_atlas && !g_gta2_3d_want) atlas_free();   /* turned off: the atlas goes (kept across the frontend) */
         if (g_city_live) city_free();                /* the level's map and tiles go, once */
         return;

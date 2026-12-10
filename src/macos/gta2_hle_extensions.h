@@ -98,9 +98,6 @@ extern int (*hle_metal_tri_hook)(const void *st /* rstate_t* */, const void *a, 
 /* Copies the texels (x,y,w,h) of the surface `tex` (an rstate_t's tex) as they are at this point of the
    command stream into dst (an id<MTLTexture>, BGRA8) at (dx,dy). 0 ok. */
 int hle_metal_copy_texels(void *tex, int x, int y, int w, int h, void *dst, int dx, int dy);
-/* The same, writing only the texels that show (alpha above 0, not cut by the
- * key) over what dst already holds there: an image drawn over another. */
-int hle_metal_copy_texels_over(void *tex, int x, int y, int w, int h, void *dst, int dx, int dy);
 /* The soft shadows' recognition, shared: 1 if the triangle is a sprite's
  * shadow (the sprite's texture, black, alpha 0xA0, blended by its alpha). */
 int hle_metal_is_sprite_shadow(const void *st, const void *a, const void *b, const void *c);

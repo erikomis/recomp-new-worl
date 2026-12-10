@@ -17,6 +17,7 @@
 #define _GNU_SOURCE
 #include <stdint.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -311,11 +312,11 @@ void recomp_trace_enter(uint32_t va) {
 #define GTA2_MAX_RES 8192
 uint32_t g_gta2_screen_table;
 extern int g_gta2_ws;                    /* gta2_widescreen.c */
-extern int g_gta2_3d_want;               /* gta2_view3d.m */
+extern int g_gta2_3d_want;               /* gta_menu.c: the 3D view wanted (gta2_view3d.m) */
 void gta2_view3d_toggle(void);           /* ...F9 */
 void gta2_view3d_shutdown(void);
-static int cli_3d;
 void gta2_view3d_forget(struct surf *s);
+static int cli_3d;
 extern int g_gta2_fps;                   /* gta2_fps.c */
 static int g_preset_arg = -1;            /* --preset; else GTA2_PRESET, else F10's Picture */
 static int g_aa_arg = -1;                /* --aa; else F10's Anti-aliasing */
@@ -343,7 +344,6 @@ void gta2_hd_report(void);
 void gta2_lighting_report(void);
 int gta2_hd_texture(struct surf *s, int *w, int *h, const uint32_t **argb, const uint8_t **keyed);
 void gta2_hd_forget(struct surf *s);
-int gta2_widescreen_start(void);
 /* A texture going away (hle_metal_free_hook): the HD pack's tie, if a pack is
  * on, and the 3D view's kept sprite parts (gta2_view3d_forget tests a flag
  * when it has none). */
@@ -352,6 +352,7 @@ static void surf_freed(struct surf *s) {
     if (g_hd_pack) gta2_hd_forget(s);
     gta2_view3d_forget(s);
 }
+int gta2_widescreen_start(void);
 void gta2_tile_report(void);
 void gta2_ws_selftest_report(void);
 int gta2_replay_start(void);
@@ -489,6 +490,7 @@ static int scripted_input_filter(void *unused, SDL_Event *event) {
  * pump, and the window's state is logged a moment later (macOS animates
  * full screen into its own Space). Logged at start too, once it exists. */
 static volatile int g_win_req, g_win_req_w, g_win_req_h;
+static atomic_int g_3d_req;              /* host-3d presses waiting for the pump */
 static uint32_t g_win_report_at;
 static const char *g_win_why = "start";
 static void host_command(const char *cmd) {
@@ -496,7 +498,7 @@ static void host_command(const char *cmd) {
     if (!strcasecmp(cmd, "fullscreen")) g_win_req = 1;
     else if (!strcasecmp(cmd, "windowed")) g_win_req = 2;
     else if (sscanf(cmd, "size=%dx%d", &w, &h) == 2 && w >= 320 && h >= 240) g_win_req_w = w, g_win_req_h = h, g_win_req = 3;
-    else if (!strcasecmp(cmd, "3d")) gta2_view3d_toggle();   /* F9, from a key script: at once, from the script's thread, as a key may come mid-frame */
+    else if (!strcasecmp(cmd, "3d")) atomic_fetch_add(&g_3d_req, 1);   /* F9, from a key script's thread: done in the pump, as F9 itself */
     else fprintf(stderr, "[window] no host command '%s'\n", cmd);
 }
 static void window_report(const char *why) {
@@ -518,6 +520,7 @@ static void window_report(const char *why) {
             use.w, use.h, gta2_display_top_inset());
 }
 static void window_pump(uint32_t now) {
+    for (int n = atomic_exchange(&g_3d_req, 0); n > 0; n--) gta2_view3d_toggle();
     int req = g_win_req;
     if (req) {
         g_win_req = 0;
@@ -740,7 +743,11 @@ int main(int argc, char **argv) {
 
     g_rm.res_w = 1920, g_rm.res_h = 1080;   /* the default, as GTA1's here */
     gta_menu_start_gta2();               /* gta2-macos.ini's settings, and F10 */
-    if (cli_3d || getenv("GTA2_3D")) g_gta2_3d_want = 1;   /* --3d (or GTA2_3D=1) over the ini */
+    {   const char *e = getenv("GTA2_3D");      /* GTA2_3D=1 or 0 over the ini, --3d over both */
+        if (e && (!strcmp(e, "0") || !strcmp(e, "1"))) g_gta2_3d_want = e[0] == '1';
+        else if (e) fprintf(stderr, "[3d] GTA2_3D=%s is not 0 or 1; ignored\n", e);
+        if (cli_3d) g_gta2_3d_want = 1;
+    }
     if (g_res_w) g_rm.res_w = g_res_w, g_rm.res_h = g_res_h;   /* --res wins, this run */
     if (g_rm.res_w > GTA2_MAX_RES || g_rm.res_h > GTA2_MAX_RES || g_rm.res_w < 640 || g_rm.res_h < 480)
         g_rm.res_w = 1920, g_rm.res_h = 1080;
@@ -757,6 +764,7 @@ int main(int argc, char **argv) {
         if (gta2_hd_start(g_hd_pack) != 0) return 1;
         hle_metal_texture_hook = gta2_hd_texture;
     }
+    hle_metal_free_hook = surf_freed;
     fprintf(stderr, "[host] GTA2 at %dx%d (--res, or F10's Resolution for the next start)\n", g_rm.res_w, g_rm.res_h);
     gta2_registry_seed();                /* the Manager's settings: renderer, 3D sound, resolution */
     /* Direct3D on the GPU (win32hle's d3d_metal.m) unless GTA2_SOFTWARE_D3D:
@@ -764,7 +772,6 @@ int main(int argc, char **argv) {
      * Without a Metal device it falls back to software by itself. */
     {   extern int gta_menu_gta2_fps(void);   /* F10's Frame rate, unless --fps said */
         static int from_cli = -1;
-    hle_metal_free_hook = surf_freed;
         if (from_cli < 0) from_cli = g_gta2_fps != 30;
         if (!from_cli && gta_menu_gta2_fps() > 30) g_gta2_fps = gta_menu_gta2_fps(); }
     if (getenv("GTA2_FPS")) {

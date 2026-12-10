@@ -36,7 +36,7 @@
 #define GAME_VA  0x005EB4FCu
 #define RAND_VA  0x00595410u
 
-typedef struct { uint32_t tick; int vk, scan, down; char name[16]; } event_t;
+typedef struct { uint32_t tick; int vk, scan, down; char name[40]; } event_t;   /* the name: a key, or host-... (host-size=3840x2160) */
 static event_t *g_events;
 static int g_nevents, g_next_event;
 static FILE *g_log;
