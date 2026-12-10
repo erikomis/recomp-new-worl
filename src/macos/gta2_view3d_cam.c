@@ -139,6 +139,13 @@ void v3d_cam_matrices(const v3d_cam_t *c, float aspect, float fovy_deg, float vi
     proj[14] = -FAR_Z * NEAR_Z / (FAR_Z - NEAR_Z);
 }
 
+/* The game's Ang16 a faces (sin a, +cos a), y south: 0 south, 360 east, 720
+ * north, 1080 west. Its tables are sin and cos of i * 2pi/1440 (0x5D3938
+ * built at 0x0040F390, 0x5D6718 at 0x0040E6B0, the constants pi and 1/720 at
+ * 0x56E7C0 and 0x56E7D8), read by sub_0040F500 and sub_0040F520, and its
+ * polar step sub_0041E210 makes (r sin a, r cos a) (x at +0, y at +4). The
+ * heading here faces (sin h, -cos h), so h = pi - a: the same direction, and
+ * a turn to the right (Ang16 down) turns h up, clockwise. */
 float v3d_heading_of_ang16(uint16_t a) {
-    return (float)(a % 1440) * (2.0f * PI_F / 1440.0f);
+    return (float)((720 + 1440 - a % 1440) % 1440) * (2.0f * PI_F / 1440.0f);
 }

@@ -3331,3 +3331,88 @@ registradas uma vez. `GTA2_3D=0` e `GTA2_3D=1` são respeitados. O código morto
 foi removido. Replays com F9 seis vezes: dirigir 1483 ticks, 0 diferem; andar
 1037, 0 diferem. `leaks` com a 3D ligada, desligada, ligada e desligada:
 417, 417, 419 e 417 blocos.
+
+## Vista 3D: a câmera atrás em todas as direções (10 de dezembro de 2026)
+
+Os scripts e logs estão em `work/camfix/`. Cada execução passou pelo
+`work/scripts/slot.sh`, com `GTA_AUDIO_MUTE=1`.
+
+**O defeito.** Em viagem norte-sul, a câmera ficava na frente do jogador,
+olhando para ele. `v3d_heading_of_ang16` tomava o Ang16 `a` como o rumo da
+câmera (0 = norte, sentido horário, frente `(sin h, −cos h)`). No jogo, porém,
+o Ang16 0 aponta para o sul. Leste e oeste coincidiam nas duas convenções, e
+por isso o `test_no_mirror` antigo passava: ele montava o rumo direto no
+referencial da câmera, sem passar pelo Ang16.
+
+**A convenção do jogo, no lift.** As tabelas são seno e cosseno de
+i × 2π/1440: `0x5D3938` é montada em `0x0040F390` (`fsin` em `0x0040F3D6`) e
+`0x5D6718` em `0x0040E6B0` (`fcos` em `0x0040E6F6`). O fator é π
+(`[0x56E7C0]`) vezes 1/720 (`[0x56E7D8]`), lidos do `gta2.exe`. As tabelas
+são lidas por `sub_0040F500` e `sub_0040F520` (`movsx` do Ang16 e
+`[ecx*4 + tabela]`). O passo polar `sub_0041E210` monta
+`(r·sin a, r·cos a)`, com x em +0 e y em +4, pela multiplicação Q14
+`sub_00401B60`. Com y para o sul, 0 é sul, 360 é leste, 720 é norte e 1080 é
+oeste. Isso confere com "Direção por tick" acima.
+
+**A convenção do jogo, em execução.** O log por tick (`ticks.log`) tem o
+lugar e o Ang16 do ped (`[ped+0x168]+0x40`) e do carro (sprite `+0x00`). Em
+cada tick em que o alvo andou pelo menos 1/32 de bloco sem mudar de Ang16,
+`work/camfix/conv.py` compara o passo com as duas convenções:
+
+| Alvo | Ticks | cos médio com `(sin a, +cos a)` | com `(sin a, −cos a)` |
+|---|---|---|---|
+| carro (classic-driving) | 70 (sul, Ang16 0) | 1,000 | −1,000 |
+| ped (classic-driving) | 270 | 0,978 | 0,182 |
+| ped (caminhada em 4 direções) | 195 | 0,698 | −0,050 |
+
+Na caminhada, o ped desliza nas paredes: 720 anda para o norte, 372 para o
+leste, 12 para o sul e 912 encosta para o oeste.
+
+**A correção.** `v3d_heading_of_ang16` agora devolve π − a, em [0, 2π). A
+direção é a mesma, e uma virada à direita (Ang16 descendo) gira o rumo no
+sentido horário. Todos os usos passam pela função: o ped, o sprite do carro
+e `g_pend.heading`, que só alimenta o alvo. Nada compensava a convenção
+antiga. O carro e os sprites são desenhados pelos cantos do quad do jogo, e
+as setas, pelos lugares dos alvos. O fade e o `v3d_cam_matrices` usam o
+`yaw` da própria câmera. O log `GTA2_3D_CAM_LOG=1` ganhou o Ang16 do alvo e o
+rumo e o yaw resultantes (`ang`, `head`, `yaw`).
+
+**Testes.** `test_ang16` fixa as quatro direções e confere, a cada 5 Ang16
+em duas voltas, que a frente do rumo é `(sin a, cos a)`. Confere também que a
+virada à direita é horária. `test_behind_every_ang16` testa a pé e de carro,
+a cada 45: o olho fica atrás do alvo ao longo do caminho do jogo, sem
+desvio lateral, e o ponto olhado fica à frente. Andando 4 s nas quatro
+direções, o olho continua atrás. `test_no_mirror` testa as quatro direções a
+partir do Ang16: o chão à direita da viagem fica à direita na imagem, a
+esquerda fica à esquerda, e o que está à frente e acima sobe na imagem. Com
+o mapeamento antigo, o teste dá 644 falhas, entre elas o espelho do
+`test_no_mirror` no sul e o olho na frente ao andar para o norte e para o sul.
+
+**Antes e depois** (`work/camfix/runs.sh`; quadros em viagem, olho atrás do
+alvo / total, pelo quadrante da viagem):
+
+| Caso | Antes | Depois |
+|---|---|---|
+| caminhada, norte | 2 / 38 | 38 / 38 |
+| caminhada, sul | 0 / 43 | 43 / 43 |
+| caminhada, leste | 37 / 39 | 39 / 39 |
+| caminhada, oeste | 48 / 48 | 48 / 48 |
+| direção, carro para o sul | 0 / 68 | 68 / 68 |
+| direção, ped norte / sul / leste | 1/75, 0/40, 154/154 | 75/75, 40/40, 154/154 |
+
+Os 2 quadros restantes do carro (de 7 para o oeste) são os ticks 755 e 756.
+Nesses ticks, o carro parado no Ang16 0 é empurrado de lado ao receber o
+jogador, e o rumo da câmera acaba de trocar para o do carro. No tick 800,
+antes, o olho estava em y 142,8, ao sul da van (137,7), que ia para o sul.
+Depois, o olho fica em y 132,0, atrás dela. Os quadros estão em
+`work/camfix/*.png`: a pé para o norte, sul, leste e oeste, e de carro para o
+sul, antes e depois. Depois da correção, o canteiro central fica à esquerda,
+olhando para o sul. Antes, olhando para o norte, ficava à direita: as duas
+vistas são coerentes e nenhuma é espelhada.
+
+**Verificações** (`work/camfix/gate.sh`). Todos os alvos foram compilados,
+inclusive o `gta1`. O `ctest` passou em 23 de 23 testes, e o GTA1 rodou 20 s
+sem erro. Nos replays com F9 seis vezes contra a 3D desligada, a câmera é só
+apresentação: dirigir teve 1483 ticks, 0 diferentes, e andar teve 986, 0
+diferentes. O `leaks` com a 3D ligada, desligada, ligada e desligada deu 419
+blocos nas quatro medições.

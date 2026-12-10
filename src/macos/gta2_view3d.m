@@ -2074,13 +2074,17 @@ static void live_camera(void) {
     }
     g_cam_t = now;
     /* GTA2_3D_CAM_LOG=1, a line a frame for the evenness: [cam3d] the eye and the target (work/t7/even3d.py),
+     * the target's Ang16 as the game holds it (-1: none) and the heading and yaw it became (radians, the
+     * camera's frame), for the heading's check (work/camfix);
      * and [cam] in GTA1's form (work/cam/even.py: the eye in Q14, the blend a, the draw's clock t in us, the ticks n). */
     static int log = -1;
     if (log < 0) log = getenv("GTA2_3D_CAM_LOG") != NULL;
     if (log) {
-        fprintf(stderr, "[cam3d] t %llu tick %u eye %.4f %.4f %.4f tgt %.4f %.4f %.4f seen %d src %d\n",
+        uint32_t phys = ped ? MEM32(ped + 0x168) : 0;
+        int ang = spr ? (int)MEM16(spr) : phys ? (int)MEM16(phys + 0x40) : -1;
+        fprintf(stderr, "[cam3d] t %llu tick %u eye %.4f %.4f %.4f tgt %.4f %.4f %.4f seen %d src %d ang %d head %.4f yaw %.4f\n",
                 (unsigned long long)(g_draw_t * 1e9), TICK16(),
-                g_cam.eye[0], g_cam.eye[1], g_cam.eye[2], t.x, t.y, t.z, g_tgt_seen, src);
+                g_cam.eye[0], g_cam.eye[1], g_cam.eye[2], t.x, t.y, t.z, g_tgt_seen, src, ang, t.heading, g_cam.yaw);
         fprintf(stderr, "[cam] x %d %d %d a %.4f t %llu n %u\n", (int)(g_cam.eye[0] * 16384.0f), (int)(g_cam.eye[1] * 16384.0f),
                 (int)(g_cam.eye[2] * 16384.0f), (double)g_game_a, (unsigned long long)(g_draw_t * 1e6), g_game_n - 1);
     }

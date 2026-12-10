@@ -32,6 +32,10 @@ typedef int (*v3d_solid_fn)(void *ctx, float x, float y, float z);
 int   v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_fn solid, void *ctx);
 /* Column-major, for Metal: clip x right, y up, z in 0..1 (near 0.05, far 200 blocks). */
 void  v3d_cam_matrices(const v3d_cam_t *c, float aspect, float fovy_deg, float view[16], float proj[16]);
-float v3d_heading_of_ang16(uint16_t a);   /* Ang16, 1440 to a turn, to radians in [0, 2pi) */
+/* The game's Ang16 (1440 to a turn, 0 facing south, 360 east, 720 north: it
+ * faces (sin a, +cos a)) to the heading above, pi - a, in [0, 2pi): Ang16 0 is
+ * pi, 360 pi/2, 720 0, 1080 3pi/2. Used for the ped's [ped+0x168]+0x40 and a
+ * sprite's +0x00 (a car's). */
+float v3d_heading_of_ang16(uint16_t a);
 
 #endif

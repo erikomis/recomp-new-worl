@@ -1051,7 +1051,16 @@ target of the game's aux camera. A jump of 3 blocks or more (respawn, a new
 target, a new level) is not smoothed: it snaps, and says so (`[3d] camera
 snapped`). Its collision ray starts at head height over the target, and the
 eye never goes below that: with a wall right behind, the camera comes in over
-the player and looks down at them.
+the player and looks down at them. Behind is taken from the game's heading,
+an Ang16 (1440 to a turn: the ped's `[ped+0x168]+0x40`, a car's sprite
+`+0x00`), which faces (sin a, cos a) with y south: 0 is south, 360 east, 720
+north, 1080 west (its sine and cosine tables, built at `0x0040F390` and
+`0x0040E6B0`, and its polar step `sub_0041E210`, which makes (r sin a,
+r cos a)). The camera's own heading is 0 north and clockwise, so it takes
+π − a (`v3d_heading_of_ang16`). Until 10 December 2026 it took a itself,
+which is right east and west but turned north and south round: the camera
+sat in front of a player going north or south, looking back at them
+(`work/camfix/`).
 
 **How far it sees.** While the 3D view draws, the game's render rectangle is
 widened 4 times about its centre (F = 4) for the frame's draw and put back
@@ -1162,7 +1171,8 @@ earlier measurements are in the audit:
 
 **Levers.** `GTA2_3D_CHECK=topdown` (`GTA2_3D_TOPDOWN_DUMP=DIR`,
 `GTA2_3D_TOPDOWN_DUMP_AT=a,b` write the pictures), `GTA2_3D_NO_TILES=1`,
-`GTA2_3D_RECT_F=N` (1 to 8), `GTA2_3D_CAM_LOG=1` (the camera every frame),
+`GTA2_3D_RECT_F=N` (1 to 8), `GTA2_3D_CAM_LOG=1` (the camera every frame: eye,
+target, and the target's Ang16 with the heading and yaw it became),
 `GTA2_3D_ARROW_LOG=1` (the manager's arrows and their targets).
 
 ## Why MGL works here

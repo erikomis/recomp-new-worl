@@ -182,11 +182,62 @@ static void test_snap_reported(void) {
           c.eye[0], c.eye[1], s.eye[0], s.eye[1]);
 }
 
+/* The game's way for an Ang16 a: (sin a, +cos a), y south. Its polar step
+ * sub_0041E210 makes (r sin a, r cos a) from the tables of sin and cos of
+ * i * 2pi/1440 (0x5D3938, 0x5D6718); the tick logs agree (work/camfix): a walk
+ * at 720 goes north, at 372 east, and the car at 0 drives south. */
+static void game_way(int a, float f[2]) {
+    float r = (float)a * 2 * PI / 1440;
+    f[0] = sinf(r); f[1] = cosf(r);
+}
+
 static void test_ang16(void) {
-    CHECK(v3d_heading_of_ang16(0) == 0, "0");
-    CHECK(near_(v3d_heading_of_ang16(360), PI / 2, 1e-5f), "360");
-    CHECK(near_(v3d_heading_of_ang16(720), PI, 1e-5f), "720");
-    CHECK(near_(v3d_heading_of_ang16(1440), 0, 1e-5f), "1440");
+    CHECK(near_(v3d_heading_of_ang16(0), PI, 1e-5f), "0, south: %g", v3d_heading_of_ang16(0));
+    CHECK(near_(v3d_heading_of_ang16(360), PI / 2, 1e-5f), "360, east: %g", v3d_heading_of_ang16(360));
+    CHECK(v3d_heading_of_ang16(720) == 0, "720, north: %g", v3d_heading_of_ang16(720));
+    CHECK(near_(v3d_heading_of_ang16(1080), 3 * PI / 2, 1e-5f), "1080, west: %g", v3d_heading_of_ang16(1080));
+    CHECK(near_(v3d_heading_of_ang16(1440), PI, 1e-5f), "1440, a turn: %g", v3d_heading_of_ang16(1440));
+    for (int a = 0; a < 2 * 1440; a += 5) {             /* every 5, past a turn */
+        float h = v3d_heading_of_ang16((uint16_t)a), f[2];
+        game_way(a, f);
+        CHECK(h >= 0 && h < 2 * PI, "Ang16 %d: heading %g out of [0, 2pi)", a, h);
+        CHECK(near_(sinf(h), f[0], 1e-4f) && near_(-cosf(h), f[1], 1e-4f), "Ang16 %d: heading %g faces %g %g, the game %g %g",
+              a, h, sinf(h), -cosf(h), f[0], f[1]);
+    }
+    /* a turn to the right (the walk's right*8: Ang16 720 down to 372) turns the heading clockwise, up */
+    CHECK(remainderf(v3d_heading_of_ang16(700) - v3d_heading_of_ang16(720), 2 * PI) > 0, "right turn not clockwise");
+}
+
+/* The eye trails the target on every heading the game gives: for Ang16 a, on
+ * foot and in a car, the settled eye is behind the target along the game's way
+ * (sin a, cos a), not beside it, and the look point ahead; and walking that
+ * way frame by frame, eased, it stays behind. */
+static void test_behind_every_ang16(void) {
+    for (int car = 0; car < 2; car++) {
+        for (int a = 0; a < 1440; a += 45) {
+            v3d_cam_t c; v3d_target_t t = { 10, 10, 2, v3d_heading_of_ang16((uint16_t)a), car ? 5.0f : 0, car };
+            float f[2];
+            game_way(a, f);
+            settle(&c, &t, NULL, NULL);
+            float ex = c.eye[0] - t.x, ey = c.eye[1] - t.y;
+            float along = ex * f[0] + ey * f[1], side = -ex * f[1] + ey * f[0];
+            float ahead = (c.look[0] - t.x) * f[0] + (c.look[1] - t.y) * f[1];
+            CHECK(along < -3.9f && fabsf(side) < 1e-3f && ahead > 0.9f, "%s, Ang16 %d: eye %g along the way, %g aside; look %g ahead",
+                  car ? "car" : "on foot", a, along, side, ahead);
+        }
+    }
+    for (int a = 0; a < 1440; a += 360) {               /* south, east, north, west */
+        v3d_cam_t c; v3d_target_t t = { 10, 10, 2, v3d_heading_of_ang16((uint16_t)a), 0, 0 };
+        float f[2];
+        game_way(a, f);
+        settle(&c, &t, NULL, NULL);
+        for (int i = 0; i < 120; i++) {                 /* 4 s at a tick's step, 1/16 block, as the walk logs */
+            t.x += f[0] / 16, t.y += f[1] / 16;
+            v3d_cam_update(&c, &t, 1.0 / 30, NULL, NULL);
+            float along = (c.eye[0] - t.x) * f[0] + (c.eye[1] - t.y) * f[1];
+            if (!(along < -3.5f)) { CHECK(0, "walking at Ang16 %d, frame %d: eye %g along the way", a, i, along); break; }
+        }
+    }
 }
 
 /* clip-space (x/w, y/w, z/w) of a world point */
@@ -206,25 +257,37 @@ static void test_matrices(void) {
     CHECK(near_(o[0], 0, 1e-4f) && near_(o[1], 0, 1e-4f) && o[2] > 0 && o[2] < 1, "look -> %g %g %g", o[0], o[1], o[2]);
 }
 
+/* Nothing mirrored: on each of the game's four ways (Ang16 0 south, 360 east,
+ * 720 north, 1080 west) the ground to the right of the travel (the way turned
+ * clockwise seen from above, y south: (-fy, fx)) is right in the picture, the
+ * left left, and up up. The way is the game's, not the camera's own heading:
+ * with Ang16 0 taken as north this fails on north-south travel. */
 static void test_no_mirror(void) {
+    static const char *name[4] = { "south", "east", "north", "west" };
     float V[16], P[16], o[3], p[3];
-    for (int k = 0; k < 2; k++) {                       /* facing north, then east */
-        v3d_cam_t c; v3d_target_t t = { 10, 10, 2, k ? PI / 2 : 0, 0, 0 };
+    for (int k = 0; k < 4; k++) {
+        v3d_cam_t c; v3d_target_t t = { 10, 10, 2, v3d_heading_of_ang16((uint16_t)(k * 360)), 0, 0 };
+        float f[2];
+        game_way(k * 360, f);
         settle(&c, &t, NULL, NULL);
         v3d_cam_matrices(&c, 1.5f, 60, V, P);
-        /* the right-hand side: east when facing north, south when facing east */
-        p[0] = c.look[0] + (k ? 0 : 1); p[1] = c.look[1] + (k ? 1 : 0); p[2] = c.look[2];
+        for (int s = -1; s <= 1; s += 2) {
+            p[0] = c.look[0] - s * f[1]; p[1] = c.look[1] + s * f[0]; p[2] = c.look[2];
+            project(V, P, p, o);
+            CHECK(s * o[0] > 0, "travelling %s: the %s-hand point at x %g", name[k], s > 0 ? "right" : "left", o[0]);
+        }
+        p[0] = c.look[0] + f[0]; p[1] = c.look[1] + f[1]; p[2] = c.look[2];   /* ahead: further off, up the picture */
         project(V, P, p, o);
-        CHECK(o[0] > 0, "facing %s: right-hand point x %g", k ? "east" : "north", o[0]);
+        CHECK(o[1] > 0 && o[2] > 0 && o[2] < 1, "travelling %s: the point ahead at y %g z %g", name[k], o[1], o[2]);
         p[0] = c.look[0]; p[1] = c.look[1]; p[2] = c.look[2] + 1;
         project(V, P, p, o);
-        CHECK(o[1] > 0, "facing %s: point above y %g", k ? "east" : "north", o[1]);
+        CHECK(o[1] > 0, "travelling %s: point above y %g", name[k], o[1]);
     }
 }
 
 int main(void) {
     test_behind_on_foot(); test_car_speed_distance(); test_jump_snaps(); test_smooth_small_move(); test_yaw_wrap(); test_framerate_independent(); test_wall_appears();
-    test_collision(); test_ang16(); test_matrices(); test_no_mirror(); test_wall_right_behind(); test_snap_reported();
+    test_collision(); test_ang16(); test_behind_every_ang16(); test_matrices(); test_no_mirror(); test_wall_right_behind(); test_snap_reported();
     test_dt0_holds(); test_dt0_collides();
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     puts("gta2_view3d_cam: all passed");
