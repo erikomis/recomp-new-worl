@@ -147,6 +147,10 @@ def main():
     parser.add_argument("--light-check", action="store_true", help="check the per-pixel formula against d3ddll's corners")
     parser.add_argument("--widescreen", action="store_true",
                         help="Hor+ on screens wider than 4:3 (changes the view the game's logic tests)")
+    parser.add_argument("--cars3d", choices=("gta3", "boxes"),
+                        help="the 3D view's cars: the GTA III models or boxes (an ini beside the session's binary)")
+    parser.add_argument("--cars3d-dir", type=Path,
+                        help="the GTA III models' folder (default: gta3-cars beside --binary, if it is there)")
     parser.add_argument("--eager-locks", action="store_true",
                         help="read GPU pixels back at every DirectDraw lock (the earlier behaviour), for comparison")
     args = parser.parse_args()
@@ -198,6 +202,13 @@ def main():
     session_host.mkdir()
     session_binary = session_host / binary.name
     shutil.copy2(binary, session_binary)
+    # The 3D view's GTA III cars (src/macos/gta2_view3d_cars.h): the table beside the binary, and an ini naming
+    # the models' folder (the user's own converted disc, never copied) and the option, when asked or present.
+    if (binary.parent / "gta2-gta3-cars.txt").is_file():
+        shutil.copy2(binary.parent / "gta2-gta3-cars.txt", session_host / "gta2-gta3-cars.txt")
+    cars_dir = args.cars3d_dir.resolve() if args.cars3d_dir else binary.parent / "gta3-cars"
+    if args.cars3d or args.cars3d_dir or cars_dir.is_dir():
+        (session_host / "gta2-macos.ini").write_text("[game]\ncars3d=%s\ncars3d_dir=%s\n" % (args.cars3d or "gta3", cars_dir))
     binary_hash = hashlib.sha256(session_binary.read_bytes()).hexdigest()
     def player_hashes(root):
         return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()

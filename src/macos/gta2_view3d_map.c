@@ -66,6 +66,51 @@ const uint8_t *v3d_block(const v3d_dmap_t *m, int x, int y, int z) {
     return m->blocks + 12 * (size_t)b;
 }
 
+/* ---- slopes ---- */
+
+/* INFERRED heights (the spec gives no numbers): 26 degrees in two steps, low
+ * 0->0.5 and high 0.5->1; 7 degrees in eight steps, step k k/8->(k+1)/8; 45
+ * degrees 0->1. "Up" has its high edge toward -y (north), "down" +y, "left"
+ * -x, "right" +x. The low edge gets lo, the high edge hi. */
+int v3d_slope(int code, float *lo, float *hi) {
+    int dir;
+    if (code < 1 || code > 44) return -1;
+    if (code <= 8)       { dir = (code - 1) / 2; *lo = 0.5f * ((code - 1) & 1); *hi = *lo + 0.5f; }
+    else if (code <= 40) { dir = (code - 9) / 8; int k = (code - 9) % 8; *lo = k / 8.0f; *hi = (k + 1) / 8.0f; }
+    else                 { dir = code - 41; *lo = 0; *hi = 1; }
+    return dir;
+}
+
+/* A slope's lid height above its block's floor at fx, fy (0..1 in the block). */
+static float slope_at(int code, float fx, float fy) {
+    float lo, hi;
+    int dir = v3d_slope(code, &lo, &hi);
+    float t = dir == 0 ? 1 - fy : dir == 1 ? fy : dir == 2 ? 1 - fx : fx;   /* up, down, left, right: 1 at the high edge */
+    return lo + (hi - lo) * t;
+}
+
+/* The ground under x, y near z: the first block of ground type road,
+ * pavement or field (the type v3d_solid counts) from the level z + 0.5 is in
+ * down to two levels under z whose top is not above z + 0.5; that top: a
+ * slope's height there (1-44), else the block's top. */
+int v3d_ground_z(const v3d_dmap_t *m, float x, float y, float z, float *out) {
+    if (!m || !(x >= 0 && y >= 0 && x < 256 && y < 256)) return -1;
+    int top = (int)floorf(z + 0.5f), bottom = (int)floorf(z) - 2;
+    if (top > 7) top = 7;
+    if (bottom < 0) bottom = 0;
+    float fx = x - floorf(x), fy = y - floorf(y);
+    for (int lv = top; lv >= bottom; lv--) {
+        const uint8_t *b = v3d_block(m, (int)x, (int)y, lv);
+        if (!b || !(b[11] & 3)) continue;
+        int code = b[11] >> 2;
+        float h = (float)lv + (code >= 1 && code <= 44 ? slope_at(code, fx, fy) : 1.0f);
+        if (h > z + 0.5f) continue;                      /* a roof over the place, not its ground */
+        *out = h;
+        return 0;
+    }
+    return -1;
+}
+
 /* ---- faces ---- */
 
 enum { L, R, T, B };                                    /* a block's side words, in the file's order; kind = 1 + this */
@@ -241,13 +286,8 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
     if (code >= 62) code = 0;
 
     if (code >= 1 && code <= 44) {
-        /* INFERRED heights (the spec gives no numbers): 26 degrees in two steps, low 0->0.5 and high
-         * 0.5->1; 7 degrees in eight steps, step k k/8->(k+1)/8; 45 degrees 0->1. "Up" has its high
-         * edge toward -y (north), "down" +y, "left" -x, "right" +x. The low edge gets lo, the high edge hi. */
-        int dir; float lo, hi;
-        if (code <= 8)       { dir = (code - 1) / 2; lo = 0.5f * ((code - 1) & 1); hi = lo + 0.5f; }
-        else if (code <= 40) { dir = (code - 9) / 8; int k = (code - 9) % 8; lo = k / 8.0f; hi = (k + 1) / 8.0f; }
-        else                 { dir = code - 41; lo = 0; hi = 1; }
+        float lo, hi;                                   /* INFERRED heights: see v3d_slope */
+        int dir = v3d_slope(code, &lo, &hi);
         static const int HI[4][4] = { { 1, 1, 0, 0 }, { 0, 0, 1, 1 }, { 1, 0, 0, 1 }, { 0, 1, 1, 0 } };  /* up, down, left, right */
         for (int i = 0; i < 4; i++) h[i] = HI[dir][i] ? hi : lo;
     } else if (code >= 45 && code <= 48) mode = 1;
@@ -457,12 +497,7 @@ int v3d_solid(const v3d_dmap_t *m, float x, float y, float z) {
     int code = b[11] >> 2;
     if (b[11] & 3) {
         if (code < 1 || code > 44) return 1;
-        int dir; float lo, hi;                          /* the heights as block_faces infers them */
-        if (code <= 8)       { dir = (code - 1) / 2; lo = 0.5f * ((code - 1) & 1); hi = lo + 0.5f; }
-        else if (code <= 40) { dir = (code - 9) / 8; int k = (code - 9) % 8; lo = k / 8.0f; hi = (k + 1) / 8.0f; }
-        else                 { dir = code - 41; lo = 0; hi = 1; }
-        float t = dir == 0 ? 1 - fy : dir == 1 ? fy : dir == 2 ? 1 - fx : fx;   /* up, down, left, right: 1 at the high edge */
-        return fz < lo + (hi - lo) * t;
+        return fz < slope_at(code, fx, fy);         /* the heights as block_faces infers them */
     }
     for (int e = 0; e < 4; e++) {
         unsigned w = rd16(b + 2 * e), o = rd16(b + 2 * (e ^ 1));

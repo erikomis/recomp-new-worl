@@ -1,0 +1,51 @@
+/*
+ * gta2_view3d_cars.h - GTA2 in 3D (mode A): the cars drawn with the user's
+ * own GTA III models (the cache tools/gta3_xbox_cars.py writes from their
+ * GTA III Xbox disc, read by gta2_cars3d.c), in place of mode A's boxes.
+ *
+ * The option is F10's "3D cars" and gta2-macos.ini's [game] cars3d=gta3|boxes
+ * (default gta3) with [game] cars3d_dir=PATH (default gta3-cars/ beside the
+ * ini; a relative path is taken from the ini's folder); gta_menu.c owns them.
+ * The table GTA2 car -> GTA III model is gta2-gta3-cars.txt in that folder if
+ * it has one, else beside the ini (CMake copies config/gta2-gta3-cars.txt
+ * there). With the option off, no folder, a broken folder or a car the
+ * table does not map, the car is mode A's box, and "[3d] cars: ..." says why
+ * once (a car without a model is counted in the 5 s line).
+ *
+ * Only what is drawn changes: the game's memory is read, never written.
+ */
+#ifndef GTA2_VIEW3D_CARS_H
+#define GTA2_VIEW3D_CARS_H
+
+#include <stdint.h>
+#include "gta2_view3d_map.h"
+
+/* A car as mode A captured it this frame. */
+typedef struct {
+    uint32_t car;            /* the car (guest pointer, [sprite+8]); its motion and extra are keyed by it */
+    int key;                 /* its key in the table (car_key in gta2_view3d.m), -1 none */
+    float corner[4][3];      /* the world corners of its image's part that shows: top-left, top-right, bottom-right, bottom-left */
+    float shade[3];          /* the game's light of the car (its sprite's vertex colour) */
+    float alpha;             /* 1, or less while it fades out at the view's edge */
+    uint8_t roof[3];         /* its image's commonest colour (v3d_roof_rgb) ... */
+    int roof_ok;             /* ...if its texels were at hand */
+} v3d_car_t;
+
+void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if the option says gta3 */
+void gta2_view3d_cars_exit(void);       /* gta2_main.c's exit (any thread): everything freed on the drawing thread, else left to _exit */
+
+#ifdef __OBJC__
+#import <Metal/Metal.h>
+/* Once a pass, before its cars: the option followed (the cache read or freed
+ * here, on the drawing thread), the frame's uniforms (mode A's U, bytes),
+ * its view matrix (column-major; the camera's right and up for the env map),
+ * the game time (s) the picture shows and the map. 1: models may be drawn. */
+int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, const float view[16], double game_t,
+                           const v3d_dmap_t *map);
+/* 1: drawn with its model (its solid parts now, its see-through ones at
+ * gta2_view3d_cars_end); 0: the caller draws the box. */
+int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> enc, const v3d_car_t *car);
+void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> enc);   /* the see-through parts, far first; the 5 s line */
+#endif
+
+#endif

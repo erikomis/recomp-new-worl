@@ -39,7 +39,7 @@
 #ifndef GTA2_VIEW3D_SHADERS_METAL_H
 #define GTA2_VIEW3D_SHADERS_METAL_H
 
-static const char *k_v3d_src =
+static const char *k_v3d_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 "struct V { packed_float3 p; packed_float2 uv; uint info; };\n"
@@ -169,6 +169,59 @@ static const char *k_v3d_src =
 "    atomic_fetch_add_explicit(&q[2], uint(dot(s.rgb, w) * 255.0f + 0.5f), memory_order_relaxed);\n"
 "    atomic_fetch_add_explicit(&q[3], uint(dot(x, w) * 255.0f + 0.5f), memory_order_relaxed);\n"
 "    atomic_fetch_add_explicit(&q[4], uint(dot(y, w) * 255.0f + 0.5f), memory_order_relaxed);\n"
+"}\n";
+
+/* GTA III's cars (gta2_view3d_cars.m), a library of their own. A vertex is
+ * the cache's (gta2_cars3d.h's g3c_vertex_t: place, normal, uv, prelight,
+ * 36 bytes), already in its model's space. U is the city's (buffer 1 of the
+ * vertex, 0 of the fragment stage); CD the draw's (buffer 2, 1): the model
+ * to world matrix, the material's colour (the paint put in), the game's light
+ * of the car (rgb) and its alpha, the sun's direction, light: x ambient, y
+ * the sun, z textured, w the env map's strength; cam: the camera's right and
+ * up (the env map's axes, as GTA III's MatFX env map follows the view);
+ * misc.x 1: the fade's alpha cuts by an ordered dither (the solid pass).
+ * Lit as RenderWare lights a vehicle: prelight + ambient + the sun on the
+ * normal, times the material and its texture, plus the env map, then the
+ * game's light of the car, then the city's fog. */
+static const char *k_v3d_cars_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+"struct CV { packed_float3 p; packed_float3 n; packed_float2 uv; uchar4 pre; };\n"
+"struct CD { float4x4 m; float4 col; float4 shade; float4 sun; float4 light; float4 camx; float4 camy; float4 misc; };\n"
+"struct CO { float4 pos [[position]]; float2 uv; float3 n; float3 pre; float3 vd; float dist; };\n"
+"vertex CO v3d_car_vs(uint vid [[vertex_id]], const device CV *v [[buffer(0)]], constant U &u [[buffer(1)]],\n"
+"                     constant CD &d [[buffer(2)]]) {\n"
+"    CV a = v[vid];\n"
+"    float4 w = d.m * float4(float3(a.p), 1);\n"
+"    CO o; o.pos = u.vp * w; o.uv = float2(a.uv);\n"
+"    o.n = (d.m * float4(float3(a.n), 0)).xyz;\n"
+"    o.pre = float3(a.pre.rgb) / 255.0f;\n"
+"    o.vd = w.xyz - u.eye.xyz; o.dist = length(o.vd);\n"
+"    return o;\n"
+"}\n"
+"fragment float4 v3d_car_fs(CO in [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> env [[texture(1)]],\n"
+"                           sampler s [[sampler(0)]], constant U &u [[buffer(0)]], constant CD &d [[buffer(1)]]) {\n"
+"    float4 c = d.col;\n"
+"    if (d.light.z > 0) c *= t.sample(s, in.uv);\n"
+"    float3 n = normalize(in.n);\n"
+"    if (dot(n, in.vd) > 0) n = -n;\n"
+"    float3 lit = in.pre + d.light.x + d.light.y * max(dot(n, d.sun.xyz), 0.0f);\n"
+"    float3 rgb = c.rgb * lit;\n"
+"    if (d.light.w > 0) {\n"
+"        float2 e = float2(dot(n, d.camx.xyz), -dot(n, d.camy.xyz)) * 0.5f + 0.5f;\n"
+"        rgb += env.sample(s, e).rgb * d.light.w;\n"
+"    }\n"
+"    rgb *= d.shade.rgb;\n"
+"    float a = c.a * d.shade.a;\n"
+"    if (d.misc.x > 0) {\n"
+"        const float bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };\n"
+"        uint2 q = uint2(in.pos.xy) & 3u;\n"
+"        if (d.shade.a * 16.0f <= bayer[q.y * 4u + q.x] + 0.5f) discard_fragment();\n"
+"        a = 1;\n"
+"    }\n"
+"    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
+"    return float4(rgb, a);\n"
 "}\n";
 
 #endif

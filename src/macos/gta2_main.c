@@ -316,6 +316,8 @@ extern int g_gta2_3d_want;               /* gta_menu.c: the 3D view wanted (gta2
 void gta2_view3d_toggle(void);           /* ...F9 */
 void gta2_view3d_shutdown(void);
 void gta2_view3d_forget(struct surf *s);
+void gta2_view3d_cars_start(void), gta2_view3d_cars_exit(void);   /* gta2_view3d_cars.m */
+void gta_menu_gta2_toggle_cars3d(void);                          /* gta_menu.c */
 static int cli_3d;
 extern int g_gta2_fps;                   /* gta2_fps.c */
 static int g_preset_arg = -1;            /* --preset; else GTA2_PRESET, else F10's Picture */
@@ -445,6 +447,7 @@ static void capture_presented(const uint8_t *px, int w, int h, int pitch, int bp
 static void gta2_on_exit(int code) {
     (void)code;
     gta2_view3d_shutdown();
+    gta2_view3d_cars_exit();                 /* freed if this is the drawing thread, else left to _exit too */
 }
 
 static void *quit_grace(void *arg) {
@@ -498,6 +501,7 @@ static void host_command(const char *cmd) {
     if (!strcasecmp(cmd, "fullscreen")) g_win_req = 1;
     else if (!strcasecmp(cmd, "windowed")) g_win_req = 2;
     else if (sscanf(cmd, "size=%dx%d", &w, &h) == 2 && w >= 320 && h >= 240) g_win_req_w = w, g_win_req_h = h, g_win_req = 3;
+    else if (!strcasecmp(cmd, "cars3d")) gta_menu_gta2_toggle_cars3d();   /* F10's "3D cars", from a key script */
     else if (!strcasecmp(cmd, "3d")) atomic_fetch_add(&g_3d_req, 1);   /* F9, from a key script's thread: done in the pump, as F9 itself */
     else fprintf(stderr, "[window] no host command '%s'\n", cmd);
 }
@@ -748,6 +752,7 @@ int main(int argc, char **argv) {
         else if (e) fprintf(stderr, "[3d] GTA2_3D=%s is not 0 or 1; ignored\n", e);
         if (cli_3d) g_gta2_3d_want = 1;
     }
+    gta2_view3d_cars_start();            /* 3D on and [game] cars3d=gta3: the GTA III models read now (else at F9) */
     if (g_res_w) g_rm.res_w = g_res_w, g_rm.res_h = g_res_h;   /* --res wins, this run */
     if (g_rm.res_w > GTA2_MAX_RES || g_rm.res_h > GTA2_MAX_RES || g_rm.res_w < 640 || g_rm.res_h < 480)
         g_rm.res_w = 1920, g_rm.res_h = 1080;

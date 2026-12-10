@@ -24,7 +24,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -46,6 +46,7 @@ static int g_wide;                      /* GTA2: Hor+ widescreen, for the next s
 static int g_gta2;                     /* GTA2's menu: its own ini, no remaster view */
 int g_gta2_3d_want;                    /* GTA2 in 3D: 0 off, 1 on (--3d / ini / menu / F9); the menu owns it, as it does the other GTA2 options, so GTA1 links without gta2_view3d.m and never reads it */
 void gta_menu_save(void);
+static void save_all(void);
 void gta_menu_gta2_toggle_3d(void) {     /* F9, from the menu or a key script */
     g_gta2_3d_want = !g_gta2_3d_want;
     fprintf(stderr, "[3d] %s\n", g_gta2_3d_want ? "on" : "off");
@@ -129,6 +130,11 @@ static const int k_gview[] = { 100, 115, 130, 150 };
 static int g_gview = 100;
 static hle_menu_item_t g_gviewm[4];
 static hle_menu_item_t g_3dm[2];
+/* GTA2 in 3D: the cars drawn with the user's GTA III models (gta2_view3d_cars.m) or as boxes, at once;
+ * the models' folder (the converter's output), gta3-cars/ beside the ini unless the ini says. */
+static int g_cars3d = 1;
+static char g_cars3d_dir[PATH_MAX];
+static hle_menu_item_t g_cars3dm[2];
 static char g_gview_label[4][32];
 int gta_menu_gta2_view(void) { return g_gta2 ? g_gview : 100; }
 void gta_menu_gta2_set_view(int pct) { if (pct >= 100 && pct <= 150) g_gview = pct; }   /* --view too: any step */
@@ -137,6 +143,29 @@ static char g_fps_label[3][24];
 static char g_res_label[NRES][40], g_view_label[5][24];
 
 /* ---- the ini (gta-macos.ini beside the program) ------------------------ */
+
+/* The ini's folder; NULL without one. */
+const char *gta_menu_gta2_dir(char *buf, size_t n) {
+    if (!g_ini[0] || !n) return NULL;
+    snprintf(buf, n, "%s", g_ini);
+    char *slash = strrchr(buf, '/');
+    if (slash) *slash = 0;
+    else snprintf(buf, n, ".");
+    return buf;
+}
+int gta_menu_gta2_cars3d(void) { return g_gta2 && g_cars3d; }
+void gta_menu_gta2_toggle_cars3d(void) {   /* the "3D cars" item flipped from a key script (host-cars3d), as the menu would */
+    g_cars3d = !g_cars3d;
+    save_all();
+}
+/* The GTA III models' folder: [game] cars3d_dir (from the ini's folder when relative), else gta3-cars beside the ini. */
+const char *gta_menu_gta2_cars3d_dir(char *buf, size_t n) {
+    char dir[PATH_MAX];
+    if (g_cars3d_dir[0] == '/') { snprintf(buf, n, "%s", g_cars3d_dir); return buf; }
+    if (!gta_menu_gta2_dir(dir, sizeof dir)) return NULL;
+    snprintf(buf, n, "%s/%s", dir, g_cars3d_dir[0] ? g_cars3d_dir : "gta3-cars");
+    return buf;
+}
 
 static int ini_get(const char *sec, const char *key, char *out, size_t n) {
     FILE *f = g_ini[0] ? fopen(g_ini, "r") : NULL;
@@ -209,6 +238,7 @@ static void save_all(void) {
     ini_set("sound", "mute", g_muted ? "1" : "0");
     if (g_gta2) ini_set("game", "widescreen", g_wide ? "1" : "0");
     if (g_gta2) ini_set("game", "mode3d", g_gta2_3d_want ? "on" : "off");
+    if (g_gta2) ini_set("game", "cars3d", g_cars3d ? "gta3" : "boxes");
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_gview); ini_set("game", "camera", v); }
     snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v);
     ini_set("present", "picture", k_pic[g_pic]);
@@ -249,6 +279,7 @@ static void menu_chosen(int id) {
     else if (id >= ID_VIEW && id < ID_VIEW + 5) g_rm.view = k_views[id - ID_VIEW];
     else if (id == ID_WIDE) g_wide = !g_wide;
     else if (id == ID_3D || id == ID_3D + 1) g_gta2_3d_want = id - ID_3D;
+    else if (id == ID_CARS3D || id == ID_CARS3D + 1) g_cars3d = id - ID_CARS3D == 0;
     else if (id >= ID_GVIEW && id < ID_GVIEW + 4) g_gview = k_gview[id - ID_GVIEW];
     else if (id >= ID_FPS && id < ID_FPS + 3) g_fps = k_fps[id - ID_FPS];
     else if (id >= ID_PIC && id < ID_PIC + 3) g_pic = id - ID_PIC;
@@ -358,6 +389,10 @@ static void menu_open(void) {
         g_3dm[1].label = "On", g_3dm[1].id = ID_3D + 1, g_3dm[1].checked = g_gta2_3d_want;
         g_main[n].label = "3D view"; g_main[n].hint = "F9";   /* the city seen from behind the player, on the GPU */
         g_main[n].sub = g_3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+        g_cars3dm[0].label = "GTA III models", g_cars3dm[0].id = ID_CARS3D, g_cars3dm[0].checked = g_cars3d;
+        g_cars3dm[1].label = "Boxes", g_cars3dm[1].id = ID_CARS3D + 1, g_cars3dm[1].checked = !g_cars3d;
+        g_main[n].label = "3D cars"; g_main[n].hint = "with the 3D view";   /* the cars from your own GTA III disc, converted */
+        g_main[n].sub = g_cars3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
         for (int k = 0; k < 4; k++) {   /* more of the city around the player; like Widescreen, more counts as on screen */
             snprintf(g_gview_label[k], sizeof g_gview_label[k], k ? "%d%%" : "%d%% (original)", k_gview[k]);
             g_gviewm[k].label = g_gview_label[k], g_gviewm[k].id = ID_GVIEW + k, g_gviewm[k].checked = g_gview == k_gview[k];
@@ -428,6 +463,8 @@ void gta_menu_start(void) {
         }
         if (g_gta2 && ini_get("game", "widescreen", v, sizeof v)) g_wide = !strcmp(v, "1");
         if (g_gta2 && ini_get("game", "mode3d", v, sizeof v)) g_gta2_3d_want = !strcasecmp(v, "on");
+        if (g_gta2 && ini_get("game", "cars3d", v, sizeof v)) g_cars3d = strcasecmp(v, "boxes") != 0;
+        if (g_gta2) ini_get("game", "cars3d_dir", g_cars3d_dir, sizeof g_cars3d_dir);
         if (g_gta2 && ini_get("game", "camera", v, sizeof v)) gta_menu_gta2_set_view(atoi(v));
         if (g_gta2 && ini_get("present", "fxaa", v, sizeof v)) g_aa = !strcmp(v, "1");   /* the older key */
         if (ini_get("present", "aa", v, sizeof v))

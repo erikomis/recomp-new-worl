@@ -158,6 +158,8 @@ if(APPLE)
             src/macos/gta2_view3d_live.c
             src/macos/gta2_view3d_arrow.c
             src/macos/gta2_view3d_tiles.c
+            src/macos/gta2_view3d_carfit.c
+            src/macos/gta2_view3d_cars.m
             src/macos/gta2_cars3d.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
@@ -197,8 +199,10 @@ if(APPLE)
         # Its build-local copy keeps flips on the GPU (gta2_present_hle.m).
         # These files manage their own memory (no ARC).
         set_source_files_properties(${GTA2_HLE_METAL} src/macos/gta2_metal_present.m
-            src/macos/gta2_present_hle.m src/macos/gta2_smaa.m src/macos/gta2_view3d.m
+            src/macos/gta2_present_hle.m src/macos/gta2_smaa.m src/macos/gta2_view3d.m src/macos/gta2_view3d_cars.m
             PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
+        # The GTA2 -> GTA III cars table beside the program (and its ini), where gta2_view3d_cars.m reads it.
+        configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-cars.txt" COPYONLY)
         set_target_properties(gta2 PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
             OUTPUT_NAME gta2)
@@ -283,6 +287,14 @@ if(APPLE)
             set_tests_properties(gta2_cars3d_fixture_write PROPERTIES FIXTURES_SETUP cars3d_fixture)
             set_tests_properties(gta2_cars3d PROPERTIES FIXTURES_REQUIRED cars3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
+            # GTA III cars in GTA2's 3D view: the per-car maths and the map's slope and ground helpers. Pure C, under ASan/UBSan.
+            add_executable(gta2_view3d_carfit_test tests/gta2_view3d_carfit_test.c src/macos/gta2_view3d_carfit.c
+                src/macos/gta2_view3d_map.c src/macos/gta2_cars3d.c)
+            target_include_directories(gta2_view3d_carfit_test PRIVATE src/macos)
+            target_compile_options(gta2_view3d_carfit_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_view3d_carfit_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_view3d_carfit_test PRIVATE m)
+            add_test(NAME gta2_view3d_carfit COMMAND gta2_view3d_carfit_test)
             # GTA2 in 3D's live camera target and widened render rectangle: pure C.
             add_executable(gta2_view3d_live_test tests/gta2_view3d_live_test.c src/macos/gta2_view3d_live.c src/macos/gta2_view3d_cam.c)
             target_include_directories(gta2_view3d_live_test PRIVATE src/macos)

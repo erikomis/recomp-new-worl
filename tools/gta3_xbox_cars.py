@@ -46,7 +46,9 @@ is the primary colour, 255,0,175 the secondary.
 
 Textures are looked up by name, ignoring case: a car's own .txd, then
 generic.txd; a wheel's in wheels.txd, then generic.txd. Only the textures
-the kept parts use are stored, each once.
+the kept parts use are stored, each once, and GTA III's vehicle env map:
+"reflection01" of models/particle.txd (re3's CVehicleModelInfo takes it
+from there), under its own name, when the disc has it (the summary says).
 
 A bad image (not XDVDFS, a missing file, a damaged LZO block or RenderWare
 chunk) stops the conversion with one line naming the problem and exit code
@@ -68,6 +70,7 @@ PROG = "gta3_xbox_cars"
 IDENTITY = ((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0))
 DROPPED_PARTS = ("_dam", "_lo", "_vlo")
 LIGHT_DUMMIES = ("headlights", "taillights")
+ENV_MAP = "reflection01"            # the cars' env map, in particle.txd (lower case: the dicts' keys)
 CARCOLS_SECTIONS = ("col", "car")
 MAX_COLOUR_PAIRS = 8                # GTA III reads at most 16 indices a line
 CACHE_FILE = re.compile(r"^(index\.txt|textures\.bin|[^/]+\.g3m)$")
@@ -287,6 +290,20 @@ def read_dict(data, name):
     return {t.name.lower(): t for t in txd.read_txd(data, name)}
 
 
+def env_map(disc, textures):
+    """GTA III's vehicle env map, "reflection01" of models/particle.txd (re3's
+    CVehicleModelInfo loads it from there by name for the cars' env-mapped
+    materials), stored in textures.bin under its own name like any texture.
+    Returns what the summary says of it."""
+    if not any(p.lower() == "models/particle.txd" for p, _ in disc.list()):
+        return "none (no models/particle.txd)"
+    particle = read_dict(disc.read("models/particle.txd"), "particle.txd")
+    if ENV_MAP not in particle:
+        return "none (no %s in particle.txd)" % ENV_MAP
+    textures.index(ENV_MAP, (particle,), "env map")
+    return "%s from particle.txd" % particle[ENV_MAP].name
+
+
 def convert_into(iso, folder):
     """Writes the cache into the empty folder; returns the summary lines."""
     with xdvdfs.Disc(iso) as disc:
@@ -330,6 +347,8 @@ def convert_into(iso, folder):
                 if wheel not in wheels:
                     wheels.append(wheel)
 
+            env = env_map(disc, textures)
+
             wheel_files = []
             if wheels:
                 wclump = rw.read_clump(disc.read("models/Generic/wheels.DFF"), "wheels.DFF")
@@ -343,7 +362,8 @@ def convert_into(iso, folder):
         cache.write_index(os.path.join(folder, "index.txt"), sha, done, wheel_files)
 
     lines = ["converted %d cars, %d wheels, %d textures; skipped: %s"
-             % (len(done), len(wheel_files), writer.count, ", ".join(skipped) or "none")]
+             % (len(done), len(wheel_files), writer.count, ", ".join(skipped) or "none"),
+             "env map: " + env]
     if textures.missing:
         by_model = {}
         for model, name in textures.missing:

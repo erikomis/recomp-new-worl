@@ -1,0 +1,611 @@
+/*
+ * gta2_view3d_cars.m - GTA2 in 3D (mode A): the cars drawn with the user's
+ * own GTA III models. See gta2_view3d_cars.h.
+ *
+ * What is drawn, "as close to GTA III as the data allows" (the spec's
+ * decisions 3-10):
+ *  - the model is fitted to the GTA2 car: scaled so that its length is the
+ *    length of the car's image's part that shows (times the table's scale),
+ *    on its centre, turned to the car's heading (the image's top is the
+ *    car's front; plus half a turn if the table says flip), pitched by the
+ *    ground's slope under it (v3d_car_pitch), its wheels' bottom on the
+ *    car's z (gta2_view3d_carfit.h);
+ *  - its parts are the cache's, all but the extras: GTA III shows one
+ *    extraN of a model, here the car's (v3d_car_extra);
+ *  - the paint: the model's carcols.dat pair whose primary is nearest the
+ *    commonest colour of the GTA2 car's image (g3c_pick_colour), on the
+ *    materials GTA III paints (60,255,0 primary, 255,0,175 secondary);
+ *  - the light: prelight + ambient + a fixed sun (-0.4, -0.3, 0.85) on the
+ *    normal, as RenderWare lights a vehicle, plus GTA III's vehicle env map
+ *    ("reflection01", which the converter takes from particle.txd) on the
+ *    env-mapped materials, then the game's light of the car (its sprite's
+ *    vertex colour, as mode A's box takes it) and the city's fog;
+ *  - the wheels: the model's wheel at each wheel_*_dummy, scaled by the
+ *    model's wheel scale, the left ones turned to face out, spinning with
+ *    the car's speed and the front ones steering with its yaw rate, both
+ *    measured from mode A's positions between frames, keyed by the car
+ *    (v3d_motion_note);
+ *  - the see-through materials (a material alpha under 255 or a texture
+ *    with alpha: GTA III's windows) after every car's solid ones, blended,
+ *    far first;
+ *  - a car fading out at the view's edge is cut by an ordered dither in its
+ *    solid parts, and its see-through ones take the fade's alpha;
+ *  - no lights: GTA III's coronas would need the car's lights or siren
+ *    state, and none was found readable (said once; see the report of
+ *    Task 6: the car's delta mask at [car+8], which sub_0044B0C0 compares at
+ *    0x0044B0C3, holds them, but which bit is which is the style's
+ *    convention, not anything the code names).
+ *
+ * Resources: the cache (CPU) is read at start (gta2_main.c) or when the
+ * option is turned on, and freed when it is turned off, all on the drawing
+ * thread but the start. A model's GPU buffers (its parts' vertices put into
+ * the model's space, and their indices) are made at its first draw and kept,
+ * by model, in g_gm; textures likewise, in g_tex, BC1/2/3 as Metal's BC
+ * formats. They go when the cache does. At exit (gta2_view3d_cars_exit) the
+ * drawing thread frees everything; another thread (quit_grace, the
+ * watchdog) only stops the drawing, the rest going with the process, as
+ * gta2_view3d.m does with its own objects.
+ */
+#import <Metal/Metal.h>
+#include <limits.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include "win32hle.h"
+#include "gta2_cars3d.h"
+#include "gta2_view3d_carfit.h"
+#include "gta2_view3d.h"
+#include "gta2_view3d_cars.h"
+#include "gta2_view3d_shaders.metal.h"
+
+int gta_menu_gta2_cars3d(void);                                   /* gta_menu.c: 1 GTA III models, 0 boxes */
+const char *gta_menu_gta2_cars3d_dir(char *buf, size_t n);        /* ...the cache folder */
+const char *gta_menu_gta2_dir(char *buf, size_t n);               /* ...the ini's folder */
+
+#define PI_F 3.14159265358979f
+#define AMBIENT 0.55f
+#define SUN 0.6f
+#define ENV_STRENGTH 0.3f
+#define KEYS 512                                     /* keys with their model looked up once (models are bytes; the fallback is 256+) */
+#define MAX_TRANS 4096                               /* see-through draws a frame */
+
+typedef struct {
+    uint32_t first, count;                           /* in the model's index buffer */
+    uint32_t tex;
+    int16_t part;
+    uint8_t paint, env, trans;
+    float rgba[4];
+} item_t;
+typedef struct {
+    int state;                                       /* 0 not made, 1 made, -1 could not be */
+    id<MTLBuffer> vb, ib;
+    item_t *items;
+    int nitems;
+    int extra[G3C_MAX_WHEEL_POINTS];                 /* the parts named extraN */
+    int nextra;
+    int wheel;                                       /* the wheel model's index, -1 none */
+    float centre[3], radius;                         /* (a wheel model's) bbox centre and half its height */
+} gmodel_t;
+
+static g3c_cache_t g_c;
+static g3c_table_t g_t;
+static int g_open;                                   /* the cache and the table read */
+static int g_failed;                                 /* ...could not be, said; tried again once the option was off */
+static int g_want_said = -1;
+static int g_exit;                                   /* the process is leaving: nothing more is drawn */
+static pthread_t g_draw_thread;
+static int g_draw_thread_set;
+static gmodel_t *g_gm;
+static id<MTLTexture> *g_tex;
+static int8_t *g_tex_state;                          /* 0 not made, 1 made, -1 could not be */
+static int g_env = -1;                               /* the env map's texture, -1 none */
+static int g_keymodel[KEYS];                         /* -2 not looked up; -1 box; else the model */
+static id<MTLRenderPipelineState> g_pp_solid, g_pp_trans;
+static id<MTLDepthStencilState> g_ds_write, g_ds_test;
+static id<MTLSamplerState> g_smp;
+static id<MTLTexture> g_white;
+static int g_gpu;                                    /* 1 made, -1 could not be */
+static v3d_motions_t g_motion;
+
+/* The frame's state. */
+static int g_frame_ok;
+static uint8_t g_u[256];
+static size_t g_ulen;
+static float g_camx[4], g_camy[4];
+static double g_game_t;
+static const v3d_dmap_t *g_map;
+typedef struct { float d; int gm; float m[16]; float col[2][4]; float shade[4]; uint32_t first; } trans_t;
+static trans_t *g_trans;
+static int g_ntrans, g_trans_lost;
+
+/* The 5 s line's counts. */
+static uint32_t g_rep_t0;
+static uint64_t g_rep_frames, g_n_model, g_n_none, g_n_noentry, g_n_missing, g_n_nogpu, g_n_nokey;
+
+/* ---- the cache ---- */
+
+static void gpu_models_free(void) {
+    for (uint32_t i = 0; g_gm && i < g_c.nmodels; i++) {
+        [g_gm[i].vb release], [g_gm[i].ib release];
+        free(g_gm[i].items);
+    }
+    free(g_gm), g_gm = NULL;
+    for (uint32_t i = 0; g_tex && i < g_c.ntextures; i++) [g_tex[i] release];
+    free(g_tex), g_tex = NULL;
+    free(g_tex_state), g_tex_state = NULL;
+}
+
+static void cache_close(void) {
+    if (!g_open) return;
+    gpu_models_free();
+    g3c_table_free(&g_t);
+    g3c_close(&g_c);
+    g_open = 0, g_env = -1;
+    memset(&g_motion, 0, sizeof g_motion);
+}
+
+static int exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
+
+static void cache_open(void) {
+    char dir[PATH_MAX], idir[PATH_MAX], table[PATH_MAX], why[512];
+    if (!gta_menu_gta2_cars3d_dir(dir, sizeof dir)) {
+        fprintf(stderr, "[3d] cars: no folder for the GTA III models (no ini path); the cars are drawn as boxes\n");
+        g_failed = 1;
+        return;
+    }
+    snprintf(table, sizeof table, "%s/gta2-gta3-cars.txt", dir);
+    if (!exists(table) && gta_menu_gta2_dir(idir, sizeof idir)) snprintf(table, sizeof table, "%s/gta2-gta3-cars.txt", idir);
+    if (g3c_open(&g_c, dir, why, sizeof why) != 0) {
+        fprintf(stderr, "[3d] cars: %s; the cars are drawn as boxes (convert your own GTA III Xbox disc: "
+                "python3 tools/gta3_xbox_cars.py convert <iso> %s)\n", why, dir);
+        g_failed = 1;
+        return;
+    }
+    if (g3c_table_load(&g_t, table, why, sizeof why) != 0) {
+        fprintf(stderr, "[3d] cars: the table: %s; the cars are drawn as boxes\n", why);
+        g3c_close(&g_c);
+        g_failed = 1;
+        return;
+    }
+    g_gm = calloc(g_c.nmodels ? g_c.nmodels : 1, sizeof *g_gm);
+    g_tex = calloc(g_c.ntextures ? g_c.ntextures : 1, sizeof *g_tex);
+    g_tex_state = calloc(g_c.ntextures ? g_c.ntextures : 1, 1);
+    if (!g_gm || !g_tex || !g_tex_state) {
+        free(g_gm), free(g_tex), free(g_tex_state), g_gm = NULL, g_tex = NULL, g_tex_state = NULL;
+        g3c_table_free(&g_t), g3c_close(&g_c);
+        fprintf(stderr, "[3d] cars: no memory for the models' state; the cars are drawn as boxes\n");
+        g_failed = 1;
+        return;
+    }
+    for (int k = 0; k < KEYS; k++) g_keymodel[k] = -2;
+    g_env = -1;
+    for (uint32_t i = 0; i < g_c.ntextures; i++)
+        if (!strcasecmp(g_c.textures[i].name, "reflection01") || !strcasecmp(g_c.textures[i].name, "xvehicleenv128")) g_env = (int)i;
+    g_open = 1, g_failed = 0;
+    fprintf(stderr, "[3d] cars: GTA III models from %s: %u models, %u textures (disc %.12s...), env map %s; the table %s, %zu entries\n",
+            dir, g_c.nmodels, g_c.ntextures, g_c.sha256, g_env >= 0 ? g_c.textures[g_env].name : "none (paint without reflections)",
+            table, g_t.n);
+}
+
+void gta2_view3d_cars_start(void) {
+    if (!g_gta2_3d_want) return;                     /* read at the first 3D frame, if F9 turns the view on */
+    if (gta_menu_gta2_cars3d()) cache_open();
+    else fprintf(stderr, "[3d] cars: boxes (the option: [game] cars3d=boxes)\n");
+    g_want_said = gta_menu_gta2_cars3d();
+}
+
+/* ---- the GPU ---- */
+
+static int gpu_init(id<MTLDevice> dev) {
+    if (g_gpu) return g_gpu > 0 ? 0 : -1;
+    g_gpu = -1;
+    @autoreleasepool {
+        NSError *err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:k_v3d_cars_src] options:nil error:&err];
+        if (!lib) {
+            fprintf(stderr, "[3d] cars: the shaders did not compile: %s; the cars are drawn as boxes\n",
+                    err ? err.localizedDescription.UTF8String : "?");
+            return -1;
+        }
+        id<MTLFunction> v = [lib newFunctionWithName:@"v3d_car_vs"], f = [lib newFunctionWithName:@"v3d_car_fs"];
+        for (int t = 0; t < 2; t++) {
+            MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
+            d.vertexFunction = v, d.fragmentFunction = f;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            if (t) {
+                d.colorAttachments[0].blendingEnabled = YES;
+                d.colorAttachments[0].sourceRGBBlendFactor = d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorSourceAlpha;
+                d.colorAttachments[0].destinationRGBBlendFactor = d.colorAttachments[0].destinationAlphaBlendFactor =
+                    MTLBlendFactorOneMinusSourceAlpha;
+            }
+            id<MTLRenderPipelineState> p = v && f ? [dev newRenderPipelineStateWithDescriptor:d error:&err] : nil;
+            if (!p) fprintf(stderr, "[3d] cars: pipeline: %s\n", err ? err.localizedDescription.UTF8String : "?");
+            if (t) g_pp_trans = p; else g_pp_solid = p;
+            [d release];
+        }
+        [v release], [f release], [lib release];
+        MTLDepthStencilDescriptor *dd = [[MTLDepthStencilDescriptor alloc] init];
+        dd.depthCompareFunction = MTLCompareFunctionLess, dd.depthWriteEnabled = YES;
+        g_ds_write = [dev newDepthStencilStateWithDescriptor:dd];
+        dd.depthWriteEnabled = NO;
+        g_ds_test = [dev newDepthStencilStateWithDescriptor:dd];
+        [dd release];
+        MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+        sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear, sd.mipFilter = MTLSamplerMipFilterLinear;
+        sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeRepeat;
+        sd.maxAnisotropy = 4;
+        g_smp = [dev newSamplerStateWithDescriptor:sd];
+        [sd release];
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1 height:1 mipmapped:NO];
+        td.usage = MTLTextureUsageShaderRead, td.storageMode = MTLStorageModeShared;
+        g_white = [dev newTextureWithDescriptor:td];
+        static const uint32_t white = 0xFFFFFFFFu;
+        [g_white replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&white bytesPerRow:4];
+    }
+    if (!g_pp_solid || !g_pp_trans || !g_ds_write || !g_ds_test || !g_smp || !g_white) {
+        fprintf(stderr, "[3d] cars: no pipelines; the cars are drawn as boxes\n");
+        return -1;
+    }
+    g_gpu = 1;
+    return 0;
+}
+
+/* The cache's texture i on the GPU, made at its first use; nil if it cannot be (said once a kind). */
+static id<MTLTexture> texture(id<MTLDevice> dev, uint32_t i) {
+    if (i >= g_c.ntextures) return nil;
+    if (g_tex_state[i]) return g_tex_state[i] > 0 ? g_tex[i] : nil;
+    g_tex_state[i] = -1;
+    const g3c_texture_t *t = &g_c.textures[i];
+    static const MTLPixelFormat fmt[4] = { MTLPixelFormatBGRA8Unorm, MTLPixelFormatBC1_RGBA, MTLPixelFormatBC2_RGBA, MTLPixelFormatBC3_RGBA };
+    static const uint32_t block[4] = { 0, 8, 16, 16 };
+    if (t->format > 3) return nil;
+    if (t->format && !dev.supportsBCTextureCompression) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] cars: this GPU has no BC textures; those materials are drawn untextured\n");
+        return nil;
+    }
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt[t->format] width:t->w height:t->h mipmapped:t->mips > 1];
+    d.mipmapLevelCount = t->mips ? t->mips : 1;
+    d.usage = MTLTextureUsageShaderRead, d.storageMode = MTLStorageModeShared;
+    id<MTLTexture> x = [dev newTextureWithDescriptor:d];
+    if (!x) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] cars: texture %s (%ux%u) could not be made; drawn untextured\n", t->name, t->w, t->h);
+        return nil;
+    }
+    const uint8_t *p = t->data;
+    uint32_t w = t->w, h = t->h;
+    for (uint32_t l = 0; l < d.mipmapLevelCount; l++) {
+        NSUInteger row = t->format ? (NSUInteger)((w + 3) / 4) * block[t->format] : (NSUInteger)w * 4;
+        NSUInteger rows = t->format ? (NSUInteger)((h + 3) / 4) : h;
+        [x replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:l withBytes:p bytesPerRow:row];
+        p += row * rows;
+        w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1;
+    }
+    g_tex[i] = x, g_tex_state[i] = 1;
+    return x;
+}
+
+/* A model's buffers: its parts' vertices put into the model's space (the
+ * part's 3x4, the normal by its 3x3), their indices made the model's; an
+ * item a sub-mesh. -1 if it cannot be made (said once). */
+static int model_make(id<MTLDevice> dev, int mi) {
+    gmodel_t *g = &g_gm[mi];
+    if (g->state) return g->state > 0 ? 0 : -1;
+    g->state = -1;
+    const g3c_model_t *m = &g_c.models[mi];
+    size_t nv = 0, ni = 0, ns = 0;
+    for (uint32_t p = 0; p < m->nparts; p++) nv += m->parts[p].nverts, ni += m->parts[p].nidx, ns += m->parts[p].nsub;
+    g3c_vertex_t *v = malloc(sizeof *v * (nv ? nv : 1));
+    uint32_t *ix = malloc(sizeof *ix * (ni ? ni : 1));
+    g->items = calloc(ns ? ns : 1, sizeof *g->items);
+    if (!v || !ix || !g->items) {
+        free(v), free(ix), free(g->items), g->items = NULL;
+        fprintf(stderr, "[3d] cars: no memory for %s; drawn as boxes\n", m->name);
+        return -1;
+    }
+    size_t ov = 0, oi = 0;
+    g->nextra = 0;
+    for (uint32_t p = 0; p < m->nparts; p++) {
+        const g3c_part_t *pt = &m->parts[p];
+        const float *a = pt->m;
+        for (uint32_t k = 0; k < pt->nverts; k++) {
+            g3c_vertex_t o = pt->verts[k];
+            const float *q = pt->verts[k].pos, *n = pt->verts[k].nrm;
+            for (int r = 0; r < 3; r++) {
+                o.pos[r] = a[r * 4] * q[0] + a[r * 4 + 1] * q[1] + a[r * 4 + 2] * q[2] + a[r * 4 + 3];
+                o.nrm[r] = a[r * 4] * n[0] + a[r * 4 + 1] * n[1] + a[r * 4 + 2] * n[2];
+            }
+            v[ov + k] = o;
+        }
+        for (uint32_t k = 0; k < pt->nidx; k++) ix[oi + k] = (uint32_t)ov + pt->idx[k];
+        for (uint32_t s = 0; s < pt->nsub; s++) {
+            const g3c_sub_t *sb = &pt->subs[s];
+            item_t *it = &g->items[g->nitems++];
+            it->first = (uint32_t)oi + sb->first, it->count = sb->count, it->tex = sb->tex, it->part = (int16_t)p;
+            it->paint = sb->paint, it->env = sb->envmap;
+            for (int c = 0; c < 4; c++) it->rgba[c] = sb->rgba[c] / 255.0f;
+            it->trans = sb->rgba[3] < 255 || (sb->tex < g_c.ntextures && (g_c.textures[sb->tex].flags & 1));
+        }
+        if (!strncmp(pt->name, "extra", 5) && g->nextra < G3C_MAX_WHEEL_POINTS) g->extra[g->nextra++] = (int)p;
+        ov += pt->nverts, oi += pt->nidx;
+    }
+    g->vb = nv ? [dev newBufferWithBytes:v length:sizeof *v * nv options:MTLResourceStorageModeShared] : nil;
+    g->ib = ni ? [dev newBufferWithBytes:ix length:sizeof *ix * ni options:MTLResourceStorageModeShared] : nil;
+    free(v), free(ix);
+    if (!g->vb || !g->ib) {
+        [g->vb release], [g->ib release], g->vb = g->ib = nil;
+        free(g->items), g->items = NULL, g->nitems = 0;
+        fprintf(stderr, "[3d] cars: no GPU buffers for %s; drawn as boxes\n", m->name);
+        return -1;
+    }
+    for (int c = 0; c < 3; c++) g->centre[c] = 0.5f * (m->bbox_min[c] + m->bbox_max[c]);
+    g->radius = 0.5f * (m->bbox_max[2] - m->bbox_min[2]);
+    g->wheel = -1;
+    if (m->wheel_name[0]) {
+        const g3c_model_t *w = g3c_model(&g_c, m->wheel_name);
+        if (w && model_make(dev, (int)(w - g_c.models)) == 0) g->wheel = (int)(w - g_c.models);
+        else {
+            static int said;
+            if (!said) said = 1, fprintf(stderr, "[3d] cars: %s's wheel %s is not in the cache or not drawable; drawn without wheels\n",
+                                         m->name, m->wheel_name);
+        }
+    }
+    g->state = 1;
+    return 0;
+}
+
+/* ---- matrices (column-major, m[col * 4 + row]) ---- */
+static void mul(const float a[16], const float b[16], float o[16]) {
+    float r[16];
+    for (int c = 0; c < 4; c++)
+        for (int k = 0; k < 4; k++) {
+            float s = 0;
+            for (int j = 0; j < 4; j++) s += a[j * 4 + k] * b[c * 4 + j];
+            r[c * 4 + k] = s;
+        }
+    memcpy(o, r, sizeof r);
+}
+/* translate(t) * rot_z(z) * rot_x(x) * scale(s) * translate(-c) */
+static void wheel_local(const float t[3], float z, float x, float s, const float c[3], float o[16]) {
+    float cz = cosf(z), sz = sinf(z), cx = cosf(x), sx = sinf(x);
+    float r[9] = { cz, sz, 0, -sz * cx, cz * cx, sx, sz * sx, -cz * sx, cx };   /* columns of rot_z * rot_x */
+    memset(o, 0, 16 * sizeof(float));
+    for (int col = 0; col < 3; col++)
+        for (int row = 0; row < 3; row++) o[col * 4 + row] = r[col * 3 + row] * s;
+    for (int row = 0; row < 3; row++) o[12 + row] = t[row] - (o[row] * c[0] + o[4 + row] * c[1] + o[8 + row] * c[2]);
+    o[15] = 1;
+}
+
+/* ---- drawing ---- */
+typedef struct { float m[16]; float col[4]; float shade[4]; float sun[4]; float light[4]; float camx[4]; float camy[4]; float misc[4]; } cd_t;
+
+static void cd_base(cd_t *d, const float m[16], const float shade[4], int dither) {
+    memcpy(d->m, m, sizeof d->m);
+    memcpy(d->shade, shade, sizeof d->shade);
+    float s[3] = { -0.4f, -0.3f, 0.85f }, l = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+    d->sun[0] = s[0] / l, d->sun[1] = s[1] / l, d->sun[2] = s[2] / l, d->sun[3] = 0;
+    memcpy(d->camx, g_camx, sizeof d->camx), memcpy(d->camy, g_camy, sizeof d->camy);
+    d->misc[0] = dither ? 1.0f : 0.0f, d->misc[1] = d->misc[2] = d->misc[3] = 0;
+}
+
+static void draw_item(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, const gmodel_t *g, const item_t *it, cd_t *d,
+                      const float col[2][4]) {
+    const float *c = it->paint == 1 ? col[0] : it->paint == 2 ? col[1] : it->rgba;
+    d->col[0] = c[0], d->col[1] = c[1], d->col[2] = c[2], d->col[3] = it->rgba[3];
+    id<MTLTexture> t = it->tex != G3C_NO_TEXTURE ? texture(dev, it->tex) : nil;
+    d->light[0] = AMBIENT, d->light[1] = SUN, d->light[2] = t ? 1.0f : 0.0f;
+    id<MTLTexture> env = it->env && g_env >= 0 ? texture(dev, (uint32_t)g_env) : nil;
+    d->light[3] = env ? ENV_STRENGTH : 0.0f;
+    [e setVertexBytes:d length:sizeof *d atIndex:2];
+    [e setFragmentBytes:d length:sizeof *d atIndex:1];
+    [e setFragmentTexture:t ? t : g_white atIndex:0];
+    [e setFragmentTexture:env ? env : g_white atIndex:1];
+    [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:it->count indexType:MTLIndexTypeUInt32 indexBuffer:g->ib
+           indexBufferOffset:(NSUInteger)it->first * 4];
+}
+
+static void bind_frame(id<MTLRenderCommandEncoder> e, int trans) {
+    [e setRenderPipelineState:trans ? g_pp_trans : g_pp_solid];
+    [e setDepthStencilState:trans ? g_ds_test : g_ds_write];
+    [e setCullMode:MTLCullModeNone];
+    [e setVertexBytes:g_u length:g_ulen atIndex:1];
+    [e setFragmentBytes:g_u length:g_ulen atIndex:0];
+    [e setFragmentSamplerState:g_smp atIndex:0];
+}
+
+/* A model's solid items (or all, see-through ones queued), extras but the chosen one left out. */
+static void draw_model(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, int mi, const float m[16], const float col[2][4],
+                       const float shade[4], int extra_part, float dist) {
+    gmodel_t *g = &g_gm[mi];
+    cd_t d;
+    cd_base(&d, m, shade, shade[3] < 0.999f);
+    [e setVertexBuffer:g->vb offset:0 atIndex:0];
+    for (int i = 0; i < g->nitems; i++) {
+        const item_t *it = &g->items[i];
+        int skip = 0;
+        for (int k = 0; k < g->nextra; k++) skip |= g->extra[k] == it->part && it->part != extra_part;
+        if (skip) continue;
+        if (it->trans) {
+            if (g_ntrans == MAX_TRANS) { g_trans_lost++; continue; }
+            trans_t *q = &g_trans[g_ntrans++];
+            q->d = dist, q->gm = mi, memcpy(q->m, m, sizeof q->m), memcpy(q->col, col, sizeof q->col);
+            memcpy(q->shade, shade, sizeof q->shade), q->first = (uint32_t)i;
+            continue;
+        }
+        draw_item(e, dev, g, it, &d, col);
+    }
+}
+
+int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, const float view[16], double game_t,
+                           const v3d_dmap_t *map) {
+    g_frame_ok = 0, g_ntrans = 0;
+    if (g_exit) return 0;
+    if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
+    int want = gta_menu_gta2_cars3d();
+    if (want != g_want_said) {
+        fprintf(stderr, "[3d] cars: %s (the option)\n", want ? "GTA III models" : "boxes");
+        g_want_said = want;
+        if (!want) g_failed = 0;                     /* turned on again later: tried again */
+    }
+    if (!want) {
+        if (g_open) cache_close(), fprintf(stderr, "[3d] cars: the GTA III models freed\n");
+        return 0;
+    }
+    if (!g_open && !g_failed) cache_open();
+    if (!g_open) return 0;
+    id<MTLDevice> dev = enc.device;
+    if (gpu_init(dev) != 0) return 0;
+    if (!g_trans && !(g_trans = malloc(sizeof *g_trans * MAX_TRANS))) return 0;
+    if (ulen > sizeof g_u) return 0;
+    memcpy(g_u, u, ulen), g_ulen = ulen;
+    g_camx[0] = view[0], g_camx[1] = view[4], g_camx[2] = view[8], g_camx[3] = 0;   /* the view's rows: the camera's right, up */
+    g_camy[0] = view[1], g_camy[1] = view[5], g_camy[2] = view[9], g_camy[3] = 0;
+    g_game_t = game_t, g_map = map;
+    v3d_motion_frame(&g_motion);
+    g_rep_frames++;
+    static int said_lights;
+    if (!said_lights) said_lights = 1, fprintf(stderr, "[3d] cars: lights not shown (no readable state)\n");
+    bind_frame(enc, 0);
+    g_frame_ok = 1;
+    return 1;
+}
+
+/* The model for a key, said once a key (keys past KEYS: once in all): -1 a box. */
+static int model_of(int key) {
+    if (key < 0) { g_n_nokey++; return -1; }
+    if (key < KEYS && g_keymodel[key] != -2) {
+        int r = g_keymodel[key];
+        if (r == -1) g_n_none++;
+        else if (r == -3) g_n_noentry++;
+        else if (r == -4) g_n_missing++;
+        return r < 0 ? -1 : r;
+    }
+    static int said_far;
+    int say = key < KEYS || !said_far;
+    if (key >= KEYS) said_far = 1;
+    const g3c_entry_t *en = g3c_table_get(&g_t, key);
+    int r;
+    if (!en) {
+        r = -3, g_n_noentry++;
+        if (say) fprintf(stderr, "[3d] cars: key %d has no entry in the table; drawn as a box\n", key);
+    } else if (en->none) {
+        r = -1, g_n_none++;
+        if (say) fprintf(stderr, "[3d] cars: key %d is none in the table; drawn as a box\n", key);
+    } else {
+        const g3c_model_t *m = g3c_model(&g_c, en->name);
+        if (!m) {
+            r = -4, g_n_missing++;
+            if (say) fprintf(stderr, "[3d] cars: key %d -> %s, which is not in the cache; drawn as a box\n", key, en->name);
+        } else {
+            r = (int)(m - g_c.models);
+            if (say) fprintf(stderr, "[3d] cars: key %d -> %s%s%s\n", key, en->name, en->flip ? " (turned)" : "",
+                             en->scale != 1.0f ? " (scaled)" : "");
+        }
+    }
+    if (key < KEYS) g_keymodel[key] = r;
+    return r < 0 ? -1 : r;
+}
+
+int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
+    if (!g_frame_ok) return 0;
+    int mi = model_of(car->key);
+    if (mi < 0) return 0;
+    id<MTLDevice> dev = e.device;
+    if (model_make(dev, mi) != 0) { g_n_nogpu++; return 0; }
+    const g3c_model_t *m = &g_c.models[mi];
+    const g3c_entry_t *en = g3c_table_get(&g_t, car->key);
+    gmodel_t *g = &g_gm[mi];
+
+    v3d_car_place_t pl;
+    v3d_car_place(car->corner, &pl);
+    float fwd[2] = { pl.fwd[0], pl.fwd[1] };
+    float yaw = atan2f(fwd[0], -fwd[1]);              /* the heading: 0 north, clockwise */
+    float fit[12];
+    g3c_fit(m, pl.len * (en ? en->scale : 1.0f), 1.0f, fit);
+    float s = fit[10];                               /* the uniform scale */
+    float pitch = v3d_car_pitch(g_map, &pl);
+    if (en && en->flip) fwd[0] = -fwd[0], fwd[1] = -fwd[1], pitch = -pitch;   /* half a turn: the model's front is the car's back */
+    /* the wheels' bottom on the ground: g3c_fit puts the body's bbox bottom there */
+    const gmodel_t *wg = g->wheel >= 0 ? &g_gm[g->wheel] : NULL;
+    float wr = wg ? wg->radius * m->wheel_scale : 0, low = m->bbox_min[2];
+    for (uint32_t k = 0; wg && k < m->nwheels; k++) if (m->wheels[k].pos[2] - wr < low) low = m->wheels[k].pos[2] - wr;
+    float mat[16];
+    v3d_car_matrix(fit, s * (m->bbox_min[2] - low), pitch, fwd, pl.centre, mat);
+
+    uint8_t prim[3], sec[3], grey[3] = { 128, 128, 128 };
+    g3c_pick_colour(m, car->roof_ok ? car->roof : grey, prim, sec);
+    float col[2][4] = { { prim[0] / 255.0f, prim[1] / 255.0f, prim[2] / 255.0f, 1 }, { sec[0] / 255.0f, sec[1] / 255.0f, sec[2] / 255.0f, 1 } };
+    float shade[4] = { car->shade[0], car->shade[1], car->shade[2], car->alpha };
+    const float *eye = (const float *)(const void *)(g_u + 64);   /* U.eye, after the 4x4 */
+    float dist = hypotf(hypotf(pl.centre[0] - eye[0], pl.centre[1] - eye[1]), pl.centre[2] - eye[2]);
+    int extra = g->nextra ? g->extra[v3d_car_extra(car->car, g->nextra)] : -1;
+    draw_model(e, dev, mi, mat, col, shade, extra, dist);
+
+    if (wg) {
+        v3d_motion_t *mo = v3d_motion_note(&g_motion, car->car, pl.centre, yaw, g_game_t, wr * s);
+        float spin = mo ? mo->spin : 0, steer = mo ? mo->steer : 0;
+        if (en && en->flip) spin = -spin;
+        for (uint32_t k = 0; k < m->nwheels; k++) {
+            const char *n = m->wheels[k].name;        /* wheel_<l|r><f|b|m>_dummy */
+            int left = n[6] == 'l', front = n[7] == 'f';
+            float w[16], wm[16];
+            /* GTA III turns the left wheels half a turn to face out; turning right is clockwise from above (-z) */
+            wheel_local(m->wheels[k].pos, (front ? -steer : 0) + (left ? PI_F : 0), left ? spin : -spin, m->wheel_scale, wg->centre, w);
+            mul(mat, w, wm);
+            draw_model(e, dev, g->wheel, wm, col, shade, -1, dist);
+        }
+    }
+    g_n_model++;
+    return 1;
+}
+
+static int far_first(const void *a, const void *b) {
+    float x = ((const trans_t *)a)->d, y = ((const trans_t *)b)->d;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
+    if (g_frame_ok && g_ntrans) {
+        id<MTLDevice> dev = e.device;
+        qsort(g_trans, (size_t)g_ntrans, sizeof *g_trans, far_first);
+        bind_frame(e, 1);
+        int bound = -1;
+        for (int i = 0; i < g_ntrans; i++) {
+            const trans_t *q = &g_trans[i];
+            const gmodel_t *g = &g_gm[q->gm];
+            if (bound != q->gm) [e setVertexBuffer:g->vb offset:0 atIndex:0], bound = q->gm;
+            cd_t d;
+            cd_base(&d, q->m, q->shade, 0);
+            draw_item(e, dev, g, &g->items[q->first], &d, q->col);
+        }
+    }
+    g_frame_ok = 0;
+    if (!g_open) return;
+    uint32_t t = hle_ticks_ms();
+    if (!g_rep_t0) g_rep_t0 = t;
+    if (t - g_rep_t0 < 5000 || !g_rep_frames) return;
+    double f = (double)g_rep_frames;
+    fprintf(stderr, "[3d] cars: a frame over %llu frames: %.1f GTA III models, boxes %.1f (none in the table %.1f, no entry %.1f, "
+            "not in the cache %.1f, no GPU model %.1f, no car %.1f)%s\n", (unsigned long long)g_rep_frames, g_n_model / f,
+            (g_n_none + g_n_noentry + g_n_missing + g_n_nogpu + g_n_nokey) / f, g_n_none / f, g_n_noentry / f, g_n_missing / f,
+            g_n_nogpu / f, g_n_nokey / f, g_trans_lost ? "; see-through parts left out (too many)" : "");
+    g_rep_t0 = t, g_rep_frames = g_n_model = g_n_none = g_n_noentry = g_n_missing = g_n_nogpu = g_n_nokey = 0, g_trans_lost = 0;
+}
+
+void gta2_view3d_cars_exit(void) {
+    g_exit = 1;
+    if (!g_draw_thread_set || pthread_equal(pthread_self(), g_draw_thread)) {
+        cache_close();
+        free(g_trans), g_trans = NULL;
+        [g_pp_solid release], [g_pp_trans release], [g_ds_write release], [g_ds_test release], [g_smp release], [g_white release];
+        g_pp_solid = g_pp_trans = nil, g_ds_write = g_ds_test = nil, g_smp = nil, g_white = nil, g_gpu = 0;
+    } else {
+        fprintf(stderr, "[3d] cars: the process leaves from another thread; the models are left to its end\n");
+    }
+}

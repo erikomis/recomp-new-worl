@@ -86,6 +86,8 @@
 #include "gta2_view3d.h"
 #include "gta2_view3d_arrow.h"
 #include "gta2_view3d_cam.h"
+#include "gta2_view3d_carfit.h"
+#include "gta2_view3d_cars.h"
 #include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
 #include "gta2_view3d_shaders.metal.h"
@@ -117,7 +119,8 @@ static int g_frame_on;
 /* ---- what moves: the sprites of a frame ---- */
 typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped */
                  uint16_t atlas_rect[4]; float uv[4][2]; uint32_t flags; float shade[4]; int blend;
-                 float corner[4][3]; float part[4]; uint16_t over_rect[4]; float over_uv[4][2]; float over_shade[4]; } v3d_sprite_t;
+                 float corner[4][3]; float part[4]; uint16_t over_rect[4]; float over_uv[4][2]; float over_shade[4];
+                 uint32_t car; int key; uint8_t roof[3], roof_ok; } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
 /* flags: the image is mirrored on screen (the game's corners map it with the
  * other handedness); the draw uses the colour key; a car has a second image
@@ -147,7 +150,10 @@ enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
  * the sprite's z rounded as sub_004B9C70 does it: (z + 0x80) & ~0xFF.
  * part: the image's part that shows (s0, t0, s1, t1, fractions along the
  * corners 0 to 1 and 0 to 3): the box of a car and the upright quad of the
- * rest stand on it, not on the image's see-through margins (opaque_part). */
+ * rest stand on it, not on the image's see-through margins (opaque_part).
+ * A car's: car, the car ([sprite+8], sub_0040FEB0), key, its table key
+ * (car_key), and roof, its image's commonest colour (kept by opaque_part),
+ * roof_ok 0 when its texels were not at hand (gta2_view3d_cars.m). */
 #define V3D_MIRRORED 1u
 #define V3D_KEYED 2u
 #define V3D_OVERLAID 4u
@@ -301,15 +307,24 @@ static void trace_edge(const rstate_t *st, const rvert_t *a, const rvert_t *b, c
  * rect (a surface's gen moves whenever its pixels or colour key change): a
  * sprite drawn frame after frame from the same texels is scanned once. A
  * surface going away takes its entries with it (gta2_view3d_forget), so a new
- * one at the same address finds none. */
+ * one at the same address finds none. A car's roof colour (v3d_roof_rgb) is
+ * kept with them: taken from the same texels at its first car draw (roof
+ * given), not scanned again while the texture's generation holds. */
 #define PART_SLOTS 1024                              /* a power of two */
-typedef struct { const surf_t *t; uint32_t gen; int x0, y0, w, h, tw, th; float u0, u1, v0, v1, f[4]; } part_slot_t;
+typedef struct { const surf_t *t; uint32_t gen; int x0, y0, w, h, tw, th; float u0, u1, v0, v1, f[4];
+                 uint8_t roof[3], roof_state; /* 0 not taken, 1 taken, 2 none */ } part_slot_t;
 static part_slot_t g_part[PART_SLOTS];
 static int g_part_used;
 static uint64_t g_ck_part_hits, g_ck_part_scans;
 static void opaque_scan(const surf_t *t, const texrect_t *r, float f[4]);
-static void opaque_part(const surf_t *t, const texrect_t *r, float f[4]) {
+static void roof_take(const surf_t *t, const texrect_t *r, part_slot_t *e) {
+    static uint16_t hist[V3D_ROOF_BINS];
+    e->roof_state = v3d_roof_rgb(t->argb, t->keyed, t->w, r->x0, r->y0, r->w, r->h, hist, e->roof) > 0 ? 1 : 2;
+}
+/* roof: NULL, or a car's v3d_sprite_t's roof colour and roof_ok to fill. */
+static void opaque_part(const surf_t *t, const texrect_t *r, float f[4], uint8_t roof[3], uint8_t *roof_ok) {
     f[0] = f[1] = 0, f[2] = f[3] = 1;
+    if (roof_ok) *roof_ok = 0;
     if (!t->argb || t->argb_gen != t->gen || t->argb_w != t->w || t->argb_h != t->h) {
         static int said;
         if (!said) said = 1, fprintf(stderr, "[3d] sprites: a texture's texels are not at hand; its sprite stands on the whole image\n");
@@ -322,12 +337,15 @@ static void opaque_part(const surf_t *t, const texrect_t *r, float f[4]) {
         e->th == t->h && e->u0 == r->u0 && e->u1 == r->u1 && e->v0 == r->v0 && e->v1 == r->v1) {
         memcpy(f, e->f, sizeof e->f);
         g_ck_part_hits++;
-        return;
+    } else {
+        opaque_scan(t, r, f);
+        g_ck_part_scans++;
+        *e = (part_slot_t){ t, t->gen, r->x0, r->y0, r->w, r->h, t->w, t->h, r->u0, r->u1, r->v0, r->v1, { f[0], f[1], f[2], f[3] }, { 0 }, 0 };
+        g_part_used = 1;
     }
-    opaque_scan(t, r, f);
-    g_ck_part_scans++;
-    *e = (part_slot_t){ t, t->gen, r->x0, r->y0, r->w, r->h, t->w, t->h, r->u0, r->u1, r->v0, r->v1, { f[0], f[1], f[2], f[3] } };
-    g_part_used = 1;
+    if (!roof) return;
+    if (!e->roof_state) roof_take(t, r, e);
+    if (e->roof_state == 1) memcpy(roof, e->roof, 3), *roof_ok = 1;
 }
 
 /* A surface is going away (hle_metal_free_hook, gta2_main.c): its kept parts go. */
@@ -395,7 +413,8 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
     if (atlas_put(st, a, b, c, s->atlas_rect, s->uv) != 0) return;
     g_body = g_nspr++, g_body_xy[0] = a->x, g_body_xy[1] = a->y;
     texrect_t r = tex_rect(st->tex, a, b, c);
-    opaque_part(st->tex, &r, s->part);
+    if (s->kind == K_CAR) opaque_part(st->tex, &r, s->part, s->roof, &s->roof_ok);   /* and its roof colour, kept with it */
+    else opaque_part(st->tex, &r, s->part, NULL, NULL);
     float ds = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
     float dt = (b->u - a->u) * (c->v - a->v) - (b->v - a->v) * (c->u - a->u);
     s->flags = (ds * dt < 0 ? V3D_MIRRORED : 0) | (st->colorkey ? V3D_KEYED : 0);
@@ -1337,7 +1356,18 @@ static void fade_sprites(const float eye[3]) {
     }
     g_fade_n += (uint64_t)n;
 }
-static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], const float eye[3], const v3d_uni_t *u) {
+/* A car for gta2_view3d_cars_draw: the corners of its image's part that shows (as its box's), its light and fade. */
+static int car_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s) {
+    v3d_car_t c;
+    float uv[4][2];
+    v3d_spr_part(s->corner, s->uv, s->part, c.corner, uv);
+    c.car = s->car, c.key = s->key;
+    for (int k = 0; k < 3; k++) c.shade[k] = s->shade[k];
+    c.alpha = s->blend == (5 | 6 << 8) ? s->shade[3] : 1.0f;
+    memcpy(c.roof, s->roof, sizeof c.roof), c.roof_ok = s->roof_ok;
+    return gta2_view3d_cars_draw(e, &c);
+}
+static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], const float eye[3], const v3d_uni_t *u, double game_t) {
     if (!g_nspr || !g_atlas) return;
     static int said_h;
     if (!said_h) said_h = 1, fprintf(stderr, "[3d] sprites: a car is a box %.1f block high, an approximation (the game keeps no height for it); "
@@ -1346,6 +1376,13 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     if (rl < 1e-4f) right[0] = 1, right[1] = 0;
     else right[0] /= rl, right[1] /= rl;
     fade_sprites(eye);
+    /* The cars GTA III's models take (gta2_view3d_cars.h), drawn now; the others stay boxes. */
+    static uint8_t model[MAX_SPRITES];
+    memset(model, 0, sizeof model);
+    if (gta2_view3d_cars_frame(e, u, sizeof *u, view, game_t, g_map_live ? &g_map : NULL)) {
+        for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_CAR) model[i] = (uint8_t)car_model(e, &g_spr[i]);
+        gta2_view3d_cars_end(e);
+    }
     int ncar = 0;
     for (int i = 0; i < g_nspr; i++) ncar += g_spr[i].kind == K_CAR;
     v3d_svert_t *o = sv_room((size_t)g_nspr * SPR_VERTS + (size_t)ncar * 6), *p = o;
@@ -1358,7 +1395,8 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     static int start[MAX_SPRITES + 1];
     int nb = 0;
     for (int i = 0; i < g_nspr; i++)
-        if (spr_solid(&g_spr[i])) p += spr_geom(p, &g_spr[i], right);
+        if (model[i]) continue;
+        else if (spr_solid(&g_spr[i])) p += spr_geom(p, &g_spr[i], right);
         else far[nb].d = hypotf(hypotf(g_spr[i].pos[0] - eye[0], g_spr[i].pos[1] - eye[1]), g_spr[i].pos[2] - eye[2]), far[nb++].i = i;
     int nsolid = (int)(p - o);
     for (int i = 0; i < g_nspr; i++)
@@ -2381,7 +2419,7 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
         v3d_uni_t u;
         uniforms(&u, vp, g_cam.eye, 1, 1);
         draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
-        draw_sprites(e, view, g_cam.eye, &u);
+        draw_sprites(e, view, g_cam.eye, &u, g_game_t);
         draw_arrows(e, vp, view, (float)color.width, (float)color.height, &u);
     }
     [e endEncoding];
@@ -2557,6 +2595,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     uint32_t type = MEM32(spr + SPR_TYPE);
     if (type == 2) car_key_note(spr);
     memset(&g_pend, 0, sizeof g_pend);
+    if (type == 2) g_pend.car = MEM32(spr + 8), g_pend.key = car_key(g_pend.car);   /* the owner: see car_key */
     for (int i = 0; i < 3; i++) g_pend.pos[i] = (float)(int32_t)MEM32(spr + 0x14 + 4 * (uint32_t)i) / 16384.0f;
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));
     g_pend.kind = kind_of_type(type);
