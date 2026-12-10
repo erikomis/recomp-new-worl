@@ -1,0 +1,429 @@
+"""tools/gta3_xbox_cars.py and the cache format v1 (tools/gta3_xbox/cache.py):
+the synthetic fixture read back and pinned byte by byte, a conversion of a
+hand-built Xbox disc image (transforms, parts kept, paint, env map, wheels,
+colours, textures), a conversion that fails midway leaving no folder, and
+(only when GTA3_XBOX_ISO names the user's own GTA III Xbox disc image) the
+real conversion into a temporary folder that is removed afterwards. No game
+data is held here or written into the repository."""
+import hashlib
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests"))
+from gta3_xbox import cache, rw, xdvdfs  # noqa: E402
+import gta3_xbox_disc_test as disct  # noqa: E402  (the synthetic XDVDFS and Xbox container builders)
+import gta3_xbox_rw_test as rwt  # noqa: E402  (the RenderWare chunk builders)
+
+TOOL = ROOT / "tools" / "gta3_xbox_cars.py"
+NONE = cache.NO_TEXTURE
+
+
+def run_tool(*args):
+    return subprocess.run([sys.executable, "-I", str(TOOL), *map(str, args)],
+                          capture_output=True, text=True, timeout=1800)
+
+
+# -- a hand-built disc ----------------------------------------------------------
+
+def build_disc(path, files):
+    """An XDVDFS image holding files {"dir/sub/name": bytes} (any depth)."""
+    sec = xdvdfs.SECTOR
+    tree = {"": {}}
+    for p, data in files.items():
+        parts = p.split("/")
+        for i in range(1, len(parts)):
+            tree.setdefault("/".join(parts[:i - 1]), {})[parts[i - 1]] = None
+            tree.setdefault("/".join(parts[:i]), {})
+        tree["/".join(parts[:-1])][parts[-1]] = data
+    dirs = sorted(tree, key=lambda d: (d.count("/") if d else -1, d))
+    size = {d: len(disct.directory([(0, 0, 0, n.encode()) for n in tree[d]])) for d in dirs}
+    nxt, dir_sector = 33, {}
+    for d in dirs:
+        dir_sector[d] = nxt
+        nxt += size[d] // sec
+    file_sector, blobs = {}, []
+    for p, data in files.items():
+        file_sector[p] = nxt
+        need = max(1, -(-len(data) // sec))
+        blobs.append(data + b"\0" * (need * sec - len(data)))
+        nxt += need
+    image = bytearray(33 * sec)
+    for d in dirs:
+        entries = []
+        for n, data in tree[d].items():
+            full = (d + "/" + n) if d else n
+            if data is None:
+                entries.append((dir_sector[full], size[full], 0x10, n.encode()))
+            else:
+                entries.append((file_sector[full], len(data), 0x20, n.encode()))
+        image += disct.directory(entries)
+    for b in blobs:
+        image += b
+    vd = bytearray(sec)
+    vd[0:20] = xdvdfs.MAGIC
+    struct.pack_into("<II", vd, 0x14, 33, size[""])
+    vd[0x7EC:0x800] = xdvdfs.MAGIC
+    image[32 * sec:33 * sec] = vd
+    Path(path).write_bytes(bytes(image))
+
+
+def img_archive(entries):
+    """(gta3.dir, gta3.img) for [(name, bytes)]."""
+    d, data = b"", b""
+    for name, b in entries:
+        n = -(-len(b) // xdvdfs.SECTOR)
+        d += struct.pack("<II", len(data) // xdvdfs.SECTOR, n) + name.encode().ljust(24, b"\0")
+        data += b + b"\0" * (n * xdvdfs.SECTOR - len(b))
+    return d, data
+
+
+def geometry(positions, tris, mats):
+    """A plain (not native) geometry: normals +z, uv from x and y, no prelight.
+    tris: (a, b, c, material)."""
+    flags = rw.GEO_POSITIONS | rw.GEO_TEXTURED | rw.GEO_NORMALS | rw.GEO_LIGHT | rw.GEO_MODULATE
+    n = len(positions)
+    body = struct.pack("<IIII", flags | 1 << 16, len(tris), n, 1)
+    body += b"".join(struct.pack("<2f", p[0], p[1]) for p in positions)
+    body += b"".join(struct.pack("<4H", b, a, m, c) for a, b, c, m in tris)
+    body += struct.pack("<4fII", 0, 0, 0, 9, 1, 1)
+    body += b"".join(struct.pack("<3f", *p) for p in positions)
+    body += struct.pack("<3f", 0, 0, 1) * n
+    return rwt.chunk(rw.GEOMETRY, rwt.struct_chunk(body) + rwt.mat_list(mats) + rwt.ext())
+
+
+def tex_dict(textures):
+    """textures: (name, kind) with kind "bc1" (4x4, 1 level) or "bgra" (1x1)."""
+    out = []
+    for name, kind in textures:
+        if kind == "bc1":
+            head = (0x0600, 0, 4, 4, 16, 1, 4, 0x0C)
+            payload = bytes([7]) * 8
+        else:
+            head = (0x0500, 1, 1, 1, 32, 1, 4, 0)
+            payload = bytes([1, 2, 3, 4])
+        body = struct.pack("<II", 5, 0x1106) + name.encode().ljust(32, b"\0") + bytes(32)
+        body += struct.pack("<IHHHHBBBBI", head[0], head[1], 0, head[2], head[3], head[4], head[5], head[6],
+                            head[7], len(payload))
+        out.append(rwt.chunk(rw.TEXTURE_NATIVE, rwt.struct_chunk(body + payload) + rwt.ext()))
+    return rwt.chunk(rw.TEX_DICTIONARY, rwt.struct_chunk(struct.pack("<HH", len(out), 0)) + b"".join(out)
+                     + rwt.ext())
+
+
+I3 = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+TURN_Z = ((0, 1, 0), (-1, 0, 0), (0, 0, 1))      # right +y, up -x: x -> y
+
+
+def frame(name, parent, rot=I3, pos=(0, 0, 0)):
+    return (name, parent, rot + (pos,))
+
+
+def testcar_dff():
+    frames = [frame("testcar", -1),
+              frame("chassis_hi", 0, pos=(0, 0, 0.5)),
+              frame("bonnet_dummy", 0, TURN_Z, (0, 1, 0)),
+              frame("bonnet_hi_ok", 2, pos=(1, 0, 1)),
+              frame("bonnet_hi_dam", 2),
+              frame("chassis_vlo", 0),
+              frame("door_lf_hi_dam01", 0),
+              frame("wheel_lf_dummy", 0, pos=(-1, 1.5, 0.25)),
+              frame("wheel_rb_dummy", 2, pos=(-1.5, -1, 0.25))]
+    fx = struct.pack("<IIfII", 2, 2, 0.5, 0, 0) + struct.pack("<I", 0)  # a MatFX env map
+    body = geometry([(-1, -2, 0), (1, -2, 0), (1, 2, 0), (-1, 2, 0)],
+                    [(0, 1, 2, 2), (0, 2, 3, 0), (1, 2, 3, 1)],
+                    [rwt.material((60, 255, 0, 255), "BodyTex", specular=0.5),
+                     rwt.material((255, 0, 175, 255)),
+                     rwt.material((200, 200, 200, 255), "gentex", matfx=fx)])
+    bonnet = geometry([(0, 0, 0), (0.5, 0, 0), (0, 0.5, 0)], [(0, 1, 2, 0)],
+                      [rwt.material((128, 128, 128, 255), "missingtex", specular=0.25)])
+    far = geometry([(50, 50, 50), (51, 50, 50), (50, 51, 50)], [(0, 1, 2, 0)], [rwt.material((1, 2, 3, 255))])
+    return rwt.clump(frames, [body, bonnet, far], [(1, 0), (3, 1), (4, 2), (5, 2), (6, 2)])
+
+
+def wheels_dff():
+    frames = [frame("Group01", -1), frame("wheel_test", 0, pos=(5, 0, 0)),
+              frame("wheel_test_l0", 1, pos=(0.01, 0, 0)), frame("wheel_test_l1", 1)]
+    disc = geometry([(0, -0.5, -0.5), (0, 0.5, -0.5), (0, 0, 0.5)], [(0, 1, 2, 0)],
+                    [rwt.material((255, 255, 255, 255), "wheeltex", specular=0.9)])
+    low = geometry([(0, -9, -9), (0, 9, -9), (0, 0, 9)], [(0, 1, 2, 0)], [rwt.material((255, 255, 255, 255))])
+    return rwt.clump(frames, [disc, low], [(2, 0), (3, 1)])
+
+
+DEFAULT_IDE = """# a hand-built default.ide
+objs
+160, wheel_test, generic, 2, 20, 100, 0
+170, grenade, generic, 1, 100, 0
+end
+cars
+# Id, Model, Txd, Type, Handling, Game name, Class, Frq, Lvl, Comprules, wheel id, wheel scale
+90,\ttestcar, \ttestcar, \tcar, \tTESTCAR, \tTESTCAR, \tpoorfamily, 10, 7, 0, 160, 0.75
+91,\ttestboat, \ttestboat, \tboat, \tPREDATOR, \tTESTBT, \tignore, 1, 7, 0
+92,\tghostcar, \tghostcar, \tcar, \tTESTCAR, \tGHOST, \tignore, 1, 7, 0, 160, 0.7
+{extra}end
+peds
+0, null, generic, PLAYER1, STAT_PLAYER, player, 7f
+end
+"""
+
+CARCOLS = """# a hand-built carcols.dat
+col
+10,20,30\t\t# 0 one
+40,50,60\t\t# 1 two
+70,80,90\t\t# 2 three
+end
+car
+testcar, 0,1, 2,0
+testcar, 0,1, 2,0, 1,2
+nothere, 1,1
+end
+"""
+
+
+def synthetic_disc(path, extra_cars=(), damaged=None):
+    """The hand-built disc. extra_cars: more ide car lines; damaged: a model
+    whose .dff in the archive overruns its clump."""
+    entries = [("testcar.dff", disct.xbox_entry(testcar_dff())),
+               ("testcar.txd", tex_dict([("bodytex", "bc1"), ("unused", "bc1")])),
+               ("wheels.txd", tex_dict([("wheeltex", "bc1")]))]
+    for name in extra_cars:
+        dff = testcar_dff()
+        if name == damaged:
+            dff = dff[:len(dff) // 2]
+        entries += [(name + ".dff", dff), (name + ".txd", tex_dict([("bodytex", "bc1")]))]
+    d, data = img_archive(entries)
+    extra = "".join("93,\t%s, %s, car, TESTCAR, X, ignore, 1, 7, 0, 160, 0.7\n" % (n, n) for n in extra_cars)
+    build_disc(path, {
+        "data/default.ide": DEFAULT_IDE.replace("{extra}", extra).encode(),
+        "data/carcols.dat": CARCOLS.encode(),
+        "models/gta3.dir": d,
+        "models/gta3.img": data,
+        "models/generic.txd": tex_dict([("gentex", "bgra"), ("wheeltex", "bgra")]),
+        "models/Generic/wheels.DFF": wheels_dff(),
+    })
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fixture_roundtrip(self):
+        out = self.dir / "fx"
+        r = run_tool("fixture", out)
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+        self.assertFalse(Path(str(out) + ".tmp").exists())
+        want = cache.fixture()
+        got = cache.read(out)
+        self.assertEqual(got.sha256, want.sha256)
+        self.assertEqual((got.cars, got.wheels), ([("testcar", "testcar.g3m")], [("testwheel", "testwheel.g3m")]))
+        self.assertEqual(got.textures, want.textures)
+        for f in ("testcar.g3m", "testwheel.g3m"):
+            g, w = got.models[f], want.models[f]
+            self.assertEqual((g.bbox_min, g.bbox_max, g.colpairs), (w.bbox_min, w.bbox_max, w.colpairs))
+            self.assertEqual((g.wheel_name, g.wheel_scale, g.wheel_points), (w.wheel_name, w.wheel_scale,
+                                                                               w.wheel_points))
+            self.assertEqual(len(g.parts), len(w.parts))
+            for gp, wp in zip(g.parts, w.parts):
+                self.assertEqual((gp.name, gp.matrix), (wp.name, wp.matrix))
+                self.assertEqual(gp.vertices, wp.vertices)
+                self.assertEqual(gp.indices, wp.indices)
+                self.assertEqual(gp.subs, wp.subs)
+        self.assertEqual(got.models, want.models)
+
+        # The bytes themselves, so a reader and writer wrong the same way fail.
+        idx = (out / "index.txt").read_bytes()
+        self.assertEqual(idx, b"g3cars 1 %s\ncar testcar testcar.g3m\nwheel testwheel testwheel.g3m\n"
+                         % hashlib.sha256(b"g3cars fixture").hexdigest().encode())
+        tb = (out / "textures.bin").read_bytes()
+        self.assertEqual(tb[:12], b"G3TX" + struct.pack("<II", 1, 1))
+        self.assertEqual(tb[12:44], b"testtex".ljust(32, b"\0"))
+        self.assertEqual(struct.unpack_from("<IHHHHI", tb, 44), (0, 2, 2, 2, 1, 20))
+        self.assertEqual(len(tb), 12 + 48 + 20)
+        self.assertEqual(tb[60:64], bytes([255, 0, 0, 255]))
+        car = (out / "testcar.g3m").read_bytes()
+        self.assertEqual(car[:8], b"G3MD\1\0\0\0")
+        self.assertEqual(struct.unpack_from("<6f2I", car, 8), (-1, -2, 0.5, 1, 2, 1, 2, 2))
+        self.assertEqual(car[40:52], bytes([60, 255, 0, 255, 0, 175, 0, 0, 0, 255, 255, 255]))
+        self.assertEqual(car[52:76], b"testwheel".ljust(24, b"\0"))
+        self.assertEqual(struct.unpack_from("<fI", car, 76), (0.75, 4))
+        self.assertEqual(car[84:108], b"wheel_lf_dummy".ljust(24, b"\0"))
+        self.assertEqual(struct.unpack_from("<3f", car, 108), (-1, 1.5, 0.25))
+        part = 84 + 4 * 36
+        self.assertEqual(car[part:part + 24], b"chassis_hi".ljust(24, b"\0"))
+        self.assertEqual(struct.unpack_from("<12f3I", car, part + 24),
+                         (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.5, 4, 6, 2))
+        v = part + 84
+        self.assertEqual(struct.unpack_from("<8f4B", car, v), (-1, -2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 255))
+        i = v + 4 * 36
+        self.assertEqual(struct.unpack_from("<6H", car, i), (0, 1, 2, 0, 2, 3))
+        s = i + 12
+        self.assertEqual(car[s:s + 20], struct.pack("<III", 0, 3, 0) + bytes([1, 1, 0, 0, 60, 255, 0, 255]))
+        self.assertEqual(car[s + 20:s + 40], struct.pack("<III", 3, 3, NONE) + bytes([2, 0, 0, 0, 255, 0, 175, 255]))
+        bonnet = s + 40
+        self.assertEqual(car[bonnet:bonnet + 12], b"bonnet_hi_ok")
+        self.assertEqual(len(car), bonnet + 84 + 3 * 36 + 3 * 2 + 20)
+
+    def test_reader_refuses_damage(self):
+        out = self.dir / "fx"
+        self.assertEqual(run_tool("fixture", out).returncode, 0)
+        car = out / "testcar.g3m"
+        good = car.read_bytes()
+        car.write_bytes(good[:-1])
+        with self.assertRaisesRegex(ValueError, "testcar.g3m: truncated"):
+            cache.read(out)
+        car.write_bytes(good + b"\0")
+        with self.assertRaisesRegex(ValueError, "testcar.g3m: 1 bytes past the end"):
+            cache.read(out)
+        car.write_bytes(good[:4] + struct.pack("<I", 2) + good[8:])
+        with self.assertRaisesRegex(ValueError, "not a v1 model"):
+            cache.read(out)
+        car.write_bytes(good)
+        (out / "index.txt").write_text("g3cars 2 " + "0" * 64 + "\n")
+        with self.assertRaisesRegex(ValueError, "first line"):
+            cache.read(out)
+
+
+class Convert(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_synthetic_convert(self):
+        iso = self.dir / "s.iso"
+        synthetic_disc(iso)
+        out = self.dir / "cars"
+        r = run_tool("convert", iso, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 3 textures; skipped: testboat (boat), "
+                                   "ghostcar (no ghostcar.dff in gta3.img)\n"
+                                   "textures not found (drawn untextured): testcar: missingtex\n")
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ["index.txt", "testcar.g3m", "textures.bin", "wheel_test.g3m"])
+        self.assertFalse(Path(str(out) + ".tmp").exists())
+        c = cache.read(out)
+        self.assertEqual(c.sha256, hashlib.sha256(iso.read_bytes()).hexdigest())
+        self.assertEqual((c.cars, c.wheels), ([("testcar", "testcar.g3m")], [("wheel_test", "wheel_test.g3m")]))
+        names = [t.name for t in c.textures]
+        self.assertEqual(sorted(names), ["bodytex", "gentex", "wheeltex"])   # "unused" is not stored
+        tex = {t.name: t for t in c.textures}
+        self.assertEqual((tex["bodytex"].format, tex["bodytex"].w, tex["bodytex"].mips),
+                         (cache.FORMATS["BC1"], 4, [bytes([7]) * 8]))
+        self.assertEqual((tex["gentex"].format, tex["gentex"].mips, tex["gentex"].has_alpha),
+                         (cache.FORMATS["BGRA8"], [bytes([1, 2, 3, 4])], True))
+        # The wheel texture comes from the archive's wheels.txd, not generic.txd's namesake.
+        self.assertEqual(tex["wheeltex"].format, cache.FORMATS["BC1"])
+
+        m = c.models["testcar.g3m"]
+        # Kept: chassis_hi and bonnet_hi_ok; not _dam, _dam01, _vlo.
+        self.assertEqual([p.name for p in m.parts], ["chassis_hi", "bonnet_hi_ok"])
+        chassis, bonnet = m.parts
+        self.assertEqual(chassis.matrix, (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.5))
+        # bonnet_dummy (x -> y, at (0,1,0)) then (1,0,1): (0,2,1).
+        self.assertEqual(bonnet.matrix, (0, -1, 0, 0, 1, 0, 0, 2, 0, 0, 1, 1))
+        self.assertEqual((m.bbox_min, m.bbox_max), ((-1, -2, 0.5), (1, 2.5, 1)))
+        self.assertEqual(m.colpairs, [((10, 20, 30), (40, 50, 60)), ((70, 80, 90), (10, 20, 30)),
+                                      ((40, 50, 60), (70, 80, 90))])   # the last line for a model wins
+        self.assertEqual((m.wheel_name, m.wheel_scale), ("wheel_test", 0.75))
+        self.assertEqual(m.wheel_points, [("wheel_lf_dummy", (-1, 1.5, 0.25)), ("wheel_rb_dummy", (1, -0.5, 0.25))])
+        self.assertEqual(chassis.vertices[1], (1, -2, 0, 0, 0, 1, 1, -2, 0, 0, 0, 255))
+        # One sub-mesh per material used, in material order.
+        bt = names.index("bodytex")
+        self.assertEqual(chassis.subs, [
+            cache.SubMesh(0, 3, bt, 1, 1, (60, 255, 0, 255)),           # specular 0.5: env mapped
+            cache.SubMesh(3, 3, NONE, 2, 0, (255, 0, 175, 255)),
+            cache.SubMesh(6, 3, names.index("gentex"), 0, 0, (200, 200, 200, 255))])  # MatFX, specular 0: none
+        self.assertEqual(chassis.indices, [0, 2, 3, 1, 2, 3, 0, 1, 2])
+        self.assertEqual(bonnet.subs, [cache.SubMesh(0, 3, NONE, 0, 1, (128, 128, 128, 255))])
+
+        w = c.models["wheel_test.g3m"]
+        self.assertEqual([p.name for p in w.parts], ["wheel_test_l0"])
+        # GTA III gives a wheel atomic a fresh frame: its frames are dropped.
+        self.assertEqual(w.parts[0].matrix, (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0))
+        self.assertEqual((w.bbox_min, w.bbox_max), ((0, -0.5, -0.5), (0, 0.5, 0.5)))
+        self.assertEqual(w.parts[0].subs, [cache.SubMesh(0, 3, names.index("wheeltex"), 0, 1, (255, 255, 255, 255))])
+        self.assertEqual((w.wheel_name, w.wheel_points, w.colpairs), ("", [], []))
+
+        # Converting again replaces the folder.
+        (out / "stale.g3m").write_bytes(b"x")
+        r = run_tool("convert", iso, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((out / "stale.g3m").exists())
+        # A folder that is not a cache is never replaced.
+        other = self.dir / "mine"
+        other.mkdir()
+        (other / "notes.txt").write_text("keep")
+        r = run_tool("convert", iso, other)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not a GTA III cars cache", r.stderr)
+        self.assertEqual((other / "notes.txt").read_text(), "keep")
+
+    def test_atomic_rename(self):
+        iso = self.dir / "s.iso"
+        synthetic_disc(iso, extra_cars=("goodcar", "badcar"), damaged="badcar")
+        out = self.dir / "cars"
+        tmp = Path(str(out) + ".tmp")
+        tmp.mkdir()                                      # left by an earlier crash
+        (tmp / "index.txt").write_text("g3cars 1 " + "0" * 64 + "\n")
+        r = run_tool("convert", iso, out)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+        self.assertRegex(r.stderr, r"^gta3_xbox_cars: badcar\.dff: chunk 0x.* overruns\n$")
+        self.assertFalse(out.exists())
+        self.assertFalse(tmp.exists())
+
+    def test_bad_image_exits_2(self):
+        bad = self.dir / "bad.iso"
+        bad.write_bytes(bytes(70 * 1024))
+        out = self.dir / "cars"
+        r = run_tool("convert", bad, out)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.stderr, "gta3_xbox_cars: not an Xbox XDVDFS image: %s\n" % bad)
+        self.assertFalse(out.exists())
+        self.assertFalse(Path(str(out) + ".tmp").exists())
+        r = run_tool("convert", self.dir / "missing.iso", out)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(len(r.stderr.splitlines()), 1)
+        self.assertIn("missing.iso", r.stderr)
+
+
+@unittest.skipUnless(os.environ.get("GTA3_XBOX_ISO"), "GTA3_XBOX_ISO not set (the user's own GTA III Xbox disc image)")
+class RealConvert(unittest.TestCase):
+    def test_real_convert(self):
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "gta3-cars"
+            r = run_tool("convert", os.environ["GTA3_XBOX_ISO"], out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertRegex(r.stdout, r"^converted \d+ cars, \d+ wheels, \d+ textures; skipped: ")
+            lines = (out / "index.txt").read_text().splitlines()
+            self.assertTrue(lines[0].startswith("g3cars 1 "))
+            self.assertGreaterEqual(sum(1 for x in lines if x.startswith("car ")), 40)
+            self.assertTrue((out / "banshee.g3m").exists())
+            banshee = cache.read_model(out / "banshee.g3m")
+            self.assertTrue(any(s.paint == 1 for p in banshee.parts for s in p.subs))
+            self.assertGreaterEqual(struct.unpack_from("<I", (out / "textures.bin").read_bytes(), 8)[0], 50)
+            c = cache.read(out)                          # every file whole and consistent
+            self.assertEqual(len(c.sha256), 64)
+            for _, f in c.cars:
+                m = c.models[f]
+                self.assertTrue(m.parts)
+                self.assertTrue(m.wheel_name)
+                self.assertIn((m.wheel_name, m.wheel_name + ".g3m"), c.wheels)
+                self.assertFalse(any("_dam" in p.name or "_vlo" in p.name for p in m.parts))
+
+
+if __name__ == "__main__":
+    unittest.main()

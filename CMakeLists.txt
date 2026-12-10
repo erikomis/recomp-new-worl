@@ -284,6 +284,9 @@ if(APPLE)
             # GTA III Xbox RenderWare models and textures (DFF, TXD); banshee from the disc when GTA3_XBOX_ISO is set.
             add_test(NAME gta3_xbox_rw COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_SOURCE_DIR}/tests/gta3_xbox_rw_test.py")
+            # GTA III cars converter and its cache folder (format v1); the real conversion when GTA3_XBOX_ISO is set.
+            add_test(NAME gta3_xbox_cache COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tests/gta3_xbox_cache_test.py")
             add_test(NAME gta2_replay_compare COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_replay_compare.py")
             # F10's GTA1 picture items, chosen, saved and read back (the host stubbed).
