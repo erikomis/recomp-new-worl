@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "gta2_view3d_map.h"
 
 static int fails;
@@ -343,6 +344,77 @@ static void test_chunk_hash_changes(void) {
     }
 }
 
+/* The spread check: every chunk hashed between a tick's first draw and the
+ * next tick's first draw, both included, whatever the draws a tick (1, 2, 3,
+ * 4, uneven, or a tick with none). */
+static void test_sweep_covers(void) {
+    static const int pattern[] = { 1, 4, 4, 4, 3, 4, 5, 2, 2, 1, 8, 4, 4, 0, 4, 3, 3, 1, 1, 4, 6, 4 };
+    const int nt = (int)(sizeof pattern / sizeof pattern[0]);
+    v3d_sweep_t sw; memset(&sw, 0, sizeof sw);
+    static int seen[64][V3D_NCHUNK];                 /* [tick][chunk]: hashed at the tick's draws, or at the next tick's first */
+    memset(seen, 0, sizeof seen);
+    int max_per_draw = 0, ticks_drawn[64], nd = 0;
+    for (int t = 0; t < nt; t++) {
+        for (int d = 0; d < pattern[t]; d++) {
+            int r[2][2], n = v3d_sweep_next(&sw, (uint32_t)(1000 + t), r), here = 0;
+            CHECK(n >= 0 && n <= 2, "tick %d draw %d: %d ranges", t, d, n);
+            for (int k = 0; k < n; k++) {
+                CHECK(r[k][0] >= 0 && r[k][0] < r[k][1] && r[k][1] <= V3D_NCHUNK, "range %d..%d", r[k][0], r[k][1]);
+                for (int i = r[k][0]; i < r[k][1]; i++) {
+                    seen[t][i] = 1, here++;
+                    if (d == 0) for (int u = t - 1; u >= 0; u--) if (pattern[u]) { seen[u][i] = 1; break; }   /* the last drawn tick's round, finished */
+                }
+            }
+            if (here > max_per_draw && t > 1 && pattern[t] == pattern[t - 1] && pattern[t] == pattern[t - 2] && pattern[t] == 4)
+                max_per_draw = here;   /* steady at 4 a tick (--fps 120): a quarter each */
+        }
+        if (pattern[t]) ticks_drawn[nd++] = t;
+    }
+    for (int j = 0; j + 1 < nd; j++) {                /* the last drawn tick's round may still be open */
+        int t = ticks_drawn[j], missing = 0;
+        for (int i = 0; i < V3D_NCHUNK; i++) missing += !seen[t][i];
+        CHECK(missing == 0, "tick %d (%d draws): %d chunks not checked by the next tick's first draw", t, pattern[t], missing);
+    }
+    CHECK(max_per_draw > 0 && max_per_draw <= 64, "4 steady draws a tick: %d chunks in a draw, want 64 at most", max_per_draw);
+    /* a whole rebuild counts as the round of its tick: nothing more that tick */
+    memset(&sw, 0, sizeof sw);
+    int r[2][2];
+    v3d_sweep_done(&sw, 7);
+    CHECK(v3d_sweep_next(&sw, 7, r) == 0, "after done, the same tick: chunks to check");
+    CHECK(v3d_sweep_next(&sw, 8, r) == 1 && r[0][0] == 0, "the next tick: a new round from chunk 0");
+}
+
+/* A chunk changed in a tick is made again within it: 4 draws a tick (--fps
+ * 120), the map changed in the last chunk the round reaches, before the
+ * tick's first draw. The hash of each chunk checked is compared with the one
+ * kept, as map_update does. */
+static void test_sweep_finds_change(void) {
+    reset(); blk(1, T, T, T, T, T, 0); blk(2, T + 1, T, T, T, T + 1, 0);
+    put(255, 255, 0, 1);                             /* chunk 255, the round's last */
+    uint64_t kept[V3D_NCHUNK];
+    for (int i = 0; i < V3D_NCHUNK; i++) kept[i] = v3d_chunk_hash(&S.m, i & 15, i >> 4);
+    for (int draws = 1; draws <= 4; draws++) {
+        v3d_sweep_t sw; memset(&sw, 0, sizeof sw);
+        v3d_sweep_done(&sw, 1);
+        for (int d = 1; d < draws; d++) { int r[2][2]; (void)v3d_sweep_next(&sw, 1, r); }
+        for (uint32_t t = 2; t < 4; t++) for (int d = 0; d < draws; d++) { int r[2][2]; (void)v3d_sweep_next(&sw, t, r); }   /* steady */
+        S.col[S.base[255 * 256 + 255] + 1] = 2;      /* tick 4 changes it: block 1 -> block 2 */
+        int found_at = -1;
+        for (uint32_t t = 4; t < 6 && found_at < 0; t++)
+            for (int d = 0; d < draws && found_at < 0; d++) {
+                int r[2][2], n = v3d_sweep_next(&sw, t, r);
+                for (int k = 0; k < n; k++)
+                    for (int i = r[k][0]; i < r[k][1]; i++) {
+                        uint64_t h = v3d_chunk_hash(&S.m, i & 15, i >> 4);
+                        if (h != kept[i]) { CHECK(i == 255, "%d draws: chunk %d changed", draws, i); found_at = (int)(t - 4) * 8 + d; }
+                    }
+            }
+        CHECK(found_at >= 0 && found_at < 8, "%d draws a tick: the changed chunk found at %d (tick %d, draw %d), want within tick 4",
+              draws, found_at, found_at < 0 ? -1 : 4 + found_at / 8, found_at < 0 ? -1 : found_at % 8);
+        S.col[S.base[255 * 256 + 255] + 1] = 1;
+    }
+}
+
 static void test_solid(void) {
     reset(); blk(1, T, T, T, T, T, 0); put(5, 5, 2, 1);
     CHECK(v3d_solid(&S.m, 5.5f, 5.5f, 2.5f) && !v3d_solid(&S.m, 5.5f, 5.5f, 3.5f) && !v3d_solid(&S.m, 6.5f, 5.5f, 2.5f), "solid");
@@ -394,11 +466,23 @@ static int real_maps(void) {
             total += got;
             (void)v3d_chunk_hash(&m, cx, cy);
         }
+        double best = 1e9;                           /* the change check's cost: all 256 chunks hashed, best of 5 */
+        for (int rep = 0; rep < 5; rep++) {
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            uint64_t sum = 0;
+            for (int i = 0; i < 256; i++) sum += v3d_chunk_hash(&m, i & 15, i >> 4);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-6;
+            if (ms < best) best = ms;
+            CHECK(sum != 0, "%s: no hash", names[k]);
+        }
         for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) for (int z = 0; z < 8; z++) if (v3d_block(&m, x, y, z)) blocks++;
         CHECK(bad == 0, "%s: %zu corners/uv/tiles out of range", names[k], bad);
         CHECK(total > 0, "%s: no faces", names[k]);
-        printf("%s: %zu faces (lid %zu, left %zu, right %zu, top %zu, bottom %zu) from %zu blocks in the grid, %u block types\n",
-               names[k], total, counts[0], counts[1], counts[2], counts[3], counts[4], blocks, m.nblocks);
+        printf("%s: %zu faces (lid %zu, left %zu, right %zu, top %zu, bottom %zu) from %zu blocks in the grid, %u block types; "
+               "the 256 chunks hashed in %.2f ms\n", names[k], total, counts[0], counts[1], counts[2], counts[3], counts[4], blocks,
+               m.nblocks, best);
         free(fb); v3d_dmap_free(&m); free(buf);
     }
     return found;
@@ -407,6 +491,7 @@ static int real_maps(void) {
 int main(void) {
     test_cube(); test_air_and_zero_faces(); test_flat_pair(); test_slope_26(); test_slope_7(); test_slope_45();
     test_diagonal_wall_45(); test_diagonal_walls_46_48(); test_diagonal_slopes_49_52(); test_partial_53_61(); test_rotation_flip_uv(); test_chunk_hash_changes(); test_solid();
+    test_sweep_covers(); test_sweep_finds_change();
     int found = real_maps();
     if (fails) { printf("FAILED (%d)\n", fails); return 1; }
     if (!found) { printf("synthetic cases passed; no map under GTA2_DATA: real-map part skipped\n"); return 77; }

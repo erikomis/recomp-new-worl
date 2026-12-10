@@ -291,7 +291,17 @@ static void trace_edge(const rstate_t *st, const rvert_t *a, const rvert_t *b, c
  * texels as d3d_raster_prepare cached them for this draw (argb, and keyed:
  * the colour key's), shown as the atlas copy shows them: not keyed, alpha
  * at least half. The whole image when the cache is not this draw's (said
- * once) or nothing shows. */
+ * once) or nothing shows. Its answers are kept per texture, generation and
+ * rect (a surface's gen moves whenever its pixels or colour key change): a
+ * sprite drawn frame after frame from the same texels is scanned once. A
+ * surface going away takes its entries with it (gta2_view3d_forget), so a new
+ * one at the same address finds none. */
+#define PART_SLOTS 1024                              /* a power of two */
+typedef struct { const surf_t *t; uint32_t gen; int x0, y0, w, h, tw, th; float u0, u1, v0, v1, f[4]; } part_slot_t;
+static part_slot_t g_part[PART_SLOTS];
+static int g_part_used;
+static uint64_t g_ck_part_hits, g_ck_part_scans;
+static void opaque_scan(const surf_t *t, const texrect_t *r, float f[4]);
 static void opaque_part(const surf_t *t, const texrect_t *r, float f[4]) {
     f[0] = f[1] = 0, f[2] = f[3] = 1;
     if (!t->argb || t->argb_gen != t->gen || t->argb_w != t->w || t->argb_h != t->h) {
@@ -299,6 +309,29 @@ static void opaque_part(const surf_t *t, const texrect_t *r, float f[4]) {
         if (!said) said = 1, fprintf(stderr, "[3d] sprites: a texture's texels are not at hand; its sprite stands on the whole image\n");
         return;
     }
+    uintptr_t k = (uintptr_t)t >> 4;
+    k ^= (uintptr_t)r->x0 * 0x9E37u ^ (uintptr_t)r->y0 * 0x85EBu ^ (uintptr_t)r->w * 0xC2B3u ^ (uintptr_t)r->h * 0x27D5u;
+    part_slot_t *e = &g_part[(k ^ k >> 10) & (PART_SLOTS - 1)];
+    if (e->t == t && e->gen == t->gen && e->x0 == r->x0 && e->y0 == r->y0 && e->w == r->w && e->h == r->h && e->tw == t->w &&
+        e->th == t->h && e->u0 == r->u0 && e->u1 == r->u1 && e->v0 == r->v0 && e->v1 == r->v1) {
+        memcpy(f, e->f, sizeof e->f);
+        g_ck_part_hits++;
+        return;
+    }
+    opaque_scan(t, r, f);
+    g_ck_part_scans++;
+    *e = (part_slot_t){ t, t->gen, r->x0, r->y0, r->w, r->h, t->w, t->h, r->u0, r->u1, r->v0, r->v1, { f[0], f[1], f[2], f[3] } };
+    g_part_used = 1;
+}
+
+/* A surface is going away (hle_metal_free_hook, gta2_main.c): its kept parts go. */
+void gta2_view3d_forget(surf_t *s) {
+    if (!g_part_used || !s) return;
+    for (int i = 0; i < PART_SLOTS; i++) if (g_part[i].t == s) g_part[i].t = NULL;
+}
+
+/* The scan itself: the texels that show, their bounding box as fractions. */
+static void opaque_scan(const surf_t *t, const texrect_t *r, float f[4]) {
     int x0 = r->w, y0 = r->h, x1 = -1, y1 = -1;
     for (int y = 0; y < r->h; y++)
         for (int x = 0; x < r->w; x++) {
@@ -466,12 +499,13 @@ static void check_tick(void) {
             g_ck_tiles / f, g_ck_used_max);
     fprintf(stderr, "[3d] capture detail: per frame over %llu frames: %.1f sprite calls, %.1f copies, %.1f shadows dropped, "
             "%.1f car images composited (%.1f left out), %.1f other sprite triangles dropped, %.1f calls without a quad, %.1f skipped (atlas full), %.1f copies failed; "
-            "types 2..8: %.1f %.1f %.1f %.1f %.1f %.1f %.1f, other %.1f\n",
+            "types 2..8: %.1f %.1f %.1f %.1f %.1f %.1f %.1f, other %.1f; opaque parts %.1f kept, %.1f scanned\n",
             (unsigned long long)g_ck_frames, g_ck_calls / f, g_ck_spr / f, g_ck_shadows / f, g_ck_over / f, g_ck_over_lost / f, g_ck_other / f, g_ck_noimg / f,
             g_ck_skipped / f, g_ck_copyfail / f, g_ck_types[2] / f, g_ck_types[3] / f, g_ck_types[4] / f, g_ck_types[5] / f,
-            g_ck_types[6] / f, g_ck_types[7] / f, g_ck_types[8] / f, (g_ck_types[0] + g_ck_types[1] + g_ck_types[9]) / f);
+            g_ck_types[6] / f, g_ck_types[7] / f, g_ck_types[8] / f, (g_ck_types[0] + g_ck_types[1] + g_ck_types[9]) / f,
+            g_ck_part_hits / f, g_ck_part_scans / f);
     g_ck_t0 = t, g_ck_frames = g_ck_spr = g_ck_tiles = g_ck_shadows = g_ck_other = g_ck_noimg = g_ck_skipped = 0;
-    g_ck_copyfail = g_ck_calls = g_ck_over = g_ck_over_lost = 0, g_ck_used_max = 0;
+    g_ck_copyfail = g_ck_calls = g_ck_over = g_ck_over_lost = g_ck_part_hits = g_ck_part_scans = 0, g_ck_used_max = 0;
     memset(g_ck_kind, 0, sizeof g_ck_kind), memset(g_ck_types, 0, sizeof g_ck_types);
 }
 
@@ -520,12 +554,14 @@ static void atlas_free(void) {
 
 /* ---- the city: the map's faces and the style's tiles, drawn on the GPU ----
  *
- * The map is [[0x662C08]] (v3d_dmap_from_guest). Once a world tick (the tick
- * counter at 0x5E5BF8, as gta2_replay.c reads it) each 16x16 chunk's hash is
- * taken (v3d_chunk_hash) and a chunk whose hash changed has its vertices made
- * again; a new map pointer or another level (the byte at 0x5EC070+0x403,
- * which sub_0045E550 returns as the level's number) makes them all again,
- * the old buffers released. Leaving the game releases them too.
+ * The map is [[0x662C08]] (v3d_dmap_from_guest). In every world tick (the
+ * tick counter at 0x5E5BF8, as gta2_replay.c reads it) each 16x16 chunk's
+ * hash is taken (v3d_chunk_hash), spread over the tick's draws
+ * (v3d_sweep_next: a quarter a draw at --fps 120, every chunk by the next
+ * tick's first draw at the latest), and a chunk whose hash changed has its
+ * vertices made again; a new map pointer or another level (the byte at
+ * 0x5EC070+0x403, which sub_0045E550 returns as the level's number) makes
+ * them all again, the old buffers released. Leaving the game releases them too.
  *
  * The tiles: sub_004C3040 registers tiles 0..1023 with d3ddll (0x004C3083,
  * call [0x5952E4]: 64, 64, pixels, palette). Their pixels come from
@@ -567,7 +603,7 @@ typedef struct { float vp[16]; float eye[4], fog[4], sky[4], lid[4], side[4], mi
 #define FRONT_VA 0x005EC070u                         /* +0x403: the level's number (sub_0045E550) */
 #define TICK_VA 0x005E5BF8u
 #define RENDER_CAM_VA 0x005E3CC4u
-#define NCHUNK 256
+#define NCHUNK V3D_NCHUNK
 #define FOG_END 40.0f                                /* blocks: the city's fog (spec: 40 to start with) */
 #define FOG_START 20.0f
 #define FOVY 60.0f
@@ -613,7 +649,7 @@ static v3d_dmap_t g_map;
 static uint32_t g_dmap_va;
 static uint32_t g_dmap_key[4];                       /* the map's column words and blocks: pointers and counts, as read */
 static int g_level = -1, g_map_live;
-static uint32_t g_map_tick = 0xFFFFFFFFu;
+static v3d_sweep_t g_sweep;                          /* the change check's round (v3d_sweep_next) */
 static uint64_t g_map_faces;
 static id<MTLTexture> g_tiles;                       /* 64x64 x 1024, BGRA8, mipmapped */
 static uint32_t g_tiles_key[5];                      /* style, TILE, PALX, PPAL, level it was made from */
@@ -687,7 +723,8 @@ static void chunk_free(chunk_t *c) { [c->vb release]; memset(c, 0, sizeof *c); }
 static void map_free(void) {
     for (int i = 0; i < NCHUNK; i++) chunk_free(&g_ch[i]);
     memset(&g_map, 0, sizeof g_map);
-    g_dmap_va = 0, g_level = -1, g_map_live = 0, g_map_tick = 0xFFFFFFFFu, g_map_faces = 0;
+    g_dmap_va = 0, g_level = -1, g_map_live = 0, g_map_faces = 0;
+    memset(&g_sweep, 0, sizeof g_sweep);
 }
 
 static v3d_face_t *g_faces;
@@ -748,7 +785,8 @@ static int chunk_build(int ci) {
     return 0;
 }
 
-/* Once a tick: the chunks whose hash changed made again. */
+/* Each draw: the chunks of this draw's share of the tick's round (v3d_sweep_next) whose hash changed made again;
+ * the whole map on a new map or level. */
 static void map_update(void) {
     uint32_t gmap = MEM32(DMAP_PTR_VA), dmap = gmap ? MEM32(gmap) : 0;   /* [[0x662C08]]: sub_004653C0 takes esi = [ecx], ecx = [0x662C08] */
     int level = MEM8(FRONT_VA + 0x403);
@@ -759,8 +797,8 @@ static void map_update(void) {
     uint32_t key[4] = { MEM32(dmap + 0x40008), MEM32(dmap + 0x4000C), MEM32(dmap + 0x40000), MEM32(dmap + 0x40004) };
     int all = dmap != g_dmap_va || level != g_level || !g_map_live || memcmp(key, g_dmap_key, sizeof key);
     uint32_t tick = MEM16(TICK_VA);
-    if (!all && tick == g_map_tick) return;
-    g_map_tick = tick;
+    int range[2][2], nrange;
+    if (!all && !(nrange = v3d_sweep_next(&g_sweep, tick, range))) return;
     double t0 = now_s();
     if (all) {
         map_free();
@@ -769,16 +807,19 @@ static void map_update(void) {
             if (!said) said = 1, fprintf(stderr, "[3d] map: [[0x662C08]] = %08X has no column words or blocks; no city, the world is drawn in 2D\n", dmap);
             return;
         }
-        g_dmap_va = dmap, g_level = level, g_map_live = 1, g_map_tick = tick;
+        g_dmap_va = dmap, g_level = level, g_map_live = 1;
         memcpy(g_dmap_key, key, sizeof key);
+        v3d_sweep_done(&g_sweep, tick);
+        nrange = 1, range[0][0] = 0, range[0][1] = NCHUNK;
     }
     int rebuilt = 0, failed = 0;
-    for (int i = 0; i < NCHUNK; i++) {
-        uint64_t h = v3d_chunk_hash(&g_map, i % 16, i / 16);
-        if (g_ch[i].have && g_ch[i].hash == h) continue;
-        if (chunk_build(i) != 0) failed++;
-        g_ch[i].hash = h, g_ch[i].have = 1, rebuilt++;
-    }
+    for (int k = 0; k < nrange; k++)
+        for (int i = range[k][0]; i < range[k][1]; i++) {
+            uint64_t h = v3d_chunk_hash(&g_map, i % 16, i / 16);
+            if (g_ch[i].have && g_ch[i].hash == h) continue;
+            if (chunk_build(i) != 0) failed++;
+            g_ch[i].hash = h, g_ch[i].have = 1, rebuilt++;
+        }
     if (failed) {
         static int said;
         if (!said) said = 1, fprintf(stderr, "[3d] map: %d chunks could not be made (no memory); left out\n", failed);

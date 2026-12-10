@@ -184,6 +184,8 @@ if(APPLE)
             COMPILE_OPTIONS "-O2;-w;-fno-strict-aliasing;-fwrapv")
         target_compile_options(gta2 PRIVATE -fno-strict-aliasing -fwrapv)
         set_source_files_properties(src/macos/gta2_gamma.c PROPERTIES COMPILE_OPTIONS "-O2")
+        # The 3D view's map: its change check hashes the 256 chunks every world tick on the game's thread.
+        set_source_files_properties(src/macos/gta2_view3d_map.c PROPERTIES COMPILE_OPTIONS "-O2")
         if(WITH_FFMPEG)
             target_compile_definitions(gta2 PRIVATE HLE_WITH_FFMPEG)
             target_link_libraries(gta2 PRIVATE PkgConfig::FFMPEG)

@@ -57,6 +57,18 @@ extern unsigned v3d_side_mirror;     /* a diagnostic, bits 1 << edge (L, R, T, B
  * faces; writes up to cap of them, so a call with cap 0 sizes the buffer. */
 size_t   v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap);
 uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy);   /* FNV-1a 64 of the chunk's column words and the blocks they reference */
+/* The change check spread over a world tick's draws (gta2_view3d.m's
+ * map_update): a round of the 256 chunks starts at the first draw of each
+ * tick, and each draw takes the next ceil(256 / n) of them, n the draws the
+ * last tick had; a round not done when the next tick comes is finished first,
+ * at that tick's first draw. So every chunk is hashed at least once between a
+ * tick's first draw and the next tick's first draw, both included: a chunk
+ * changed in a tick is made again by the next tick's first draw at the
+ * latest, within the tick itself when the draws are 1-4 a tick and steady. */
+#define V3D_NCHUNK 256
+typedef struct { uint32_t tick; int have, next, draws, last_draws; } v3d_sweep_t;   /* zeroed: no round yet */
+int  v3d_sweep_next(v3d_sweep_t *s, uint32_t tick, int range[2][2]);   /* this draw's chunks: n ranges [from, to), n 0..2 */
+void v3d_sweep_done(v3d_sweep_t *s, uint32_t tick);                     /* all 256 checked at this draw (the map made whole) */
 int      v3d_solid(const v3d_dmap_t *m, float x, float y, float z);  /* 1: the camera stops here: a road, pavement or field block (a slope to its lid), or an air block's wall */
 
 #endif

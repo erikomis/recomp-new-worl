@@ -376,10 +376,16 @@ size_t v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, siz
 
 /* ---- the chunk's hash, and the camera's collision ---- */
 
-static uint64_t fnv(uint64_t h, const void *d, size_t n) {
-    const uint8_t *p = d;
-    while (n--) { h ^= *p++; h *= 0x100000001B3ull; }
-    return h;
+/* 8 bytes at a time: xor in, multiply by an odd constant, fold the high half
+ * down. Each step is one-to-one in h, so a single changed word always gives
+ * another hash; the fold carries the high bits into the low ones, which the
+ * multiply alone never does. Byte-wise FNV-1a, which this replaced, took
+ * 2.7-3.1 ms for the 256 chunks of wil, ste or bil as the game built this file
+ * (no optimisation); this takes 0.46-0.53 ms at -O2, as CMakeLists.txt builds
+ * it now (the map test prints it for the real maps). */
+static inline uint64_t mix(uint64_t h, uint64_t w) {
+    h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+    return h ^ (h >> 29);
 }
 
 uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy) {
@@ -388,17 +394,47 @@ uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy) {
     for (int y = cy * V3D_CHUNK; y < (cy + 1) * V3D_CHUNK; y++)
         for (int x = cx * V3D_CHUNK; x < (cx + 1) * V3D_CHUNK; x++) {
             uint32_t i = m->base[y * 256 + x];
-            if (i >= m->ncol) { h = fnv(h, &i, 4); continue; }
-            uint32_t w = m->colwords[i];
-            int n = (int)(w & 0xFF) - (int)((w >> 8) & 0xFF);
+            if (i >= m->ncol) { h = mix(h, (uint64_t)i << 32 | 0xFFFFFFFFu); continue; }
+            const uint32_t *cw = m->colwords + i;
+            int n = (int)(cw[0] & 0xFF) - (int)((cw[0] >> 8) & 0xFF);
             if (n < 0 || i + 1 + (uint32_t)n > m->ncol) n = 0;
-            h = fnv(h, m->colwords + i, 4 * (size_t)(1 + n));
-            for (int k = 0; k < n; k++) {
-                uint32_t b = m->colwords[i + 1 + k];
-                if (b < m->nblocks) h = fnv(h, m->blocks + 12 * (size_t)b, 12);
+            int k = 0;
+            for (; k + 1 < n + 1; k += 2) h = mix(h, (uint64_t)cw[k] | (uint64_t)cw[k + 1] << 32);   /* the column words, two at a time */
+            if (k < n + 1) h = mix(h, cw[k]);
+            for (k = 0; k < n; k++) {
+                uint32_t b = cw[1 + k];
+                if (b >= m->nblocks) continue;
+                const uint8_t *p = m->blocks + 12 * (size_t)b;
+                uint64_t lo; uint32_t hi;
+                memcpy(&lo, p, 8), memcpy(&hi, p + 8, 4);
+                h = mix(mix(h, lo), hi);
             }
         }
     return h;
+}
+
+int v3d_sweep_next(v3d_sweep_t *s, uint32_t tick, int range[2][2]) {
+    int n = 0;
+    if (!s->have || tick != s->tick) {               /* a new tick: the last round finished, a new one begun */
+        if (s->have && s->next < V3D_NCHUNK) range[n][0] = s->next, range[n][1] = V3D_NCHUNK, n++;
+        if (s->have) s->last_draws = s->draws;
+        s->have = 1, s->tick = tick, s->next = 0, s->draws = 0;
+    }
+    s->draws++;
+    int per = s->last_draws > 0 ? (V3D_NCHUNK + s->last_draws - 1) / s->last_draws : V3D_NCHUNK;
+    if (s->next < V3D_NCHUNK) {
+        int end = s->next + per > V3D_NCHUNK ? V3D_NCHUNK : s->next + per;
+        range[n][0] = s->next, range[n][1] = end, n++;
+        s->next = end;
+    }
+    return n;
+}
+
+void v3d_sweep_done(v3d_sweep_t *s, uint32_t tick) {
+    if (s->have && tick != s->tick) s->last_draws = s->draws, s->draws = 0;
+    else if (!s->have) s->draws = 0;
+    s->have = 1, s->tick = tick, s->next = V3D_NCHUNK;
+    s->draws++;
 }
 
 /* What stops the camera. A block of ground type road, pavement or field is

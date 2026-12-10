@@ -315,8 +315,8 @@ extern int g_gta2_3d_want;               /* gta2_view3d.m */
 void gta2_view3d_toggle(void);           /* ...F9 */
 void gta2_view3d_shutdown(void);
 static int cli_3d;
+void gta2_view3d_forget(struct surf *s);
 extern int g_gta2_fps;                   /* gta2_fps.c */
-static const char *g_hd_pack;            /* --hd-pack: a compiled HD pack (gta2_hd.c) */
 static int g_preset_arg = -1;            /* --preset; else GTA2_PRESET, else F10's Picture */
 static int g_aa_arg = -1;                /* --aa; else F10's Anti-aliasing */
 static const char *g_lut_arg;            /* --lut FILE.cube[:strength] or GTA2_LUT */
@@ -344,6 +344,14 @@ void gta2_lighting_report(void);
 int gta2_hd_texture(struct surf *s, int *w, int *h, const uint32_t **argb, const uint8_t **keyed);
 void gta2_hd_forget(struct surf *s);
 int gta2_widescreen_start(void);
+/* A texture going away (hle_metal_free_hook): the HD pack's tie, if a pack is
+ * on, and the 3D view's kept sprite parts (gta2_view3d_forget tests a flag
+ * when it has none). */
+static const char *g_hd_pack;            /* --hd-pack: a compiled HD pack (gta2_hd.c) */
+static void surf_freed(struct surf *s) {
+    if (g_hd_pack) gta2_hd_forget(s);
+    gta2_view3d_forget(s);
+}
 void gta2_tile_report(void);
 void gta2_ws_selftest_report(void);
 int gta2_replay_start(void);
@@ -748,7 +756,6 @@ int main(int argc, char **argv) {
     if (g_hd_pack) {
         if (gta2_hd_start(g_hd_pack) != 0) return 1;
         hle_metal_texture_hook = gta2_hd_texture;
-        hle_metal_free_hook = gta2_hd_forget;
     }
     fprintf(stderr, "[host] GTA2 at %dx%d (--res, or F10's Resolution for the next start)\n", g_rm.res_w, g_rm.res_h);
     gta2_registry_seed();                /* the Manager's settings: renderer, 3D sound, resolution */
@@ -757,6 +764,7 @@ int main(int argc, char **argv) {
      * Without a Metal device it falls back to software by itself. */
     {   extern int gta_menu_gta2_fps(void);   /* F10's Frame rate, unless --fps said */
         static int from_cli = -1;
+    hle_metal_free_hook = surf_freed;
         if (from_cli < 0) from_cli = g_gta2_fps != 30;
         if (!from_cli && gta_menu_gta2_fps() > 30) g_gta2_fps = gta_menu_gta2_fps(); }
     if (getenv("GTA2_FPS")) {

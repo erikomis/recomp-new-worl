@@ -36,5 +36,7 @@ void gta2_view3d_shutdown(void);    /* the process is leaving (hle_on_exit, any 
 void gta2_view3d_pass(void *cmdbuf, void *color);  /* hle_metal_at_target's callback when gta2_view3d_on(): the city */
 int  gta2_view3d_active(void);      /* 1: the 3D pass has work this frame (on, the map and tiles ready): the city or the check */
 int  gta2_view3d_drawn(void);       /* 1: the 3D pass draws the world this frame (on, ready, not the top-down check) */
+struct surf;
+void gta2_view3d_forget(struct surf *s);   /* a texture going away (hle_metal_free_hook): its kept sprite parts go */
 
 #endif
