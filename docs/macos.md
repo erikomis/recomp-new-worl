@@ -953,54 +953,64 @@ DualSense's touchpad the menu. F10 (fn+F10, Cmd+M): scaling, fullscreen, the
 resolution (taken as the game starts) and sound, remembered in
 `gta2-macos.ini` beside the program.
 
-The 3D view (`--3d`, `GTA2_3D=1`, F9 in the game) is in progress. With 3D
-off the 2D picture and its effects take the path they took before it; with 3D
+Bring-up levers, both hosts: `GTA_KEYS="15:enter,19:enter,40:up*3"` plays a
+key script (seconds from launch, `*S` holds a key S seconds; `--autotap S`
+is one Enter), `GTA_SHOTS=DIR` writes each sampled frame as a PPM,
+`HLE_D3DFPS=1` prints the Direct3D scene rate, `--calltrace FILE` every
+function entered.
+
+### GTA2 in 3D
+
+An optional third-person view of GTA2's city, built only from what the game
+itself holds: the map in memory and the style's tiles, the sprites as the game
+draws them. `--3d`, `GTA2_3D=1`, `[game] mode3d=on` in `gta2-macos.ini`, F10's
+"3D view", or F9 in the game turn it on; the default is the original 2D. With
+3D off, every hook only tests a flag, and the 2D picture and its effects take
+the path they took before it. The game's logic is not touched: the one write
+is to the render camera's rectangles (`player+0x14C`, `+0x20..+0x2C` and
+`+0x78..+0x84`) for the frame's draw, put back before the next tick. With 3D
 on but no map or no tiles in memory, the 2D world is drawn and said so once
-(`GTA2_3D_NO_TILES=1` shows that fall back). `GTA2_3D_CHECK=topdown` compares
-the 3D city, drawn with the game's own projection, against the game's 2D
-picture every ten frames (`GTA2_3D_TOPDOWN_DUMP=DIR`, `GTA2_3D_TOPDOWN_DUMP_AT=a,b`
-write the pictures); its results and the regions that still differ are in
-[the GTA2 remaster audit](gta2-remaster-audit.md#vista-3d-conferência-de-cima-tarefa-5).
-In 3D a car is a box under its own sprite, 0.3 block high (an approximation:
-the game keeps no height for a car), its sides the sprite's edge darkened, with
-a shadow under it; its second image is drawn unlit on top, as the game draws
-it. People and every other object stand upright facing the camera
-(the game has no field that tells a decal from an object). The top-down check
-also compares the car tops (people are left out of it).
+(`GTA2_3D_NO_TILES=1` shows that fall back). Addresses come from GTA 2
+Recompiled (MIT, commit `f0dbee9`, `docs/re/`), each checked in the lift.
 
-The 3D camera sits behind the player: on foot 4 blocks back and 1.5 up, in a
-car 5 to 7 back by the car's speed (measured across ticks) and 2 up, looking a
-block ahead, eased by the game's time as the picture shows it (the ticks plus
-the `--fps` blend), so it moves with the sprites it follows and stands while
-the game is paused. It follows the player's ped or car as they are drawn, and
-in the game's own camera modes 2 and 3 (scripted cameras) the target of the
-game's aux camera. A jump of 3 blocks or more (respawn, a new target, a new
-level) is not smoothed: it snaps, and says so (`[3d] camera snapped`). Its
-collision ray starts at head height over the target, and the eye never goes
-below that: with a wall right behind, the camera comes in over the player and
-looks down at them. While the 3D view draws, the game's render rectangle is
-widened 4 times about its centre for the frame's draw and put back before the
-next tick, and the sprites d3ddll would drop as off its screen go on to the 3D
-view (render only), so cars and people further off are drawn; they fade out
-over the last 1.5 blocks of that rectangle, the way the camera looks.
-`GTA2_3D_RECT_F=N` (1 to 8) sets another factor, and `GTA2_3D_CAM_LOG=1`
-prints the camera every frame
-([the audit](gta2-remaster-audit.md#vista-3d-a-câmera-ao-vivo-tarefa-7) has
-the measurements).
-
-The game's arrows (the HUD's 17, at `[0x672F40]+0x1F18`) are drawn by the 3D
-pass when it runs: an arrow whose target is in view stands 1.2 blocks over it,
-bobbing 0.1 block once a second, its shaft in the colour of the arrow's own
-sprite and its head in that of the sprite drawn over it (green, red or yellow
-for the phones), faint where a wall hides it; one whose target is out of view
-points at it from the screen's edge. The colours are read from the sprites'
-texels as the game draws them (each gang's arrow has its own); until an arrow's
-sprite has been seen, the game draws it as before, and if its texels show
-nothing the brief's colours are used and said (`[3d] arrows: ...`). The game's
-own arrow draw still runs (it fills the game's quad buffer and sprite cache);
-only its triangles are left out of the 2D picture, and only for the arrows the
-3D pass drew in that frame. `GTA2_3D_ARROW_LOG=1` prints the manager's arrows
-and their targets.
+**What is shown, and how.**
+- **The city.** The map at `[[0x662C08]]` is turned into faces in 256 chunks
+  (wil 137705 faces, a few tens of ms), and read again when the level changes
+  (a city changed from the menu included). Lids and sides take the style's
+  tiles with their flip and rotation; sides follow the game's one rule
+  (`sub_0046BEA0`'s tables), slopes 1-52 and the partial blocks 53-61 their
+  drawers' shapes (`sub_00471CE0`, `sub_0046EDD0`, `sub_0046EE40`,
+  `sub_00471C30`, the side helpers `sub_00470060`..`sub_00470620`); codes 62
+  and 63 are the plain block, as `sub_00471F20` sends them. Animated tiles
+  (water, signs) show the game's current frame, read from its table at
+  `[[0x670684]+0x40]` each frame. With `--hd-pack`, the pack's tiles whose
+  indices match (the 2D path's SHA256 check) go into a second texture array
+  with mip levels, up to 256 texels a side; the cut texels stay the original
+  tile's.
+- **Sprites.** They are captured from d3ddll's own quads while the game draws
+  them, so they are the game's images, with its animation and the `--fps`
+  blend. A car is a box under its own sprite, 0.3 block high, its sides the
+  sprite's edge darkened, with a shadow under it, its second image (lights,
+  damage) drawn unlit on top as the game draws it. People and every other
+  object stand upright facing the camera (the game has no field that tells a
+  decal from an object).
+- **The arrows** (the HUD's 17, at `[0x672F40]+0x1F18`) are drawn by the 3D
+  pass: an arrow whose target is in view stands 1.2 blocks over it, bobbing
+  0.1 block once a second, in the colours of the arrow's own sprites (each
+  gang's arrow has its own; green, red or yellow for the phones), faint where
+  a wall hides it; one whose target is out of view points at it from the
+  screen's edge. Until an arrow's sprite has been seen, the game draws it as
+  before, and if its texels show nothing a fixed colour is used and said
+  (`[3d] arrows: ...`). The game's own arrow draw still runs (it fills its quad
+  buffer and sprite cache); only its triangles are left out of the 2D picture,
+  for the arrows the 3D pass drew in that frame.
+- **The sky and the fog** take their colour from the scene's ambient light,
+  which the game hands d3ddll each frame (`gbh_SetAmbient`, d3ddll's
+  `[0xE10838]`, read by `gta2_lighting.c`); `[3d] sky:` logs each change.
+  GTA2 has no rain (no rain or weather string in `gta2.exe` but "train").
+- **The picture's effects:** the 3D city is drawn before them, so the presets,
+  SMAA and bloom run over it. Ambient occlusion by distance is off in 3D and
+  logged once.
 
 The arrows are the only HUD draw tied to a place in the world. The lift
 reads the render camera (`[0x5E3CC4]`) at 22 places; `0x0045A5AE` is the
@@ -1030,30 +1040,118 @@ write that sets it. They fall into four groups.
   them, and the 3D view does not redraw them.
 - The arrows (`sub_004C82C0`), which the 3D pass draws over their targets.
 
-In 3D the sky and the fog take their colour from the scene's ambient light,
-which the game hands d3ddll each frame (`gbh_SetAmbient`, d3ddll's
-`[0xE10838]`, read by `gta2_lighting.c`). A dark level gets a dark sky, and
-`[3d] sky:` logs each change. GTA2 has no rain (no rain or weather string in
-`gta2.exe` but "train"; the effects table in the audit says the same), so
-there is nothing to draw. Animated tiles (water, signs) show the
-game's current frame. Every face drawer looks its tile up in the style's
-table at `[[0x670684]+0x40]` (`sub_004BF6B0`), the ANIM chunk's animations
-write the frames there each tick (`sub_004BF770`), and the 3D view reads that
-table at the start of each frame. If it cannot read the table, it logs
-`[3d] animated tiles shown still`. With `--hd-pack`, the pack's tiles also go
-into the 3D view. They go into a second texture array with mip levels, at the
-pack's scale up to 256 texels a side, and only for tiles whose indices match
-the pack entry, the same SHA256 check the 2D path makes. The cut texels stay
-the original tile's. `[3d] HD tiles:` logs the count, size and time. Without a
-pack, the 3D view uses the style's own tiles. The 3D city is drawn before the
-picture effects, so SMAA and bloom run over it. Ambient occlusion by distance
-is off in 3D and logged once.
+**The camera.** It sits behind the player: on foot 4 blocks back and 1.5 up,
+in a car 5 to 7 back by the car's speed (measured across ticks) and 2 up,
+looking a block ahead, eased by the game's time as the picture shows it (the
+ticks plus the `--fps` blend), so it moves with the sprites it follows and
+stands while the game is paused. It follows the player's ped or car as they
+are drawn, and in the game's own camera modes 2 and 3 (scripted cameras) the
+target of the game's aux camera. A jump of 3 blocks or more (respawn, a new
+target, a new level) is not smoothed: it snaps, and says so (`[3d] camera
+snapped`). Its collision ray starts at head height over the target, and the
+eye never goes below that: with a wall right behind, the camera comes in over
+the player and looks down at them.
 
-Bring-up levers, both hosts: `GTA_KEYS="15:enter,19:enter,40:up*3"` plays a
-key script (seconds from launch, `*S` holds a key S seconds; `--autotap S`
-is one Enter), `GTA_SHOTS=DIR` writes each sampled frame as a PPM,
-`HLE_D3DFPS=1` prints the Direct3D scene rate, `--calltrace FILE` every
-function entered.
+**How far it sees.** While the 3D view draws, the game's render rectangle is
+widened 4 times about its centre (F = 4) for the frame's draw and put back
+before the next tick, and the sprites d3ddll would drop as off its screen go
+on to the 3D view (render only), so cars and people further off are drawn;
+they fade out over the last 1.5 blocks of that rectangle, the way the camera
+looks. F was measured: sprites drawn a frame in wil's drive 14.5 at x1, 24.1
+at x4, 30.7 at x5, 41.3 at x6 (ste 38, 60, 69, 75); the block renderer's
+lists never filled (peak 142 of 1500) and the sprite atlas never filled. It
+stays 4 because the game's own sprite drawer, which runs on the main thread
+for every sprite in the rectangle, is the cost that grows with it, and at 120
+FPS the 3D view is already short of 120 (below). The city's fog runs from 20
+to 40 blocks, in the sky's colour, over the city and the sprites alike.
+
+**Measured** (the runs, their commands and the camera's and rectangle's
+earlier measurements are in the audit:
+[the live camera](gta2-remaster-audit.md#vista-3d-a-câmera-ao-vivo-tarefa-7),
+[rate, rectangle and soak](gta2-remaster-audit.md#vista-3d-ritmo-retângulo-soak-e-limites-tarefa-10-10-de-dezembro-de-2026)).
+- **The top-down check** (`GTA2_3D_CHECK=topdown`: the 3D city drawn with the
+  game's own projection against the game's 2D picture, every ten frames,
+  pixels more than 24/255 apart): steady views wil 0.07%, ste 0.58%, bil
+  0.55%; the first 5 s, while the camera arrives, wil 1.22%, ste 0.97%, bil
+  0.62%. Car tops, compared on their own, 0.25-0.98% (people are left out:
+  they stand). The regions that differed and what settled them are in
+  [the audit](gta2-remaster-audit.md#vista-3d-conferência-de-cima-tarefa-5).
+- **The logic is untouched:** `tools/compare_gta2_replay.py`, 3D off against
+  3D on with F9 pressed six times (twice in play, twice paused, twice in the
+  quit prompt), F = 4: the drive (`classic-driving`) 1483 ticks in common, 0
+  differ; the walk (`replay-walk`) 1037 ticks, 0 differ.
+- **The rate**, frames shown a second (mean, lowest 5 s window), the game's
+  ticks at 30.2-30.6 a second in every run; wil walks then drives, ste and
+  bil walk:
+
+  | City | 3D at 60, 1080p / 1440p / 4K | 3D at 120, 1080p / 1440p / 4K | 2D at 4K, 60 / 120 |
+  |---|---|---|---|
+  | wil | 57.0 / 56.6 / 54.1 (47.2) | 104.1 / 97.4 / 96.6 (71.8) | 57.4 / 113.8 |
+  | ste | 59.8 / 59.4 / 58.7 (57.6) | 100.3 / 80.6 / 74.2 (60.2) | 58.8 / 119.4 |
+  | bil | 60.0 / 59.8 / 59.0 (58.6) | 116.3 / 111.7 / 88.8 (58.2) | 60.0 / 119.3 |
+
+  At 60 the 3D view keeps the rate except in wil's drive, where the 2D
+  loses the same half second to the radio's stream decoded on load. At 120 it does
+  not: the GPU takes 1.2-3.8 ms a frame, but the `--fps` layer draws an extra
+  frame only if it can start 2 ms before the next tick, and the 3D view adds
+  CPU to every frame on the game's thread: the check for a changed map (a
+  hash over the map's chunks each frame, about 15% of that thread in ste) and
+  the game's sprite drawer for the widened rectangle (three times its 2D
+  share). Checking the map once a tick would win back the first.
+- **Respawns:** deaths (`WASTED`) and busts were reached in scripted runs,
+  six deaths and eight busts in the 40-minute run below. Each logs one
+  `[3d] camera snapped: ... moved` (21 to 223 blocks), and with
+  `GTA2_3D_CAM_LOG=1` the eye is at its resting place behind the player on
+  that very frame (4.27 blocks on foot) and moves by hundredths of a block
+  after: no swoop. While the death or the arrest plays, the 3D view follows
+  the game's aux camera (mode 2), as the 2D does.
+- **Memory and a long run:** 40 minutes at 1080p and `--fps 120` with 3D
+  on, silent, playing wil and then bil (the city changed from the menu at
+  17 minutes), and 25 minutes the same with 3D off: `leaks` counted 419
+  blocks (20048 bytes, the same system XPC connections) at every 5-minute
+  reading, in both modes, before and after the change, and nothing crashed.
+  With 3D on the live allocations step once by about 32 thousand (between
+  10 and 15 minutes) and stay there.
+
+**Known limits.**
+- People stand upright as flat cards showing their top-down art (a walking
+  sprite seen from above), facing the camera; there is nothing else to
+  stand.
+- A car's height is invented: a box 0.3 block high under its sprite (the game
+  keeps none).
+- No dynamic lights in 3D: the lids and sides take the game's light levels,
+  the sky and fog the scene's ambient; headlights and explosions light
+  nothing.
+- Sprites pop in and out at the widened rectangle's edge, softened by the
+  1.5-block fade.
+- At 120 FPS the rate falls short (above); at 60 it holds. The `--fps`
+  layer's own frame evenness, 3-4 ms off a steady motion at 60 and 120
+  (`gta2_fps.c`'s blend clock), is the 2D picture's as well; the 3D camera
+  adds nothing to it.
+- Slopes 1-44 do not follow their tiles' flip and rotation on their sides,
+  nor pair a flat side (their drawers, `sub_00471CE0` and those of
+  `sub_0046EF10`, are listed, not ported).
+- A flat side's reverse stands 1/256 block inside its block to lose the tie
+  with its neighbour, as the game draws the nearer block first; measured on
+  one case (bil's rose windows).
+- Colour 5's flashing arrows were never seen live; their rule (remap 7 while
+  the counter % 6 < 3, `0x004C82E2`..`0x004C8309`) is unit-tested only.
+- No night level was reached (the ambient read 1.00 in wil, ste and bil), so
+  the dark sky and fog are unverified below 1.00.
+- HD tiles in 3D are unit-tested only (`gta2_view3d_tiles_test`); no pack on
+  this machine.
+- While the game stands (paused, the quit prompt), the camera counts each
+  frame as a snap (the game's time did not move) and logs a `moved` snap of
+  0.0 blocks, up to its 200-line cap; the eye stays where it is.
+- A mode with GTA3/Vice City models (B) and GTA3's controls (C) are future
+  work, and need the player's own copies of those games (B's cars are
+  designed in
+  [the GTA3 cars design](superpowers/specs/2026-12-10-gta2-3d-cars-gta3-design.md)).
+
+**Levers.** `GTA2_3D_CHECK=topdown` (`GTA2_3D_TOPDOWN_DUMP=DIR`,
+`GTA2_3D_TOPDOWN_DUMP_AT=a,b` write the pictures), `GTA2_3D_NO_TILES=1`,
+`GTA2_3D_RECT_F=N` (1 to 8), `GTA2_3D_CAM_LOG=1` (the camera every frame),
+`GTA2_3D_ARROW_LOG=1` (the manager's arrows and their targets).
 
 ## Why MGL works here
 

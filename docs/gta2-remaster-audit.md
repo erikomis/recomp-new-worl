@@ -3165,3 +3165,122 @@ precisa ser redesenhada além das setas:
 - As setas, que já são redesenhadas (Tarefa 8).
 
 Os endereços de cada leitura estão em `docs/macos.md`.
+
+## Vista 3D: ritmo, retângulo, soak e limites (Tarefa 10, 10 de dezembro de 2026)
+
+**Ritmo.** Uma sessão do `tools/audit_gta2_macos.py --renderer metal` por
+caso, com `GTA2_3D=1` (fator 4), `--res` e `--fps`: wil é o
+`classic-driving` sem capturas (anda e, do tick 680, dirige), ste e bil são
+`city-ste` e `city-bil` (anda). Quadros mostrados por segundo pelas linhas
+`[fps]` (janelas de 5 s na cidade, sem a janela em que o nível começa); os
+ticks ficaram entre 30,2 e 30,6 por segundo em todas. 4K é `--res 3840x2160`
+(a tela desta máquina é de 3024x1964; o jogo desenha em 4K e o quadro é
+reduzido para a janela). Média (pior janela), `work/t10/fps`:
+
+| Cidade | Resolução | 3D a 60 | 3D a 120 | 2D a 60 | 2D a 120 |
+|---|---|---|---|---|---|
+| wil | 1080p | 57,0 (52,6) | 104,1 (74,2) | | |
+| wil | 1440p | 56,6 (51,8) | 97,4 (75,6) | | |
+| wil | 4K | 54,1 (47,2) | 96,6 (71,8) | 57,4 (53,4) | 113,8 (103,8) |
+| ste | 1080p | 59,8 (59,6) | 100,3 (79,4) | | |
+| ste | 1440p | 59,4 (58,8) | 80,6 (68,2) | | |
+| ste | 4K | 58,7 (57,6) | 74,2 (60,2) | 58,8 (58,4) | 119,4 (119,0) |
+| bil | 1080p | 60,0 (60,0) | 116,3 (114,8) | | |
+| bil | 1440p | 59,8 (59,8) | 111,7 (99,8) | | |
+| bil | 4K | 59,0 (58,6) | 88,8 (58,2) | 60,0 (59,6) | 119,3 (118,4) |
+
+A 60 o 3D segura o ritmo, menos na direção em wil, onde o 2D perde o mesmo
+meio segundo ao decodificar o stream do rádio ao entrar no carro
+(`[mss] stream loaded 'data\gtaudio\5.WAV' (63505548 bytes ...)`, um quadro de
+~0,5 s nos dois modos). A 120 não segura. A GPU gasta 1,2 a 3,8 ms por quadro;
+o limite é a CPU na thread do jogo. O `--fps` (`gta2_fps_step_end`) só desenha
+um quadro extra se puder começar 2 ms antes do próximo tick, e o 3D soma a
+cada quadro a conferência do mapa (`v3d_chunk_hash`, um hash de todos os
+chunks a cada quadro: 390 de 2609 amostras da thread em ste) e o desenho de
+sprites do jogo no retângulo alargado (`sub_004BE060`: 420 amostras contra
+137 em 2D). A passada 3D em si teve 21 amostras e a captura dos sprites 50
+(`sample` de 5 s, `work/t10/prof`). Conferir o mapa uma vez por tick, e não
+por quadro, devolveria a primeira parte; não foi mudado nesta tarefa.
+
+**Retângulo além de x4** (`work/t10/fs.log`, 1080p, 120 FPS, com um
+`sample` de 3 s por rodada):
+
+| Cidade, fator | Sprites por quadro | Quadros/s, média (pior) | Amostras de `sub_004BE060` |
+|---|---|---|---|
+| wil x1 / x4 / x5 / x6 | 14,5 / 24,1 / 30,7 / 41,3 | 74,9 / 75,6 / 81,6 / 77,3 (54 a 66) | 71 / 125 / 179 / 186 |
+| ste x1 / x4 / x5 / x6 | 38,1 / 60,2 / 68,6 / 75,0 | 85,9 / 85,8 / 70,2 / 82,8 (59 a 80) | 187 / 293 / 322 / 343 |
+
+As listas de blocos não passaram do pico de 142 de 1500 e o atlas não
+encheu. Os sprites continuam aumentando, mas o custo também, na thread do
+jogo, e o 3D já não segura 120 com x4: o fator fica em 4.
+
+**Replays no build final** (203f44f, `work/t10/rp`): 3D desligada contra
+3D ligada com F9 seis vezes, fator 4, como na Tarefa 7: dirigir 1483 ticks em
+comum, 0 diferem; andar 1037, 0 diferem. O F9 agora passa pelo menu
+(`gta_menu_gta2_toggle_3d`, a correção do GTA 1). Nesses logs, com o jogo
+parado (pausa, aviso de saída), a câmera registra a cada quadro um salto
+`moved` de 0,0 bloco: `v3d_cam_update` trata um quadro sem avanço do tempo do
+jogo como salto (`!(dt_s > 0)`); o alvo é o mesmo e o olho fica onde está,
+mas o log engana.
+
+**Morte.** As duas tentativas roteirizadas (`work/t10/death.sh`) não
+mataram: A, no carro do `classic-driving`, indo e voltando para bater até o
+carro pegar fogo, foi preso (BUSTED, delegacia em 233,5 187,5, de volta no
+carro de polícia em 215,5 179,5: salto de 52,1 blocos); B, a pé cruzando a
+avenida, não foi atropelado. A morte veio nos testes curtos do soak (andar e
+dirigir pelo relógio, 120 FPS): em wil (`wasted.wav`; a 3D segue a câmera
+auxiliar no modo 2 durante o WASTED e salta 55,8 blocos até o hospital em
+126,5 95,5, tick 6350) e em bil depois da troca de cidade (75,3 blocos, tick
+4792). No soak de 40 minutos com a 3D ligada (abaixo) houve seis mortes e
+oito prisões; com `GTA2_3D_CAM_LOG=1`, em cada salto o olho já está no
+primeiro quadro no lugar de repouso atrás do alvo (4,27 blocos a pé) e anda
+centésimos de bloco depois: sem varredura.
+
+**Soak** (`work/t10/soak.sh`; o binário rodado direto, porque o runner
+limita uma sessão a 1800 s). 1080p, `--fps 120`, sem som, entrada só do
+roteiro: os códigos de área digitados, wil, e pelo relógio andar, virar,
+entrar num carro, dirigir um pouco e sair a cada 30 s; aos 1040 s a troca
+de cidade pelo menu (Esc segurado 0,3 s e a rota da Tarefa 5) para bil; o
+mesmo jogo depois. `leaks` a cada 5 minutos. 40 minutos com a 3D ligada e
+25 com ela desligada:
+
+| Minuto | 3D desligada | 3D ligada | Cidade |
+|---|---|---|---|
+| 5, 10, 15 | 419 vazamentos, 20048 bytes | 419, 20048 | wil |
+| 20, 25 | 419, 20048 | 419, 20048 | bil |
+| 30, 35, 40 | | 419, 20048 | bil |
+
+Plano em todas as leituras, nos dois modos, antes e depois da troca; cada
+relatório tem 17 raízes, 3 delas os ciclos de XPC do sistema, e nenhuma
+linha cita o jogo ou a 3D. Os blocos vivos (não vazados) com a 3D ligada
+sobem uma vez, cerca de 32 mil entre os minutos 10 e 15, e ficam em 225 a
+226 mil até o fim; com ela desligada, 192 a 194 mil. Nenhuma queda. Na
+primeira tentativa a troca de cidade não aconteceu: o roteiro roda em zsh,
+onde `"$T:esc"` aplica o modificador `:e` a `$T` e o item ficou sem dois
+pontos (ignorado); corrigido com `${T}`.
+
+**GTA 1.** Desde a Tarefa 1 o `bin/gta1` não ligava (o menu compartilhado
+citava o estado do 3D, que só o alvo do GTA2 compila); corrigido no 203f44f.
+Esta tarefa compilou todos os alvos (`gta1`, `gta2` e os 13 executáveis de
+teste), rodou o CTest inteiro (21 de 21, com os três testes do conversor do
+GTA3 que entraram no main) e abriu o GTA1 por 20 s (intro e menu, 28 quadros
+por segundo).
+
+**Limites conhecidos**, além dos que as seções acima já dão:
+- pessoas em pé como cartões planos com a arte vista de cima;
+- altura do carro inventada (0,3 bloco);
+- sem luzes dinâmicas na 3D;
+- sprites que surgem e somem na borda do retângulo alargado, com o fade de
+  1,5 bloco;
+- a 120 FPS o ritmo cai (acima); a regularidade do `--fps`, 3 a 4 ms fora de
+  um movimento constante a 60 e 120, é a mesma do 2D, e a câmera não
+  acrescenta nada;
+- as rampas 1-44 não seguem espelho e rotação nos lados (Tarefa 9);
+- o desempate do verso (1/256 de bloco) foi medido num caso só;
+- as setas de cor 5, que piscam, nunca foram vistas em execução (só teste);
+- nenhum nível noturno foi alcançado: céu e neblina abaixo de 1,00 de luz
+  ambiente não foram vistos;
+- tiles HD na 3D só com teste unitário (não há pack nesta máquina);
+- com o jogo parado, o salto de 0,0 bloco registrado a cada quadro (acima);
+- um modo com modelos do GTA3/Vice City (B) e os controles do GTA3 (C) ficam
+  para depois e precisam das cópias do próprio jogador.

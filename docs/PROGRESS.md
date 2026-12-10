@@ -2,6 +2,27 @@
 
 Phase-by-phase checklist. The README carries the summary; this is the long form.
 
+## GTA2 in 3D — 10 December 2026
+
+An optional third-person view of GTA2's city (`--3d`, `mode3d=on`, F10's 3D
+view, F9 in the game), built from the game's own map, tiles and sprites; the
+default stays the original 2D, and with 3D off every hook only tests a flag.
+The long form is in docs/macos.md ("GTA2 in 3D") and the GTA2 audit.
+
+- [x] The city from the map in memory: lids, sides by the game's rule, slopes, partial blocks, codes 62/63, animated tiles; read again on a level change
+- [x] Sprites captured from d3ddll's quads: cars as boxes 0.3 block high with their second image unlit, people and objects upright; the mission arrows drawn over their targets
+- [x] A chase camera on the game's time, with a head-height collision ray, snapping on a respawn (deaths and busts seen, no swoop) or a level change
+- [x] The render rectangle widened 4 times for the draw only (the logic camera untouched); x5 and x6 measured and not taken
+- [x] Top-down check against the game's own 2D: steady views 0.07-0.58%, first windows 0.62-1.22%, car tops 0.25-0.98%
+- [x] The logic untouched: the walk and drive replays with F9 pressed six times, 0 ticks differ
+- [x] The rate at 1080p, 1440p and 4K in wil, ste and bil: 60 FPS held except in wil's drive, where the 2D drops as well; the 30 ticks held throughout
+- [x] A 40-minute run at 1080p and 120 FPS with 3D on, wil then bil (the city changed from the menu), and 25 minutes with 3D off: `leaks` 419 blocks at every reading in both, no crash
+- [x] Every target built (GTA1 links again), the full CTest suite, a GTA1 start
+- [ ] 120 FPS in 3D: 74-116 frames a second against 114-119 in 2D (the map's change check each frame and the game's sprite drawer for the wider rectangle)
+- [ ] A night level; colour-5 arrows live; HD tiles from a real pack
+- [ ] Slopes 1-44: their sides' flip, rotation and flat pairs
+- [ ] GTA3 models (B; its cars designed in docs/superpowers/specs/2026-12-10-gta2-3d-cars-gta3-design.md) and GTA3 controls (C), from the player's own copies
+
 ## Native macOS GTA2 update — 27 November 2026
 
 The checklist below includes the earlier Windows bring-up history. GTA2 is no
