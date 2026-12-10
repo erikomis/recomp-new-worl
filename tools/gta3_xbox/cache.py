@@ -26,9 +26,13 @@ textures.bin:
     f32 bbox_min[3], bbox_max[3]: model space, over the parts kept, after
         their transforms (+Y forward, +Z up, GTA III's units)
     u32 nparts, u32 ncolpairs
-    ncolpairs x (u8 r, g, b primary; u8 r, g, b secondary), carcols.dat's
+    ncolpairs x (u8 r, g, b primary; u8 r, g, b secondary), carcols.dat's,
+        at most 8 (as GTA III reads them)
     char[24] wheel model name (empty for none), f32 wheel_scale,
-    u32 nwheelpts, nwheelpts x (char[24] dummy name, f32 pos[3])
+    u32 nwheelpts, nwheelpts x (char[24] dummy name, f32 pos[3]): named
+        model-space points, the wheel_*_dummy frames, then "headlights"
+        and "taillights" when the car has them (tell them apart by name;
+        the wheels' start with "wheel_")
     per part:
       char[24] name
       f32 m[12]: the part-to-model transform, 3 rows of 4, row-major:
@@ -65,6 +69,7 @@ NO_TEXTURE = 0xFFFFFFFF
 FORMATS = {"BGRA8": 0, "BC1": 1, "BC2": 2, "BC3": 3}
 PAINT_PRIMARY = (60, 255, 0)
 PAINT_SECONDARY = (255, 0, 175)
+MAX_COLOUR_PAIRS = 8
 
 _TEX_HEAD = struct.Struct("<32sIHHHHI")          # 48 bytes
 _MODEL_HEAD = struct.Struct("<4sI6fII")          # 40 bytes
@@ -111,7 +116,7 @@ class Model:
     colpairs: list                  # ((r, g, b), (r, g, b))
     wheel_name: str
     wheel_scale: float
-    wheel_points: list              # (dummy name, (x, y, z))
+    wheel_points: list              # (dummy name, (x, y, z)): wheel_*_dummy, then headlights, taillights
     parts: list
 
 
@@ -250,6 +255,8 @@ def read_textures(path):
 # -- <name>.g3m ---------------------------------------------------------------
 
 def write_model(path, m):
+    if len(m.colpairs) > MAX_COLOUR_PAIRS:
+        raise ValueError("%d colour pairs, at most %d" % (len(m.colpairs), MAX_COLOUR_PAIRS))
     with open(path, "wb") as f:
         f.write(_MODEL_HEAD.pack(MODEL_MAGIC, VERSION, *m.bbox_min, *m.bbox_max, len(m.parts), len(m.colpairs)))
         for a, b in m.colpairs:
@@ -278,6 +285,8 @@ def read_model(path, n_textures=None):
     magic, version, *box, nparts, ncol = r.take(_MODEL_HEAD)
     if magic != MODEL_MAGIC or version != VERSION:
         raise ValueError("%s: not a v%d model (%r, version %d)" % (name, VERSION, magic, version))
+    if ncol > MAX_COLOUR_PAIRS:
+        raise ValueError("%s: %d colour pairs, at most %d" % (name, ncol, MAX_COLOUR_PAIRS))
     col = struct.Struct("<6B")
     colpairs = []
     for _ in range(ncol):
@@ -377,7 +386,8 @@ def write(folder, c):
 
 def fixture():
     """A tiny synthetic cache for the C loader's tests: car "testcar" (2
-    parts, 4 wheel points, 2 colour pairs) and wheel "testwheel", over one
+    parts, 6 named points: 4 wheel_*_dummy, headlights and taillights; 2
+    colour pairs) and wheel "testwheel", over one
     2x2 BGRA8 texture with 2 levels. Every float is exact in f32."""
     tex = Texture("testtex", FORMATS["BGRA8"], 2, 2,
                   [bytes([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128]),
@@ -400,7 +410,8 @@ def fixture():
     car = Model((-1.0, -2.0, 0.5), (1.0, 2.0, 1.0), [((60, 255, 0), (255, 0, 175)), ((0, 0, 0), (255, 255, 255))],
                 "testwheel", 0.75,
                 [("wheel_lf_dummy", (-1.0, 1.5, 0.25)), ("wheel_rf_dummy", (1.0, 1.5, 0.25)),
-                 ("wheel_lb_dummy", (-1.0, -1.5, 0.25)), ("wheel_rb_dummy", (1.0, -1.5, 0.25))],
+                 ("wheel_lb_dummy", (-1.0, -1.5, 0.25)), ("wheel_rb_dummy", (1.0, -1.5, 0.25)),
+                 ("headlights", (0.75, 2.0, 0.5)), ("taillights", (0.75, -2.0, 0.5))],
                 [chassis, bonnet])
     disc = [(0.0, -0.5, -0.5, -1.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 255),
             (0.0, 0.5, -0.5, -1.0, 0.0, 0.0, 1.0, 0.0, 0, 0, 0, 255),

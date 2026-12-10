@@ -17,7 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests"))
-from gta3_xbox import cache, rw, xdvdfs  # noqa: E402
+from gta3_xbox import cache, rw, txd, xdvdfs  # noqa: E402
+import gta3_xbox_cars as cars  # noqa: E402
 import gta3_xbox_disc_test as disct  # noqa: E402  (the synthetic XDVDFS and Xbox container builders)
 import gta3_xbox_rw_test as rwt  # noqa: E402  (the RenderWare chunk builders)
 
@@ -133,7 +134,10 @@ def testcar_dff():
               frame("chassis_vlo", 0),
               frame("door_lf_hi_dam01", 0),
               frame("wheel_lf_dummy", 0, pos=(-1, 1.5, 0.25)),
-              frame("wheel_rb_dummy", 2, pos=(-1.5, -1, 0.25))]
+              frame("wheel_rb_dummy", 2, pos=(-1.5, -1, 0.25)),
+              frame("taillights", 0, pos=(0, -2, 0.375)),
+              frame("brakelights", 0, pos=(0, -2, 0.5)),
+              frame("headlights", 2, pos=(0.5, 0.25, 0.25))]
     fx = struct.pack("<IIfII", 2, 2, 0.5, 0, 0) + struct.pack("<I", 0)  # a MatFX env map
     body = geometry([(-1, -2, 0), (1, -2, 0), (1, 2, 0), (-1, 2, 0)],
                     [(0, 1, 2, 2), (0, 2, 3, 0), (1, 2, 3, 1)],
@@ -179,7 +183,8 @@ col
 end
 car
 testcar, 0,1, 2,0
-testcar, 0,1, 2,0, 1,2
+nothere
+testcar, 0,1, 2,0, 1,2, 0,0, 1,1, 2,2, 0,2, 1,0, 2,1
 nothere, 1,1
 end
 """
@@ -254,10 +259,14 @@ class Fixture(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<6f2I", car, 8), (-1, -2, 0.5, 1, 2, 1, 2, 2))
         self.assertEqual(car[40:52], bytes([60, 255, 0, 255, 0, 175, 0, 0, 0, 255, 255, 255]))
         self.assertEqual(car[52:76], b"testwheel".ljust(24, b"\0"))
-        self.assertEqual(struct.unpack_from("<fI", car, 76), (0.75, 4))
+        self.assertEqual(struct.unpack_from("<fI", car, 76), (0.75, 6))
         self.assertEqual(car[84:108], b"wheel_lf_dummy".ljust(24, b"\0"))
         self.assertEqual(struct.unpack_from("<3f", car, 108), (-1, 1.5, 0.25))
-        part = 84 + 4 * 36
+        self.assertEqual(car[84 + 4 * 36:84 + 4 * 36 + 24], b"headlights".ljust(24, b"\0"))
+        self.assertEqual(struct.unpack_from("<3f", car, 84 + 4 * 36 + 24), (0.75, 2, 0.5))
+        self.assertEqual(car[84 + 5 * 36:84 + 5 * 36 + 24], b"taillights".ljust(24, b"\0"))
+        self.assertEqual(struct.unpack_from("<3f", car, 84 + 5 * 36 + 24), (0.75, -2, 0.5))
+        part = 84 + 6 * 36
         self.assertEqual(car[part:part + 24], b"chassis_hi".ljust(24, b"\0"))
         self.assertEqual(struct.unpack_from("<12f3I", car, part + 24),
                          (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.5, 4, 6, 2))
@@ -334,10 +343,16 @@ class Convert(unittest.TestCase):
         # bonnet_dummy (x -> y, at (0,1,0)) then (1,0,1): (0,2,1).
         self.assertEqual(bonnet.matrix, (0, -1, 0, 0, 1, 0, 0, 2, 0, 0, 1, 1))
         self.assertEqual((m.bbox_min, m.bbox_max), ((-1, -2, 0.5), (1, 2.5, 1)))
-        self.assertEqual(m.colpairs, [((10, 20, 30), (40, 50, 60)), ((70, 80, 90), (10, 20, 30)),
-                                      ((40, 50, 60), (70, 80, 90))])   # the last line for a model wins
+        # The last line for a model wins; GTA III reads 16 indices of it (8
+        # pairs); a one-word model line inside "car" does not end the section.
+        c0, c1, c2 = (10, 20, 30), (40, 50, 60), (70, 80, 90)
+        self.assertEqual(m.colpairs, [(c0, c1), (c2, c0), (c1, c2), (c0, c0), (c1, c1), (c2, c2), (c0, c2),
+                                      (c1, c0)])
         self.assertEqual((m.wheel_name, m.wheel_scale), ("wheel_test", 0.75))
-        self.assertEqual(m.wheel_points, [("wheel_lf_dummy", (-1, 1.5, 0.25)), ("wheel_rb_dummy", (1, -0.5, 0.25))])
+        # The wheel dummies, then headlights and taillights (in that order,
+        # whatever the frames' order; brakelights are not kept).
+        self.assertEqual(m.wheel_points, [("wheel_lf_dummy", (-1, 1.5, 0.25)), ("wheel_rb_dummy", (1, -0.5, 0.25)),
+                                          ("headlights", (-0.25, 1.5, 0.25)), ("taillights", (0, -2, 0.375))])
         self.assertEqual(chassis.vertices[1], (1, -2, 0, 0, 0, 1, 1, -2, 0, 0, 0, 255))
         # One sub-mesh per material used, in material order.
         bt = names.index("bodytex")
@@ -369,6 +384,29 @@ class Convert(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("not a GTA III cars cache", r.stderr)
         self.assertEqual((other / "notes.txt").read_text(), "keep")
+        # A run stopped between its two renames left the cache as .old: the
+        # next run puts it back first, even if that run then fails.
+        old = Path(str(out) + ".old")
+        out.rename(old)
+        bad = self.dir / "bad.iso"
+        bad.write_bytes(bytes(70 * 1024))
+        r = run_tool("convert", bad, out)
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse(old.exists())
+        self.assertEqual(cache.read(out).cars, [("testcar", "testcar.g3m")])
+
+    def test_unknown_texture_format_is_a_value_error(self):
+        with tempfile.TemporaryDirectory() as t:
+            w = cache.TextureWriter(os.path.join(t, "textures.bin"))
+            try:
+                found = cars.Textures(w)
+                odd = txd.Texture("odd", "", "PAL4", 4, 4, [bytes(8)], False)
+                with self.assertRaisesRegex(ValueError, "texture 'odd' of testcar: format PAL4"):
+                    found.index("ODD", ({"odd": odd},), "testcar")
+                with self.assertRaisesRegex(ValueError, "texture format 7"):
+                    w.add(cache.Texture("odd", 7, 4, 4, [bytes(8)], False))
+            finally:
+                w.close()
 
     def test_atomic_rename(self):
         iso = self.dir / "s.iso"
@@ -414,6 +452,10 @@ class RealConvert(unittest.TestCase):
             self.assertTrue((out / "banshee.g3m").exists())
             banshee = cache.read_model(out / "banshee.g3m")
             self.assertTrue(any(s.paint == 1 for p in banshee.parts for s in p.subs))
+            points = [n for n, _ in banshee.wheel_points]
+            self.assertEqual(points[-2:], ["headlights", "taillights"])
+            self.assertEqual(sorted(points[:-2]), ["wheel_lb_dummy", "wheel_lf_dummy", "wheel_rb_dummy",
+                                                   "wheel_rf_dummy"])
             self.assertGreaterEqual(struct.unpack_from("<I", (out / "textures.bin").read_bytes(), 8)[0], 50)
             c = cache.read(out)                          # every file whole and consistent
             self.assertEqual(len(c.sha256), 64)
@@ -423,6 +465,7 @@ class RealConvert(unittest.TestCase):
                 self.assertTrue(m.wheel_name)
                 self.assertIn((m.wheel_name, m.wheel_name + ".g3m"), c.wheels)
                 self.assertFalse(any("_dam" in p.name or "_vlo" in p.name for p in m.parts))
+                self.assertLessEqual(len(m.colpairs), 8)
 
 
 if __name__ == "__main__":

@@ -15,8 +15,10 @@ What is read from the disc:
                       id, wheel scale; only type "car" is converted) and the
                       "objs" section, which names the wheel model ids.
   data/carcols.dat    the colour palette ("col") and each model's colour
-                      pairs ("car"; a later line for a model replaces an
-                      earlier one, as GTA III's loader does).
+                      pairs ("car"), as GTA III's LoadVehicleColours reads
+                      them: at most 16 indices (8 pairs) a line, and a
+                      later line for a model replaces an earlier one. Only
+                      "col", "car" and "end" switch the section.
   models/gta3.img     <model>.dff and <txd>.txd of each car, wheels.txd.
   models/generic.txd  the shared textures (on this disc there is no
                       vehicle.txd).
@@ -31,8 +33,11 @@ whose frame name contains "_dam" (damaged), "_lo" (removed by the game) or
 "_vlo" (the far LOD) is dropped; the rest ("*_hi*", "*_ok*", "extraN") is
 kept. Each part's transform is its frame chain up to, not including, the
 clump's root frame (the game sets that to the vehicle's matrix). The
-bounding box is over the kept parts after their transforms. Wheel points are
-the frames named wheel_*_dummy.
+bounding box is over the kept parts after their transforms. The named
+dummy points (the cache's "wheel points" block) are the frames named
+wheel_*_dummy, in frame order, then GTA III's "headlights" and "taillights"
+dummies when the car has them (a reader tells them apart by name: the
+wheels start with "wheel_"); each is the frame's model-space position.
 
 The sub-mesh env map follows GTA III's vehicle rule (re3's
 CVehicleModelInfo::SetEnvironmentMapCB): a material with specular > 0 is
@@ -62,6 +67,9 @@ from gta3_xbox import cache, img, rw, txd, xdvdfs  # noqa: E402
 PROG = "gta3_xbox_cars"
 IDENTITY = ((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0))
 DROPPED_PARTS = ("_dam", "_lo", "_vlo")
+LIGHT_DUMMIES = ("headlights", "taillights")
+CARCOLS_SECTIONS = ("col", "car")
+MAX_COLOUR_PAIRS = 8                # GTA III reads at most 16 indices a line
 CACHE_FILE = re.compile(r"^(index\.txt|textures\.bin|[^/]+\.g3m)$")
 
 
@@ -111,17 +119,19 @@ def parse_carcols(text, name="carcols.dat"):
         if not line:
             continue
         words = [w for w in re.split(r"[\s,]+", line) if w]
-        if len(words) == 1 and not words[0].isdigit():
+        if len(words) == 1 and words[0].lower() in CARCOLS_SECTIONS + ("end",):
             section = None if words[0].lower() == "end" else words[0].lower()
             continue
         try:
+            if section is None:
+                raise ValueError("outside a col or car section")
             if section == "col":
                 rgb = tuple(int(w) for w in words[:3])
                 if len(rgb) != 3 or any(not 0 <= c <= 255 for c in rgb):
                     raise ValueError("not a colour")
                 palette.append(rgb)
             elif section == "car":
-                nums = [int(w) for w in words[1:]]
+                nums = [int(w) for w in words[1:2 * MAX_COLOUR_PAIRS + 1]]
                 if len(nums) % 2:
                     raise ValueError("an odd number of colour indices")
                 for c in nums:
@@ -189,6 +199,8 @@ class Textures:
         for d in dicts:
             t = d.get(key)
             if t is not None:
+                if t.format not in cache.FORMATS:
+                    raise ValueError("texture %r of %s: format %s has no cache format" % (t.name, model, t.format))
                 return self.writer.add(cache.Texture(t.name, cache.FORMATS[t.format], t.w, t.h, t.mips,
                                                      t.has_alpha))
         if (model, name) not in self.missing:
@@ -241,8 +253,12 @@ def car_model(clump, car, wheel_name, colpairs, dicts, textures):
         raise Skip("no parts kept")
     parts = [make_part(n, m, g, dicts, textures, car["model"]) for n, m, g in kept]
     lo, hi = bbox([(m, g) for _, m, g in kept], car["model"])
-    points = [(f.name, tuple(mats[i][r][3] for r in range(3))) for i, f in enumerate(clump.frames)
+    def where(i):
+        return tuple(mats[i][r][3] for r in range(3))
+    points = [(f.name, where(i)) for i, f in enumerate(clump.frames)
               if f.name.startswith("wheel_") and f.name.endswith("_dummy")]
+    for light in LIGHT_DUMMIES:
+        points += [(f.name, where(i)) for i, f in enumerate(clump.frames) if f.name.lower() == light][:1]
     return cache.Model(lo, hi, colpairs, wheel_name, car["wheel_scale"], points, parts)
 
 
@@ -349,6 +365,9 @@ def write_atomically(outdir, fill):
     there is kept), no <outdir>.tmp."""
     outdir = os.path.abspath(outdir)
     tmp, old = outdir + ".tmp", outdir + ".old"
+    # A run stopped between its two renames left the earlier cache as .old.
+    if not os.path.lexists(outdir) and os.path.isdir(old) and not os.path.islink(old) and _is_cache_dir(old):
+        os.rename(old, outdir)
     for p in (outdir, tmp, old):
         if os.path.lexists(p) and not (os.path.isdir(p) and not os.path.islink(p) and _is_cache_dir(p)):
             raise ValueError("%s exists and is not a GTA III cars cache folder; not replacing it" % p)
