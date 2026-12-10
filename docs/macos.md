@@ -964,10 +964,11 @@ function entered.
 An optional third-person view of GTA2's city, built only from what the game
 itself holds: the map in memory and the style's tiles, the sprites as the game
 draws them. `--3d`, `GTA2_3D=1`, `[game] mode3d=on` in `gta2-macos.ini`, F10's
-"3D view", or F9 in the game turn it on; the default is the original 2D. With
-3D off, every hook only tests a flag, and the 2D picture and its effects take
-the path they took before it. The game's logic is not touched: the one write
-is to the render camera's rectangles (`player+0x14C`, `+0x20..+0x2C` and
+"3D view", or F9 in the game turn it on (`GTA2_3D=0` keeps it off over the
+ini); the default is the original 2D. With 3D off, every hook only tests a
+flag, and the 2D picture and its effects take the path they took before it.
+The game's logic is not touched: the one write is to the render camera's
+rectangles (`player+0x14C`, `+0x20..+0x2C` and
 `+0x78..+0x84`) for the frame's draw, put back before the next tick. With 3D
 on but no map or no tiles in memory, the 2D world is drawn and said so once
 (`GTA2_3D_NO_TILES=1` shows that fall back). Addresses come from GTA 2
@@ -1090,15 +1091,29 @@ earlier measurements are in the audit:
   | ste | 59.8 / 59.4 / 58.7 (57.6) | 100.3 / 80.6 / 74.2 (60.2) | 58.8 / 119.4 |
   | bil | 60.0 / 59.8 / 59.0 (58.6) | 116.3 / 111.7 / 88.8 (58.2) | 60.0 / 119.3 |
 
-  At 60 the 3D view keeps the rate except in wil's drive, where the 2D
-  loses the same half second to the radio's stream decoded on load. At 120 it does
-  not: the GPU takes 1.2-3.8 ms a frame, but the `--fps` layer draws an extra
-  frame only if it can start 2 ms before the next tick, and the 3D view adds
-  CPU to every frame on the game's thread: the check for a changed map (a
-  hash over the map's chunks each frame, about 15% of that thread in ste) and
-  the game's sprite drawer for the widened rectangle (three times its 2D
-  share). Checking the map once a tick would win back the first.
-- **Respawns:** deaths (`WASTED`) and busts were reached in scripted runs,
+  At 60 the 3D view keeps the rate except in wil's drive: at 4K its two
+  drive windows ran 47 and 50 frames a second, the 2D's 53 and 54, both
+  losing about half a second to the radio's stream decoded on load (a
+  0.5 s frame in either). At 120 it did not hold the rate in this table:
+  the GPU takes 1.2-3.8 ms a frame, but the `--fps` layer draws an extra
+  frame only if it can start 2 ms before the next tick, so one slow frame
+  drops the tick's later extras. The 3D view's own cost was on the game's
+  thread, once a tick: the check for a changed map hashed all 256 chunks
+  byte by byte on the tick's first draw (390 of 2609 main-thread samples in
+  a 5 s profile of ste), a spike that missed the 8.3 ms budget of that frame.
+  The check now hashes 8 bytes at a time in a file built with `-O2` (the
+  whole map 0.46-0.53 ms against 2.7-3.1 ms, `gta2_view3d_map_test` on the
+  real maps) and spreads the chunks over the tick's draws (a quarter each at
+  120; every chunk still checked by the next tick's first draw,
+  `test_sweep_*`). Measured in one session against the build before it
+  (`work/fix/rate.log`, two runs each, `--fps 120`): ste at 4K 99.4 and
+  106.2 frames a second (lowest windows 78.6, 82.4) became 117.3 and 117.5
+  (115.8, 115.4); wil at 1080p 109.6 and 109.7 (87.0, 88.8) became 114.8
+  and 115.0 (106.6, 107.6), its lowest windows the drive with the radio's
+  stream. The same profile now puts 89 samples in the hash against 414 in
+  the build before (`work/fix/prof.log`). The game's sprite drawer for the
+  widened rectangle stays (three times its 2D share).
+- **Respawns:** deaths (`WASTED`) and busts were reached in the soak's play,
   six deaths and eight busts in the 40-minute run below. Each logs one
   `[3d] camera snapped: ... moved` (21 to 223 blocks), and with
   `GTA2_3D_CAM_LOG=1` the eye is at its resting place behind the player on

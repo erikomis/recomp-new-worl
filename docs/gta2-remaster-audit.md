@@ -3189,18 +3189,20 @@ reduzido para a janela). Média (pior janela), `work/t10/fps`:
 | bil | 1440p | 59,8 (59,8) | 111,7 (99,8) | | |
 | bil | 4K | 59,0 (58,6) | 88,8 (58,2) | 60,0 (59,6) | 119,3 (118,4) |
 
-A 60 o 3D segura o ritmo, menos na direção em wil, onde o 2D perde o mesmo
-meio segundo ao decodificar o stream do rádio ao entrar no carro
-(`[mss] stream loaded 'data\gtaudio\5.WAV' (63505548 bytes ...)`, um quadro de
-~0,5 s nos dois modos). A 120 não segura. A GPU gasta 1,2 a 3,8 ms por quadro;
+A 60 o 3D segura o ritmo, menos na direção em wil: em 4K as duas janelas da
+direção deram 47 e 50 quadros por segundo em 3D e 53 e 54 em 2D, os dois
+perdendo cerca de meio segundo ao decodificar o stream do rádio ao entrar no
+carro (`[mss] stream loaded 'data\gtaudio\5.WAV' (63505548 bytes ...)`, um
+quadro de ~0,5 s nos dois modos). A 120 não segura. A GPU gasta 1,2 a 3,8 ms por quadro;
 o limite é a CPU na thread do jogo. O `--fps` (`gta2_fps_step_end`) só desenha
 um quadro extra se puder começar 2 ms antes do próximo tick, e o 3D soma a
-cada quadro a conferência do mapa (`v3d_chunk_hash`, um hash de todos os
-chunks a cada quadro: 390 de 2609 amostras da thread em ste) e o desenho de
-sprites do jogo no retângulo alargado (`sub_004BE060`: 420 amostras contra
-137 em 2D). A passada 3D em si teve 21 amostras e a captura dos sprites 50
-(`sample` de 5 s, `work/t10/prof`). Conferir o mapa uma vez por tick, e não
-por quadro, devolveria a primeira parte; não foi mudado nesta tarefa.
+conferência do mapa (`v3d_chunk_hash`: 390 de 2609 amostras da thread em ste)
+e o desenho de sprites do jogo no retângulo alargado (`sub_004BE060`: 420
+amostras contra 137 em 2D). A passada 3D em si teve 21 amostras e a captura
+dos sprites 50 (`sample` de 5 s, `work/t10/prof`). A conferência já rodava uma
+vez por tick, não por quadro: o custo era um pico, no primeiro quadro de cada
+tick, do hash byte a byte dos 256 chunks, que estourava os 8,3 ms daquele
+quadro. Corrigido depois (ver "Correções finais" abaixo).
 
 **Retângulo além de x4** (`work/t10/fs.log`, 1080p, 120 FPS, com um
 `sample` de 3 s por rodada):
@@ -3218,10 +3220,9 @@ jogo, e o 3D já não segura 120 com x4: o fator fica em 4.
 3D ligada com F9 seis vezes, fator 4, como na Tarefa 7: dirigir 1483 ticks em
 comum, 0 diferem; andar 1037, 0 diferem. O F9 agora passa pelo menu
 (`gta_menu_gta2_toggle_3d`, a correção do GTA 1). Nesses logs, com o jogo
-parado (pausa, aviso de saída), a câmera registra a cada quadro um salto
-`moved` de 0,0 bloco: `v3d_cam_update` trata um quadro sem avanço do tempo do
-jogo como salto (`!(dt_s > 0)`); o alvo é o mesmo e o olho fica onde está,
-mas o log engana.
+pausado, a câmera registrava saltos `moved` de 0,0 bloco: `v3d_cam_update`
+tratava um quadro sem avanço do tempo do jogo como salto (`!(dt_s > 0)`).
+Corrigido depois (ver "Correções finais" abaixo).
 
 **Morte.** As duas tentativas roteirizadas (`work/t10/death.sh`) não
 mataram: A, no carro do `classic-driving`, indo e voltando para bater até o
@@ -3284,3 +3285,50 @@ por segundo).
 - com o jogo parado, o salto de 0,0 bloco registrado a cada quadro (acima);
 - um modo com modelos do GTA3/Vice City (B) e os controles do GTA3 (C) ficam
   para depois e precisam das cópias do próprio jogador.
+
+## Vista 3D: correções finais (revisão final, 10 de dezembro de 2026)
+
+Os scripts e logs estão em `work/fix/`. Cada execução passou pelo
+`work/scripts/slot.sh`, com `GTA_AUDIO_MUTE=1`.
+
+**Conferência do mapa.** O hash agora processa 8 bytes por vez (xor,
+multiplicação por uma constante ímpar e dobra da metade alta), e
+`gta2_view3d_map.c` é compilado com `-O2`. O mapa inteiro levava de 2,7 a
+3,1 ms e agora leva de 0,46 a 0,53 ms (`gta2_view3d_map_test` nos mapas
+reais). Os 256 chunks também passaram a ser repartidos entre os quadros do
+tick (`v3d_sweep_next`: um quarto por quadro a 120). Todo chunk continua
+conferido até o primeiro quadro do tick seguinte (`test_sweep_covers`,
+`test_sweep_finds_change`). O retângulo visível de cada sprite também fica
+guardado por textura e geração (`opaque_part`). No mesmo dia, comparado com
+o build anterior (`work/fix/rate.log`, duas rodadas de cada, `--fps 120`,
+média e pior janela):
+
+| Caso | Antes | Depois |
+|---|---|---|
+| ste 4K | 99,4 (78,6); 106,2 (82,4) | 117,3 (115,8); 117,5 (115,4) |
+| wil 1080p | 109,6 (87,0); 109,7 (88,8) | 114,8 (106,6); 115,0 (107,6) |
+
+O p99 do quadro caiu de 34 para 19 ms em ste e de 29 para 14-17 ms em wil.
+No `sample` de 5 s de ste em 1080p (`work/fix/prof.log`), o hash caiu de 414
+para 89 amostras e `opaque_part` de 52 para 2. As piores janelas de wil
+continuam sendo as da direção, com o stream do rádio.
+
+**Câmera parada.** Durante a pausa o contador de ticks fica parado, mas o
+blend do `--fps` continua indo de 0 a 1 a cada 33 ms sobre sprites que não
+se movem. O tempo da câmera (`v3d_game_time`) agora nunca volta: termina o
+blend do último tick e para junto. Com `dt` 0 e sem salto, `v3d_cam_update`
+mantém olho, alvo e direção e só roda a colisão. Na rodada com pausa
+(`work/fix/pause2.log`, girando no lugar na hora da pausa, `GTA2_3D_CAM_LOG=1`),
+o olho ficou parado nos 4,5 s da pausa. O passo de entrada foi de 0,077 bloco,
+contra no máximo 0,173 no segundo anterior. O único salto registrado foi o do
+primeiro quadro. No build anterior, a mesma rodada registrou 136 saltos
+`moved`, um a cada volta do blend.
+
+**Outros pontos.** A decisão 3D fica fixa por quadro (`g_frame_on`, tomada no
+início do desenho). O `host-3d` de um script de teclas vai para o pump. O
+hook de triângulo é lido uma vez em `m_triangle`. `city_free` libera os
+buffers de rascunho. Falhas que antes passavam em silêncio agora são
+registradas uma vez. `GTA2_3D=0` e `GTA2_3D=1` são respeitados. O código morto
+foi removido. Replays com F9 seis vezes: dirigir 1483 ticks, 0 diferem; andar
+1037, 0 diferem. `leaks` com a 3D ligada, desligada, ligada e desligada:
+417, 417, 419 e 417 blocos.
