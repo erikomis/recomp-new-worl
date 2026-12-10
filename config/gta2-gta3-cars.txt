@@ -1,1 +1,92 @@
-# GTA2 car key -> GTA III model: "<gta2-key> <gta3name|none> [scale=<f>] [flip]". Filled in by a later task.
+# GTA2 car -> GTA III model, for GTA2's 3D view (mode A with the user's own GTA III Xbox cars).
+# Line: <gta2-key> <gta3name|none> [scale=<f>] [flip]; '#' starts a comment. Names only, no game data.
+# The key is the GTA2 car model, the byte at [car+0x84] (car_key in src/macos/gta2_view3d.m); keys
+# 256 and up would be the fallback, 256 + the car's base sprite number, never needed so far.
+# GTA2 names are e.gxt's car<model> texts. w/l is the car's width over its length: the GTA2
+# sprite's px (CARI) against the GTA III model's bounding box. The model is scaled to the GTA2
+# car's length, so a match more than 20% off in w/l was swapped for a better-shaped car or none.
+# none: drawn as the box with its sprite. The owner may edit this file.
+
+0   corpse     # Romero: a hearse: GTA III's Romero's Hearse; w/l 0.50 vs 0.50 (+0%)
+1   kuruma     # Wellard: a plain sedan; w/l 0.47 vs 0.43 (-8%)
+2   stallion   # Aniston BD4: a muscle coupe; w/l 0.47 vs 0.47 (+0%)
+3   patriot    # Pacifier: a big armoured vehicle: the Patriot, GTA III's military 4x4, keeps the shape; barracks w/l 0.38 (-33%); w/l 0.56 vs 0.54 (-4%)
+4   rumpo      # G4 Bank Van: the bank van: securica w/l 0.37 (-26%), the same job; rumpo, a van, keeps the shape; w/l 0.51 vs 0.48 (-6%)
+5   sentinel   # Beamer: an executive saloon (BMW-like), as the Sentinel; w/l 0.50 vs 0.46 (-8%)
+6   none       # Box Car (42x128 px): a train box car: no trains among GTA III cars
+7   linerun    # Box Truck: a long box truck: mule w/l 0.41 (+30%), the box truck; the Linerunner, a truck with its box, fits; w/l 0.32 vs 0.37 (+16%)
+8   manana     # Bug: a small beetle-like car; no beetle in GTA III, the Manana is the small old car; w/l 0.58 vs 0.50 (-14%)
+10  landstal   # Bulwark: a big 4x4/estate, as the Landstalker; w/l 0.53 vs 0.53 (-1%)
+11  bus        # Bus: bus with bus (spec); w/l 0.31 vs 0.31 (-1%)
+12  police     # Cop Car: police with police (spec); w/l 0.51 vs 0.46 (-9%)
+13  manana     # Minx: a small saloon; w/l 0.52 vs 0.50 (-4%)
+14  peren      # Eddy: a compact family car; w/l 0.48 vs 0.46 (-5%)
+16  blista     # Panto: a small hatchback; w/l 0.57 vs 0.49 (-15%)
+17  firetruk   # Fire Truck: fire truck with fire truck (spec); w/l 0.33 vs 0.36 (+12%)
+18  stallion   # Shark: a big coupe: the Stallion is closer than the sports cars (banshee w/l 0.44 (-19%)); w/l 0.54 vs 0.47 (-13%)
+19  infernus   # GT-A1: sports with sports (spec); w/l 0.48 vs 0.40 (-17%)
+21  trash      # Garbage Truck: garbage truck with the Trashmaster; w/l 0.42 vs 0.43 (+2%)
+22  patriot    # Armed Land Roamer: the Land Roamer with a gun: an army 4x4, as the Patriot; w/l 0.55 vs 0.54 (-2%)
+23  mrwhoop    # Hot Dog Van: a vending van, as the ice-cream van (spec); w/l 0.51 vs 0.56 (+9%)
+24  none       # Hot Dog Dummy 1 (44x86 px): a hot dog van "dummy" entry (rating 99), no GTA III match
+25  none       # Hot Dog Dummy 2 (44x86 px): a hot dog van "dummy" entry (rating 99), no GTA III match
+26  none       # Hot Dog Dummy 3 (30x58 px): a hot dog van "dummy" entry (rating 99), no GTA III match
+27  mrwhoop    # Ice-Cream Van: ice cream with the Mr Whoopee (spec); w/l 0.51 vs 0.56 (+9%)
+28  stretch    # Dementia Limousine: a limousine; w/l 0.33 vs 0.30 (-9%)
+29  manana     # Dementia: a very small car; w/l 0.59 vs 0.50 (-16%)
+30  patriot    # Land Roamer: a Land Rover-like 4x4, as the Patriot; w/l 0.55 vs 0.54 (-2%)
+31  esperant   # Jefferson: a big old saloon, as the Esperanto; w/l 0.43 vs 0.43 (+0%)
+32  stretch    # Stretch Limousine: a stretch limousine; w/l 0.29 vs 0.30 (+5%)
+33  stretch    # Sports Limousine: a sports limousine; w/l 0.29 vs 0.30 (+3%)
+34  ambulan    # Medicar: ambulance with ambulance (spec), kept though just over 20% off; w/l 0.34 vs 0.40 (+20%)
+35  pony       # Benson: a van; w/l 0.50 vs 0.45 (-10%)
+36  manana     # Schmidt: a small boxy car; w/l 0.45 vs 0.50 (+10%)
+37  blista     # Miara: a compact hatchback; w/l 0.52 vs 0.49 (-6%)
+38  bfinject   # Big Bug: a beach buggy (a big Bug), the BF Injection; moonbeam w/l 0.50 (-25%); w/l 0.67 vs 0.60 (-11%)
+39  idaho      # Morton: a saloon; esperant w/l 0.43 (-22%); w/l 0.55 vs 0.46 (-17%)
+40  manana     # Maurice: a small old rounded car (Morris-like); w/l 0.52 vs 0.50 (-4%)
+41  bobcat     # Pickup: pickups with pickups (spec); w/l 0.53 vs 0.45 (-15%)
+42  idaho      # A-Type: an old saloon; w/l 0.44 vs 0.46 (+5%)
+44  banshee    # Arachnid: sports with sports (spec); w/l 0.52 vs 0.44 (-15%)
+45  manana     # Spritzer: a small car; w/l 0.50 vs 0.50 (+0%)
+46  stinger    # Stinger: sports with sports (spec), the same name; w/l 0.48 vs 0.44 (-9%)
+47  cheetah    # Meteor: sports with sports (spec); w/l 0.51 vs 0.44 (-14%)
+48  cheetah    # Meteor: sports with sports (spec): the same car as 47; w/l 0.51 vs 0.44 (-14%)
+49  cheetah    # Hachura: sports with sports (spec); infernus w/l 0.40 (-21%); w/l 0.50 vs 0.44 (-13%)
+50  sentinel   # B-Type: an old gangster saloon; no 1930s car in GTA III; w/l 0.56 vs 0.46 (-18%)
+51  cabbie     # Taxi Xpress: taxi with taxi (spec): the boxy cab, as the Cabbie; w/l 0.56 vs 0.47 (-16%)
+52  enforcer   # SWAT Van: the SWAT van, as the Enforcer; w/l 0.48 vs 0.39 (-20%)
+53  stinger    # Michelli Roadster: sports with sports (spec): a roadster; w/l 0.48 vs 0.44 (-9%)
+54  rhino      # Tank: tank with the Rhino (spec); w/l 0.57 vs 0.61 (+7%)
+55  none       # Tanker (40x128 px): a tanker trailer: GTA III has no trailers
+56  taxi       # Taxi: taxi with taxi (spec); w/l 0.53 vs 0.46 (-13%)
+57  banshee    # T-Rex: sports with sports (spec); w/l 0.47 vs 0.44 (-7%)
+58  bobcat     # Tow Truck: a tow truck: none in GTA III, flatbed w/l 0.38 (-25%); the Bobcat, a light truck; w/l 0.51 vs 0.45 (-11%)
+59  none       # Train (42x128 px): a train
+60  none       # Train Cab (42x128 px): a train's cab
+61  none       # Train FB (42x128 px): a train flatbed wagon
+62  banshee    # Trance-Am: sports with sports (spec): a Trans Am-like car; w/l 0.44 vs 0.44 (+0%)
+63  none       # Truck Cab (40x63 px): a truck's tractor unit alone: GTA III has none (linerun w/l 0.37 (-42%): it carries its box)
+64  none       # Truck Cab SX (42x64 px): a truck's tractor unit alone: GTA III has none (linerun w/l 0.37 (-44%): it carries its box)
+65  none       # Container (42x128 px): a container trailer: GTA III has no trailers
+66  none       # Transporter (42x128 px): a car transporter trailer: GTA III has no trailers
+67  rumpo      # TV Van: a TV van; w/l 0.58 vs 0.48 (-18%)
+68  rumpo      # Van: a van; w/l 0.58 vs 0.48 (-18%)
+69  rumpo      # U-Jerk Truck: a small removal truck: yankee w/l 0.43 (-25%), mule w/l 0.41 (-28%); the Rumpo van is closest; w/l 0.57 vs 0.48 (-16%)
+70  cheetah    # Z-Type: sports with sports (spec); w/l 0.53 vs 0.44 (-18%)
+71  stallion   # Rumbler: a muscle car; w/l 0.50 vs 0.47 (-6%)
+72  none       # Wreck 0 (40x128 px): a wreck: GTA III has no wreck model
+73  none       # Wreck 1 (40x64 px): a wreck: GTA III has no wreck model
+74  none       # Wreck 2 (34x62 px): a wreck: GTA III has no wreck model
+75  none       # Wreck 3 (32x63 px): a wreck: GTA III has no wreck model
+76  none       # Wreck 4 (32x107 px): a wreck: GTA III has no wreck model
+77  none       # Wreck 5 (25x61 px): a wreck: GTA III has no wreck model
+78  none       # Wreck 6 (24x44 px): a wreck: GTA III has no wreck model
+79  none       # Wreck 7 (36x106 px): a wreck: GTA III has no wreck model
+80  none       # Wreck 8 (40x72 px): a wreck: GTA III has no wreck model
+81  none       # Wreck 9 (56x81 px): a wreck: GTA III has no wreck model
+82  banshee    # Jagular XK: sports with sports (spec); infernus w/l 0.40 (-21%); w/l 0.50 vs 0.44 (-12%)
+83  banshee    # Furore GT: sports with sports (spec); w/l 0.51 vs 0.44 (-14%)
+84  fbicar     # Special Agent Car: the special agents' car, as the FBI car; w/l 0.48 vs 0.43 (-11%)
+85  none       # Hot Dog Dummy 4 (46x81 px): a hot dog van "dummy" entry (rating 99), no GTA III match
+86  bus        # Karma Bus: the Karma bus, as the bus; coach w/l 0.29 (-25%); w/l 0.38 vs 0.31 (-18%)

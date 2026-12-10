@@ -1,7 +1,8 @@
 /* GTA III cars cache loader, table and per-car maths. argv[1] is a fixture
  * folder written by `python3 -I tools/gta3_xbox_cars.py fixture <dir>`; the
- * damaged copies are made beside it (<dir>.t1, <dir>.t2 ...). Run under ASan
- * and LeakSanitizer by CMake. */
+ * damaged copies are made beside it (<dir>.t1, <dir>.t2 ...). argv[2] is the
+ * shipped table, argv[3] the GTA III car names it is checked against. Run
+ * under ASan and LeakSanitizer by CMake. */
 #include "gta2_cars3d.h"
 
 #include <math.h>
@@ -263,9 +264,55 @@ static void test_wheels(void)
     CHECK(NEAR(spin, 3.0f));
 }
 
+/* The shipped table (config/gta2-gta3-cars.txt) against the GTA III car names
+ * (tools/gta3_xbox/carnames.txt, names only): it parses with no error, it has
+ * a line for each of GTA2's 83 car models (0..86 but 9, 15, 20 and 43, the
+ * models of the CARI chunk of wil, ste and bil), each name is a GTA III car,
+ * and the spec's fixed matches hold. */
+static void test_real_table(const char *table, const char *names)
+{
+    static const struct { int key; const char *name; } spec[] = {
+        { 56, "taxi" }, { 12, "police" }, { 34, "ambulan" }, { 17, "firetruk" },
+        { 11, "bus" }, { 54, "rhino" }, { 27, "mrwhoop" }, { 41, "bobcat" },
+    };
+    char why[256], ln[128], known[64][32];
+    int nknown = 0, key, models = 0;
+    g3c_table_t t;
+    FILE *f = fopen(names, "r");
+    CHECK(f != NULL);
+    if (!f) return;
+    while (fgets(ln, sizeof ln, f)) {
+        ln[strcspn(ln, "\r\n")] = 0;
+        if (!ln[0] || ln[0] == '#') continue;
+        CHECK(nknown < 64 && strlen(ln) < sizeof known[0]);
+        if (nknown < 64 && strlen(ln) < sizeof known[0]) strcpy(known[nknown++], ln);
+    }
+    fclose(f);
+    CHECK(nknown == 52);
+    why[0] = 0;
+    CHECK(g3c_table_load(&t, table, why, sizeof why) == 0);
+    if (why[0]) printf("%s\n", why);
+    for (key = 0; key <= 86; key++) {
+        const g3c_entry_t *e = g3c_table_get(&t, key);
+        int i, found = 0;
+        if (key == 9 || key == 15 || key == 20 || key == 43) { CHECK(e == NULL); continue; }
+        models++;
+        CHECK(e != NULL);
+        if (!e || e->none) continue;
+        for (i = 0; i < nknown; i++) found |= !strcmp(known[i], e->name);
+        if (!found) printf("FAIL car %d: '%s' is not a GTA III car\n", key, e->name), failures++;
+    }
+    CHECK(models == 83 && t.n == 83);
+    for (size_t i = 0; i < sizeof spec / sizeof spec[0]; i++) {
+        const g3c_entry_t *e = g3c_table_get(&t, spec[i].key);
+        CHECK(e && !e->none && !strcmp(e->name, spec[i].name));
+    }
+    g3c_table_free(&t);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 2) { printf("usage: %s <fixture dir>\n", argv[0]); return 2; }
+    if (argc < 4) { printf("usage: %s <fixture dir> <table> <GTA III car names>\n", argv[0]); return 2; }
     fix = argv[1];
     test_open_fixture();
     test_light_points();
@@ -276,6 +323,7 @@ int main(int argc, char **argv)
     test_fit_length();
     test_pick_colour();
     test_wheels();
+    test_real_table(argv[2], argv[3]);
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_cars3d: all tests passed\n");
     return 0;

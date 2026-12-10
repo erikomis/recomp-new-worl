@@ -3416,3 +3416,77 @@ sem erro. Nos replays com F9 seis vezes contra a 3D desligada, a câmera é só
 apresentação: dirigir teve 1483 ticks, 0 diferentes, e andar teve 986, 0
 diferentes. O `leaks` com a 3D ligada, desligada, ligada e desligada deu 419
 blocos nas quatro medições.
+
+## Vista 3D com carros do GTA III: a chave de cada carro (10 de dezembro de 2026)
+
+**O campo.** A chave da tabela `config/gta2-gta3-cars.txt` é o número do
+modelo de carro do GTA 2, o byte em `[carro+0x84]` (`car_key` em
+`src/macos/gta2_view3d.m`). O carro é o dono de um sprite de tipo 2
+(`[sprite+8]`, `sub_0040FEB0`) e o `ped+0x16C` do jogador; ele guarda o seu
+sprite em `[carro+0x50]`. No código levantado:
+- `sub_00421F40` lê o byte `[esi+0x84]` (0x00421F49), passa-o a
+  `sub_004BF1F0` e depois pega o sprite do mesmo objeto em `[esi+0x50]`
+  (0x00421F5B); `sub_00422020` faz o mesmo com os dois campos.
+- `sub_004BF1F0` é a busca da ficha do carro:
+  `[[estilo+0x5C] + (modelo & 0xFF) * 4]`, com o estilo em `[0x670684]`;
+  `sub_00420200` (0x0042020C) dá o modelo por válido quando essa entrada
+  não é 0.
+- `sub_004C0410` monta essa tabela a partir do bloco CARI do `.sty`:
+  `tabela[ficha[0]] = ficha` (0x004C04FA), então o primeiro byte da ficha é
+  o modelo; e troca `ficha[1]` pelo total corrido de sprites dos modelos
+  (0x004C051F), o número do sprite base do modelo no grupo dos carros.
+
+O `car_key` só aceita o modelo quando a entrada existe e devolve o mesmo
+número. Se não (sem estilo, sem entrada), cai para o número do sprite base
+do carro, `[[carro+0x50]+0x22]` (o número do sprite no grupo, que
+`sub_004BA230` lê em 0x004BA230), mais 256, para nunca ser confundido com um
+modelo (os modelos são bytes). Essa troca não aconteceu na execução abaixo.
+Só leitura; o modo A desenha o mesmo que antes.
+
+**Conferido em execução** (`classic-driving` com `GTA2_3D=1`, 70 s, sem som;
+1587 ticks; um log temporário por carro, tirado depois). Em 36 carros
+criados em 14 vagas de carro do jogo: o byte `+0x84` sempre igual à chave;
+`[carro+0x50]` sempre o próprio sprite desenhado; o número do sprite
+(`+0x22`) sempre igual ao sprite base da ficha (`ficha[1]`). O mesmo modelo
+deu sempre o mesmo sprite e a mesma chave com pinturas diferentes (modelo 63
+com remaps 3, 5, 14, 16, 21, 24, 27 e 31), e modelos diferentes deram chaves
+diferentes. O carro do jogador (`ped+0x16C` = 0x252E2C28 no estado do
+diagnóstico) é uma dessas vagas: chave 68. As 14 chaves vistas (nomes do
+`e.gxt`, chave `car<modelo>`):
+
+| Chave | Carro do GTA 2 | Sprite base | Tamanho (px) | GTA III |
+|---|---|---|---|---|
+| 0 | Romero | 0 | 32x64 | corpse |
+| 4 | G4 Bank Van | 4 | 40x79 | rumpo |
+| 5 | Beamer | 5 | 32x64 | sentinel |
+| 8 | Bug | 8 | 30x52 | manana |
+| 12 | Cop Car | 11 | 32x63 | police |
+| 13 | Minx | 12 | 30x58 | manana |
+| 18 | Shark | 16 | 34x63 | stallion |
+| 27 | Ice-Cream Van | 21 | 44x86 | mrwhoop |
+| 36 | Schmidt | 31 | 24x53 | manana |
+| 50 | B-Type | 44 | 36x64 | sentinel |
+| 56 | Taxi | 50 | 34x64 | taxi |
+| 63 | Truck Cab | 57 | 40x63 | nenhum (caixa) |
+| 68 | Van | 61 | 42x72 | rumpo |
+| 69 | U-Jerk Truck | 62 | 32x56 | rumpo |
+
+**A tabela.** Os 83 modelos dos blocos CARI de wil, ste e bil (0 a 86, sem
+9, 15, 20 e 43; os três blocos são iguais) têm uma linha cada, com o nome do
+GTA 2 e o motivo: 60 com um carro do GTA III e 23 com `nenhum` (vagões e
+locomotivas, reboques, os dois cavalos mecânicos sem a carreta, as dez
+carcaças e as quatro entradas "Hot Dog Dummy"). O modelo é escalado pelo
+comprimento do carro do GTA 2; onde a largura sobre o comprimento ficava mais
+de 20% fora, ele foi trocado por um carro de formato melhor (o furgão do
+banco vira `rumpo` e não `securica`, 0,37 contra 0,51; o caminhão-baú vira
+`linerun` e não `mule`) ou por `nenhum` (Truck Cab e Truck Cab SX: o
+`linerun` leva o baú). A exceção é a ambulância, exemplo fixo da
+especificação, 20,1% mais larga. O teste `test_real_table` confere que a
+tabela entregue lê sem erro, que cada nome é um carro do GTA III
+(`tools/gta3_xbox/carnames.txt`, só os nomes) e que os pares fixos da
+especificação estão lá.
+
+**Limites.** O Truck Cab foi o carro mais comum nesta execução (8 de 36) e
+fica caixa. Não se sabe ainda se um carro queimado troca o modelo para uma
+carcaça (72 a 81): não houve carro queimado nesta execução. Se não trocar,
+ele seria desenhado inteiro: a ver na Tarefa 6.

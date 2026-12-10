@@ -2506,10 +2506,56 @@ void gta2_view3d_draw_end(void) {
     check_tick();
 }
 
+/* A car's key in the GTA2-to-GTA III table (config/gta2-gta3-cars.txt): its
+ * GTA2 car model, the byte at [car+0x84]. The car is the owner of a type 2
+ * sprite ([sprite+8], sub_0040FEB0) and ped+0x16C; it holds its sprite at
+ * [car+0x50]. Checked in the lift:
+ *  - sub_00421F40 (0x00421F49) reads the byte [car+0x84] and hands it to
+ *    sub_004BF1F0, then (0x00421F5B) takes the same object's sprite at
+ *    [car+0x50]; sub_00422020 does the same with both fields.
+ *  - sub_004BF1F0 (0x004BF1F0..0x004BF1FC) is the car info lookup:
+ *    [[style+0x5C] + (model & 0xFF) * 4], style = [0x670684]; sub_00420200
+ *    (0x0042020C) calls a model valid when that entry is not 0.
+ *  - sub_004C0410 builds that table from the CARI chunk: table[rec[0]] = rec
+ *    (0x004C04FA), so an entry's first byte is its model, and it rewrites
+ *    rec[1] to the running total of the models' sprites (0x004C051F): the
+ *    model's base sprite number in the car group.
+ * The model is taken only when its entry exists and names it back. If not
+ * (no style, no entry), the key falls back to the car's base sprite number,
+ * [[car+0x50]+0x22] (the sprite's number in its group, sub_004BA230 at
+ * 0x004BA230), plus 256 so that it can never be read as a model number
+ * (models are bytes). -1: no car, or no sprite either. Reads only. */
+static int car_key(uint32_t car) {
+    if (!car) return -1;
+    uint32_t style = MEM32(STYLE_VA), tab = style ? MEM32(style + 0x5C) : 0;
+    uint32_t model = MEM8(car + 0x84);
+    uint32_t rec = tab ? MEM32(tab + model * 4) : 0;
+    if (rec && MEM8(rec) == model) return (int)model;
+    uint32_t spr = MEM32(car + 0x50);
+    return spr ? 256 + (int)MEM16(spr + 0x22) : -1;
+}
+
+/* Each car key the 3D view meets, said once (Task 6 draws by it). */
+static void car_key_note(uint32_t spr) {
+    static uint8_t said[(256 + 65536) / 8];
+    uint32_t car = MEM32(spr + 8);
+    int key = car_key(car);
+    if (key < 0 || said[key >> 3] & (1u << (key & 7))) return;
+    said[key >> 3] |= (uint8_t)(1u << (key & 7));
+    if (key < 256) {
+        uint32_t rec = MEM32(MEM32(MEM32(STYLE_VA) + 0x5C) + (uint32_t)key * 4);
+        fprintf(stderr, "[3d] cars: key %d (the car's model; base sprite %u, the sprite's %u, %ux%u px)\n",
+                key, MEM8(rec + 1), MEM16(spr + 0x22), MEM8(rec + 2), MEM8(rec + 3));
+    } else {
+        fprintf(stderr, "[3d] cars: key %d (no model entry for byte %u: base sprite %d)\n", key, MEM8(car + 0x84), key - 256);
+    }
+}
+
 void gta2_view3d_sprite(uint32_t spr) {
     if (!g_phase) return;
     sprite_done();
     uint32_t type = MEM32(spr + SPR_TYPE);
+    if (type == 2) car_key_note(spr);
     memset(&g_pend, 0, sizeof g_pend);
     for (int i = 0; i < 3; i++) g_pend.pos[i] = (float)(int32_t)MEM32(spr + 0x14 + 4 * (uint32_t)i) / 16384.0f;
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));
