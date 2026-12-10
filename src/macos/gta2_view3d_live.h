@@ -81,4 +81,14 @@ int  v3d_pick_target(const v3d_live_in_t *in, float speed, v3d_target_t *t);
 typedef struct { uint32_t tick; int src, have; float pos[3], speed; } v3d_speed_t;
 float v3d_speed_note(v3d_speed_t *s, uint32_t tick, int src, const float pos[3]);
 
+/* The time the camera moves by (s): the game's, as the picture shows it,
+ * (ticks - 1 + alpha) ticks of 33 ms, the 16-bit world tick counter unwrapped
+ * (going back or leaping, a new level, counts as one tick) and alpha the
+ * --fps layer's blend (1 without it). It never runs back: while the game
+ * stands (paused) the counter holds but the blend keeps cycling 0 to 1 every
+ * 33 ms over sprites that do not move; the time finishes the last tick's
+ * blend once and then stands with them. */
+typedef struct { int have; uint32_t tick, n; double t; } v3d_gtime_t;
+double v3d_game_time(v3d_gtime_t *g, uint32_t tick16, float alpha);
+
 #endif

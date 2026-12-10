@@ -113,3 +113,14 @@ float v3d_speed_note(v3d_speed_t *s, uint32_t tick, int src, const float pos[3])
     memcpy(s->pos, pos, sizeof s->pos);
     return s->speed;
 }
+
+double v3d_game_time(v3d_gtime_t *g, uint32_t tick16, float alpha) {
+    tick16 &= 0xFFFFu;
+    if (!g->have) g->have = 1, g->tick = tick16, g->n = 1, g->t = 0;
+    int d = (int16_t)(uint16_t)(tick16 - g->tick);
+    g->tick = tick16;
+    g->n += d >= 0 && d <= 30 ? (uint32_t)d : 1u;
+    double t = ((double)g->n - 1.0 + (double)alpha) * 0.033;
+    if (t > g->t) g->t = t;                          /* never back: see the header */
+    return g->t;
+}

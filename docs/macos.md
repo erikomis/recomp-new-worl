@@ -1140,9 +1140,6 @@ earlier measurements are in the audit:
   the dark sky and fog are unverified below 1.00.
 - HD tiles in 3D are unit-tested only (`gta2_view3d_tiles_test`); no pack on
   this machine.
-- While the game stands (paused, the quit prompt), the camera counts each
-  frame as a snap (the game's time did not move) and logs a `moved` snap of
-  0.0 blocks, up to its 200-line cap; the eye stays where it is.
 - A mode with GTA3/Vice City models (B) and GTA3's controls (C) are future
   work, and need the player's own copies of those games (B's cars are
   designed in

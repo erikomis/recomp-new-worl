@@ -22,8 +22,10 @@ typedef struct {
 } v3d_cam_t;
 typedef int (*v3d_solid_fn)(void *ctx, float x, float y, float z);
 
-/* Returns 1 when it snapped (the first update, dt <= 0, or a jump of 3 blocks
- * or more: respawn, teleport, a new target), else 0. The collision ray runs
+/* Returns 1 when it snapped (the first update, or a jump of 3 blocks or more:
+ * respawn, teleport, a new target), else 0. With dt <= 0 (the game time
+ * stands: paused, the quit prompt) and no jump the eye, look and yaw hold
+ * where they are, only the collision run. The collision ray runs
  * from a pivot at head height (1 block) over the target, and the eye never
  * goes under it: a wall right behind brings the eye in over the target,
  * looking down at it, not down to its feet. */

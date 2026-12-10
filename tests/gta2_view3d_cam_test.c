@@ -45,10 +45,36 @@ static void test_jump_snaps(void) {
     settle(&s, &t, NULL, NULL);
     CHECK(near_(c.eye[0], s.eye[0], 1e-4f) && near_(c.eye[1], s.eye[1], 1e-4f) && near_(c.eye[2], s.eye[2], 1e-4f),
           "eye %g %g %g", c.eye[0], c.eye[1], c.eye[2]);
-    /* dt <= 0 snaps as well */
-    t.x = 10.5f; v3d_cam_update(&c, &t, 0.0, NULL, NULL);
-    CHECK(near_(c.eye[0], 10.5f, 1e-4f), "dt 0: eye x %g", c.eye[0]);
+    /* a jump snaps with dt 0 as well (a respawn while the game time stands) */
+    t.x = 40; CHECK(v3d_cam_update(&c, &t, 0.0, NULL, NULL) == 1, "dt 0: a jump not snapped");
+    settle(&s, &t, NULL, NULL);
+    CHECK(near_(c.eye[0], s.eye[0], 1e-4f) && near_(c.eye[1], s.eye[1], 1e-4f), "dt 0 jump: eye %g %g", c.eye[0], c.eye[1]);
 }
+
+/* The game stands (paused, the quit prompt: the game time does not move, dt 0):
+ * the camera holds where it is, even halfway through easing, and reports no
+ * snap; a small move of the target while it stands does not move it either. */
+static void test_dt0_holds(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    settle(&c, &t, NULL, NULL);
+    t.x = 11; t.heading = 0.5f;
+    v3d_cam_update(&c, &t, 1.0 / 120, NULL, NULL);     /* easing: neither at rest nor at the old place */
+    v3d_cam_t was = c;
+    for (int i = 0; i < 3; i++) CHECK(v3d_cam_update(&c, &t, 0.0, NULL, NULL) == 0, "dt 0, frame %d: snapped", i);
+    CHECK(!memcmp(c.eye, was.eye, sizeof c.eye) && !memcmp(c.look, was.look, sizeof c.look) && c.yaw == was.yaw,
+          "dt 0 moved: eye %g %g %g (was %g %g %g), yaw %g (was %g)", c.eye[0], c.eye[1], c.eye[2], was.eye[0], was.eye[1],
+          was.eye[2], c.yaw, was.yaw);
+    t.x = 11.5f;
+    CHECK(v3d_cam_update(&c, &t, -0.01, NULL, NULL) == 0, "dt < 0, a small move: snapped");
+    CHECK(!memcmp(c.eye, was.eye, sizeof c.eye) && !memcmp(c.look, was.look, sizeof c.look), "dt < 0, a small move: moved");
+    /* the time moves again: it eases on from where it held */
+    v3d_cam_update(&c, &t, 1.0 / 120, NULL, NULL);
+    CHECK(!near_(c.eye[0], was.eye[0], 1e-6f) && fabsf(c.eye[0] - was.eye[0]) < 0.2f, "after the hold: eye x %g (held %g)", c.eye[0], was.eye[0]);
+    /* the first update snaps whatever dt is */
+    memset(&c, 0, sizeof c);
+    CHECK(v3d_cam_update(&c, &t, 0.0, NULL, NULL) == 1 && c.have, "first update with dt 0 not a snap");
+}
+
 
 static void test_smooth_small_move(void) {
     v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
@@ -104,6 +130,16 @@ static void test_wall_appears(void) {
     wall = 1;
     v3d_cam_update(&c, &t, 1.0 / 120, wall_fn, NULL);
     CHECK(c.eye[1] < 12, "eye y %g went past the wall", c.eye[1]);
+}
+
+/* Held with a wall come between (dt 0): the collision still runs. */
+static void test_dt0_collides(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    wall = 0; settle(&c, &t, wall_fn, NULL);
+    wall = 1;
+    v3d_cam_update(&c, &t, 0.0, wall_fn, NULL);
+    CHECK(c.eye[1] < 12, "dt 0: eye y %g past the wall", c.eye[1]);
+    wall = 0;
 }
 
 /* A wall right behind the player (the fence of wil's start, Task 5's half
@@ -189,6 +225,7 @@ static void test_no_mirror(void) {
 int main(void) {
     test_behind_on_foot(); test_car_speed_distance(); test_jump_snaps(); test_smooth_small_move(); test_yaw_wrap(); test_framerate_independent(); test_wall_appears();
     test_collision(); test_ang16(); test_matrices(); test_no_mirror(); test_wall_right_behind(); test_snap_reported();
+    test_dt0_holds(); test_dt0_collides();
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     puts("gta2_view3d_cam: all passed");
     return 0;

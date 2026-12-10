@@ -1928,22 +1928,17 @@ static void target_note(uint32_t spr, uint32_t type, const float pos[3], float h
  * --fps the sprites are drawn at lerp(the tick before, the last tick,
  * gta2_fps_alpha()) (gta2_fps.c); without, at the last tick (alpha 1). So a
  * draw shows the world at (ticks - 1 + alpha) ticks of 33 ms, the world tick
- * counter (0x5E5BF8) unwrapped. The camera eased by this time eases with
- * the sprites it follows, not with the moment the draw happens to run
- * (the draws come unevenly: 13 and 20 ms apart at 60); it stands while the
- * game does (paused, the quit prompt). A counter going back or leaping (a
- * new level) counts as one tick. */
+ * counter (0x5E5BF8) unwrapped (v3d_game_time). The camera eased by this time
+ * eases with the sprites it follows, not with the moment the draw happens to
+ * run (the draws come unevenly: 13 and 20 ms apart at 60). While the game is
+ * paused the counter holds but the blend keeps cycling over sprites that do
+ * not move: the time never runs back, so it stands, and the camera with it. */
 float gta2_fps_alpha(void);
-static uint32_t g_gt_tick;
-static int g_gt_have;
+static v3d_gtime_t g_gtime;
 static void game_time(void) {
-    uint32_t tk = TICK16();
-    if (!g_gt_have) g_gt_have = 1, g_gt_tick = tk, g_game_n = 1;
-    int d = (int16_t)(uint16_t)(tk - g_gt_tick);
-    g_gt_tick = tk;
-    g_game_n += d >= 0 && d <= 30 ? (uint32_t)d : 1u;
     g_game_a = gta2_fps_alpha();
-    g_game_t = ((double)g_game_n - 1.0 + (double)g_game_a) * 0.033;
+    g_game_t = v3d_game_time(&g_gtime, TICK16(), g_game_a);
+    g_game_n = g_gtime.n;
 }
 
 /* At the top of a draw the 3D pass will draw: the target to look for, and the rectangles widened. */

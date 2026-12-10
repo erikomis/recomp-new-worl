@@ -70,8 +70,18 @@ static float collide(const float p[3], float eye[3], v3d_solid_fn solid, void *c
 
 int v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_fn solid, void *ctx) {
     float dx = t->x - c->tgt[0], dy = t->y - c->tgt[1], dz = t->z - c->tgt[2];
-    int snap = !c->have || !(dt_s > 0) || sqrtf(dx * dx + dy * dy + dz * dz) >= SNAP_DIST;
+    int snap = !c->have || sqrtf(dx * dx + dy * dy + dz * dz) >= SNAP_DIST;
     float yaw, eye[3], look[3];
+    if (!snap && !(dt_s > 0)) {
+        /* The game time stands (paused, the quit prompt): the camera holds
+         * where it is, easing or not; only the collision runs, should the map
+         * have closed in. A jump (a respawn) still snaps, above. */
+        float piv[3];
+        pivot_of(t, solid, ctx, piv);
+        collide(piv, c->eye, solid, ctx);
+        c->tgt[0] = t->x; c->tgt[1] = t->y; c->tgt[2] = t->z;
+        return 0;
+    }
     if (snap) {
         yaw = t->heading;
     } else {

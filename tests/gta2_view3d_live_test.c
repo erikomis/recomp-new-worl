@@ -171,8 +171,38 @@ static void test_speed(void) {
     CHECK(v3d_speed_note(&s, 3, V3D_SRC_PED, p) == 0, "tick back (a new game)");
 }
 
+/* The camera's time: ticks and blend in step; while the counter holds and the
+ * blend cycles (paused), it finishes the tick once and then stands; it goes on
+ * from there when the ticks come back; a wrap of the 16-bit counter is one tick. */
+static void test_game_time(void) {
+    v3d_gtime_t g; memset(&g, 0, sizeof g);
+    double t0 = v3d_game_time(&g, 100, 0.5f), t = t0, prev = t0;
+    t = v3d_game_time(&g, 100, 0.9f);
+    CHECK(fabs(t - t0 - 0.4 * 0.033) < 1e-6, "blend: %g", t - t0);
+    t = v3d_game_time(&g, 101, 0.1f);
+    CHECK(fabs(t - t0 - 0.6 * 0.033) < 1e-6, "next tick: %g", t - t0);
+    prev = t;
+    double top = t0 + 1.5 * 0.033;                    /* tick 101 fully blended (t0 was at tick 100, alpha 0.5) */
+    for (int cycle = 0; cycle < 5; cycle++)           /* paused: tick 101 holds, the blend cycles */
+        for (int k = 0; k <= 10; k++) {
+            t = v3d_game_time(&g, 101, (float)k / 10.0f);
+            CHECK(t >= prev - 1e-12, "paused, cycle %d step %d: back from %g to %g", cycle, k, prev, t);
+            CHECK(t <= top + 1e-9, "paused: past the tick, %g > %g", t, top);
+            prev = t;
+        }
+    CHECK(fabs(t - top) < 1e-9, "paused: stands at the tick's end, %g (want %g)", t, top);
+    t = v3d_game_time(&g, 102, 0.25f);                /* the ticks come back */
+    CHECK(fabs(t - (top + 0.25 * 0.033)) < 1e-9, "resumed: %g, want %g", t, top + 0.25 * 0.033);
+    memset(&g, 0, sizeof g);
+    t0 = v3d_game_time(&g, 65535, 1.0f);
+    t = v3d_game_time(&g, 0, 1.0f);
+    CHECK(fabs(t - t0 - 0.033) < 1e-9, "wrap: %g", t - t0);
+    t = v3d_game_time(&g, 500, 1.0f);                 /* a leap (a new level): one tick */
+    CHECK(fabs(t - t0 - 2 * 0.033) < 1e-9, "leap: %g", t - t0);
+}
+
 int main(void) {
-    test_widen(); test_hold_release(); test_toggle_mid_frame(); test_fade(); test_pick(); test_speed();
+    test_widen(); test_hold_release(); test_toggle_mid_frame(); test_fade(); test_pick(); test_speed(); test_game_time();
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     puts("gta2_view3d_live: all passed");
     return 0;
