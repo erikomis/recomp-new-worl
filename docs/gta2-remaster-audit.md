@@ -3282,7 +3282,6 @@ por segundo).
 - nenhum nível noturno foi alcançado: céu e neblina abaixo de 1,00 de luz
   ambiente não foram vistos;
 - tiles HD na 3D só com teste unitário (não há pack nesta máquina);
-- com o jogo parado, o salto de 0,0 bloco registrado a cada quadro (acima);
 - um modo com modelos do GTA3/Vice City (B) e os controles do GTA3 (C) ficam
   para depois e precisam das cópias do próprio jogador.
 

@@ -56,7 +56,7 @@ extern unsigned v3d_side_mirror;     /* a diagnostic, bits 1 << edge (L, R, T, B
 /* The faces of chunk (cx,cy), 0..15, all 8 levels. Returns the number of
  * faces; writes up to cap of them, so a call with cap 0 sizes the buffer. */
 size_t   v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap);
-uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy);   /* FNV-1a 64 of the chunk's column words and the blocks they reference */
+uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy);   /* 64-bit xor-multiply-fold hash, 8 bytes a step, of the chunk's column words and the blocks they reference */
 /* The change check spread over a world tick's draws (gta2_view3d.m's
  * map_update): a round of the 256 chunks starts at the first draw of each
  * tick, and each draw takes the next ceil(256 / n) of them, n the draws the

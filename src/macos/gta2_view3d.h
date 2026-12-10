@@ -33,7 +33,7 @@ void gta2_view3d_arrows_begin(void); /* the HUD's arrows about to be drawn, sub_
 void gta2_view3d_arrow_one(uint32_t arrow); /* sub_004C82C0 entry, ecx = the arrow drawn */
 void gta2_view3d_arrows_end(void);  /* sub_004C84C0 returned */
 void gta2_view3d_shutdown(void);    /* the process is leaving (hle_on_exit, any thread): the hook goes */
-void gta2_view3d_pass(void *cmdbuf, void *color);  /* hle_metal_at_target's callback when gta2_view3d_on(): the city */
+void gta2_view3d_pass(void *cmdbuf, void *color);  /* hle_metal_at_target's callback when gta2_view3d_active() (latched per frame): the city */
 int  gta2_view3d_active(void);      /* 1: the 3D pass has work this frame (on at its start, the map and tiles ready): the city or the check */
 int  gta2_view3d_drawn(void);       /* 1: the 3D pass draws the world this frame (on, ready, not the top-down check) */
 struct surf;
