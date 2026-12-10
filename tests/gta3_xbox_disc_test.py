@@ -7,6 +7,7 @@ import random
 import struct
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -194,6 +195,25 @@ class Disc(unittest.TestCase):
             self.assertEqual(img.unpack_xbox(arc.read("plain.txd")), arc.read("plain.txd"))
             with self.assertRaises(FileNotFoundError):
                 arc.read("nothere.dff")
+
+    def test_xdvdfs_directory_loop_raises(self):
+        # Root (sector 33) holds two subdirectories, both pointing back at
+        # the root: without a guard the walk branches 2^64 ways.
+        sec = xdvdfs.SECTOR
+        root = directory([(33, sec, 0x10, b"a"), (33, sec, 0x10, b"b")])
+        image = bytearray(34 * sec)
+        image[33 * sec:34 * sec] = root
+        vd = bytearray(sec)
+        vd[0:20] = xdvdfs.MAGIC
+        struct.pack_into("<II", vd, 0x14, 33, sec)
+        vd[0x7EC:0x800] = xdvdfs.MAGIC
+        image[32 * sec:33 * sec] = vd
+        p = self.dir / "loop.iso"
+        p.write_bytes(bytes(image))
+        t0 = time.monotonic()
+        with self.assertRaisesRegex(ValueError, r"loop.iso: directory 'a/' at sector 33 is already directory '/'"):
+            xdvdfs.Disc(p)
+        self.assertLess(time.monotonic() - t0, 1.0)
 
     def test_xbox_container_blocks_and_damage(self):
         rnd = random.Random(5)

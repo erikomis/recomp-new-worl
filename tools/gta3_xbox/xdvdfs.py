@@ -52,6 +52,7 @@ class Disc:
             root_sector, root_size = struct.unpack_from("<II", vd, 0x14)
             self._files = {}  # lower-case path -> (path, sector, size)
             self._dirs = {""}
+            self._dir_sectors = {}  # sector -> path of every directory walked
             self._walk(root_sector, root_size, "", 0)
         except BaseException:
             self._f.close()
@@ -83,6 +84,12 @@ class Disc:
             return
         if depth > 64:
             raise ValueError("%s: directories nested too deep at %r" % (self.path, prefix))
+        # A directory reached twice (a subdirectory pointing back at an
+        # ancestor or a sibling) would make the walk branch without end.
+        if sector in self._dir_sectors:
+            raise ValueError("%s: directory %r at sector %d is already directory %r"
+                             % (self.path, prefix or "/", sector, self._dir_sectors[sector] or "/"))
+        self._dir_sectors[sector] = prefix
         d = self._pread(sector * SECTOR, size)
         seen = set()
         stack = [0]
