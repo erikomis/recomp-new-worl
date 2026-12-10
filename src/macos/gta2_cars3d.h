@@ -1,0 +1,119 @@
+/* GTA III car models for GTA2's 3D view: the loader of the cars cache (format
+ * v1, written by tools/gta3_xbox_cars.py from the user's own GTA III Xbox
+ * disc; the byte layout is in tools/gta3_xbox/cache.py), the table that maps a
+ * GTA2 car to a GTA III model, and the per-car maths (fit, colour, wheels).
+ * Pure C: no game data here, no drawing. The reader checks every count and
+ * size against the file and never reads past it; any error frees all it
+ * allocated and returns -1 with a reason that names the file. */
+#ifndef GTA2_CARS3D_H
+#define GTA2_CARS3D_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define G3C_NO_TEXTURE 0xFFFFFFFFu
+#define G3C_MAX_COLPAIRS 8
+#define G3C_MAX_WHEEL_POINTS 16     /* wheel_* points kept per model */
+
+typedef struct {
+    float pos[3], nrm[3], uv[2];
+    uint8_t prelight[4];            /* rgba */
+} g3c_vertex_t;                     /* 36 bytes, as in the file */
+
+typedef struct {
+    uint32_t first, count;          /* in indices (whole triangles) */
+    uint32_t tex;                   /* index into the cache's textures, G3C_NO_TEXTURE none */
+    uint8_t paint;                  /* 0 fixed, 1 primary (60,255,0), 2 secondary (255,0,175) */
+    uint8_t envmap;                 /* 0/1 */
+    uint8_t rgba[4];                /* material colour */
+} g3c_sub_t;
+
+typedef struct {
+    char name[24];                  /* "chassis_hi", "extra1", ...: all kept; the caller chooses */
+    float m[12];                    /* part-to-model, 3 rows x 4, row-major */
+    uint32_t nverts, nidx, nsub;
+    g3c_vertex_t *verts;
+    uint16_t *idx;                  /* triangle list */
+    g3c_sub_t *subs;
+} g3c_part_t;
+
+typedef struct {
+    char name[24];                  /* a wheel point's name, "wheel_lf_dummy" ... */
+    float pos[3];                   /* model space */
+} g3c_point_t;
+
+typedef struct {
+    char name[64];                  /* the index's name ("banshee") */
+    float bbox_min[3], bbox_max[3]; /* +Y forward, +Z up, GTA III's units */
+    uint32_t ncolpairs;
+    uint8_t colpairs[G3C_MAX_COLPAIRS][2][3];   /* [pair][0 primary, 1 secondary][rgb] */
+    char wheel_name[24];            /* wheel model's name, "" for none */
+    float wheel_scale;
+    uint32_t nwheels;               /* the points whose names start "wheel_", in file order */
+    g3c_point_t wheels[G3C_MAX_WHEEL_POINTS];
+    int has_headlights, has_taillights;
+    float headlights[3], taillights[3]; /* as given: one side; GTA III mirrors them across x */
+    uint32_t nparts;
+    g3c_part_t *parts;
+} g3c_model_t;
+
+typedef struct {
+    char name[32];
+    uint32_t format;                /* 0 BGRA8, 1 BC1, 2 BC2, 3 BC3 */
+    uint16_t w, h, mips, flags;     /* flags bit 0: has alpha */
+    uint32_t bytes;
+    const uint8_t *data;            /* every mip, largest first; owned by the cache */
+} g3c_texture_t;
+
+typedef struct {
+    char sha256[65];                /* the disc image's, from index.txt */
+    uint32_t nmodels;               /* cars first, then wheels, in index order */
+    g3c_model_t *models;
+    uint32_t ntextures;
+    g3c_texture_t *textures;
+    uint8_t *tex_blob;              /* textures.bin as read; textures[].data points in */
+} g3c_cache_t;
+
+/* 0 ok, -1 with the reason in why (never NULL-checked away: why may be NULL
+ * or whylen 0). On -1 *c is empty and nothing is left allocated. */
+int g3c_open(g3c_cache_t *c, const char *dir, char *why, size_t whylen);
+void g3c_close(g3c_cache_t *c);                     /* frees everything; safe twice */
+const g3c_model_t *g3c_model(const g3c_cache_t *c, const char *name);   /* NULL if absent */
+
+/* The table: one entry per line, "<gta2-key> <gta3name|none> [scale=<f>] [flip]",
+ * '#' starts a comment. */
+typedef struct {
+    int key;
+    char name[32];                  /* the GTA III model, "" when none */
+    int none;                       /* 1: drawn as a box on purpose */
+    float scale;                    /* default 1 */
+    int flip;                       /* 1: turned half a turn about z */
+} g3c_entry_t;
+
+typedef struct {
+    g3c_entry_t *e;
+    size_t n;
+} g3c_table_t;
+
+int g3c_table_load(g3c_table_t *t, const char *path, char *why, size_t whylen);
+void g3c_table_free(g3c_table_t *t);
+const g3c_entry_t *g3c_table_get(const g3c_table_t *t, int gta2_key);   /* NULL if absent */
+
+/* The model-to-GTA2 transform (3 rows x 4, row-major): a uniform scale s with
+ * (bbox_max.y - bbox_min.y) * s == gta2_len (the caller multiplies the
+ * entry's scale in), the bbox centre in x/y at the origin, bbox_min.z at 0.
+ * flip is 1 for as is, -1 for half a turn about z (x and y negated, so not a
+ * mirror). A model of no length gets s = 1. */
+void g3c_fit(const g3c_model_t *m, float gta2_len, float flip, float out_m[12]);
+
+/* The primary/secondary pair of the model whose primary is nearest rgb (squared
+ * distance, the first on a tie); returns its index. No pairs: prim = rgb,
+ * sec = rgb * 0.75, returns -1. */
+int g3c_pick_colour(const g3c_model_t *m, const uint8_t rgb[3], uint8_t prim[3], uint8_t sec[3]);
+
+/* spin += speed * dt / radius (no wrap; unchanged for radius <= 0);
+ * steer = clamp(yaw_rate * 0.35, -0.6, 0.6) rad (this plan's constants). */
+void g3c_wheels(float *spin, float *steer, float speed_blocks_s, float yaw_rate_rad_s,
+                float wheel_radius, float dt);
+
+#endif

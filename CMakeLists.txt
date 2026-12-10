@@ -158,6 +158,7 @@ if(APPLE)
             src/macos/gta2_view3d_live.c
             src/macos/gta2_view3d_arrow.c
             src/macos/gta2_view3d_tiles.c
+            src/macos/gta2_cars3d.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
@@ -266,6 +267,19 @@ if(APPLE)
             target_include_directories(gta2_view3d_spr_test PRIVATE src/macos)
             target_link_libraries(gta2_view3d_spr_test PRIVATE m)
             add_test(NAME gta2_view3d_spr COMMAND gta2_view3d_spr_test)
+            # GTA III car models for GTA2's 3D view: the cache loader, the table and the per-car maths. Pure C, under ASan/UBSan
+            # (LeakSanitizer is not supported on macOS; leaks(1) is run by hand); the fixture cache is written into the build dir first (a fixture test).
+            add_executable(gta2_cars3d_test tests/gta2_cars3d_test.c src/macos/gta2_cars3d.c)
+            target_include_directories(gta2_cars3d_test PRIVATE src/macos)
+            target_compile_options(gta2_cars3d_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_cars3d_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_cars3d_test PRIVATE m)
+            add_test(NAME gta2_cars3d_fixture_write COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_cars.py" fixture "${CMAKE_BINARY_DIR}/cars3d-fixture")
+            add_test(NAME gta2_cars3d COMMAND gta2_cars3d_test "${CMAKE_BINARY_DIR}/cars3d-fixture")
+            set_tests_properties(gta2_cars3d_fixture_write PROPERTIES FIXTURES_SETUP cars3d_fixture)
+            set_tests_properties(gta2_cars3d PROPERTIES FIXTURES_REQUIRED cars3d_fixture
+                ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # GTA2 in 3D's live camera target and widened render rectangle: pure C.
             add_executable(gta2_view3d_live_test tests/gta2_view3d_live_test.c src/macos/gta2_view3d_live.c src/macos/gta2_view3d_cam.c)
             target_include_directories(gta2_view3d_live_test PRIVATE src/macos)
