@@ -3544,3 +3544,42 @@ e o carregador apenas o lê, sem comparar) e a pasta convertida nunca deve
 ser distribuída. Repetições: 0 ticks diferentes (corrida de 1483 e
 caminhada de 1037 ticks, contra 3D desligado, nos dois modos); `leaks` 419
 nos dois modos.
+
+## Fogo, fumaça e explosões dos carros: o que a vista 3D lê (2026-12-11)
+
+A captura da vista 3D (`src/macos/gta2_view3d.m`, `fx_read`) passa a ler, só
+lendo e pelas leituras verificadas (`guest_read`), o que o fogo dos carros
+precisa: num sprite de tipo 8 (partícula), `fx_rel` = quadro − BASE, com BASE
+= a palavra `[[0x665B40] + 0x8CA4]` (sub_00488E50: o primeiro quadro do
+objeto de código 0x70), lida uma vez por nível; num sprite de tipo 4, `flame`
+quando o quadro está nos do objeto 0xC5 (chamas em pedestre ou carro); num
+carro, `car_damage` (palavra em car+0x74, 0..32000, 0x7D01 explodido) e
+`car_stage` (byte em car+0x8C). `GTA2_3D_CHECK=fire` registra o que foi lido;
+sem ele nada novo é impresso.
+
+**Medido** (`work/fire/`, evidência local, não versionada: scripts por tick com
+os códigos de nome GOURANGA e GODOFGTA, que liga `get_all_weapons`, e pistola
+ou lança-foguetes num carro parado):
+
+- BASE = 305 em wil, ste e bil; chamas 0xC5 = quadros 270..277 nos três.
+- Estágio 3 (dano ≥ 16000): fumaça, rel 0x61..0x66 (cada partícula 20..26
+  ticks). Estágio 4 (≥ 25000): a fumaça para e vem o fogo, rel 0x94..0xA2
+  (15 ticks, um quadro por tick). Nenhuma chama 0xC5 em carro.
+- O dano sobe sozinho 1 por tick nos estágios 3 e 4: um carro no estágio 4
+  explode sozinho (wil: último tiro no tick 1233, explosão no 6727; a 1 por
+  tick, 25000 → 32000 são 7000 ticks, 3 min 53 s).
+- Explosão: car+0x74 = 0x7D01, car+0xA9 = 50 e conta até 0 em 50 ticks (então
+  o sprite de carcaça). Nesse tempo nasce uma bola de fogo por tick, rel
+  0x14..0x23 (26..30 ticks, até 1,5 bloco), e um único anel, rel 0x25..0x28
+  (imagem 128x128, de 1,01 a 4,67 blocos em 25 ticks), no centro do carro; uma
+  rajada de fumaça 0x61..0x67. Depois a carcaça queima sem fim (0x94..0xA2).
+- Não há quatro "quartos": cada explosão de carro (tiro ou foguete, wil, ste
+  e bil) desenha um só sprite de anel; as quatro figuras 0x25..0x28 da folha
+  são os quadros dele. Os quadros 0x38..0x48 e as explosões 0x16..0x19 (só
+  criadas pelo script de missão, sub_00479EA0) não apareceram.
+- Estágios 3 e 4 vistos em wil e ste; em bil só a explosão por foguete (perto
+  do início nenhum carro fica na linha de tiro, e atirar na rua deu prisão).
+
+A tabela completa (rels, vidas, tamanhos) está nas notas da tarefa
+(`.superpowers/sdd/2026-12-10-gta2-3d-fire-wrecks-gta3/task-1-fire-log.md`,
+local).

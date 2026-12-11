@@ -120,7 +120,8 @@ static int g_frame_on;
 typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped */
                  uint16_t atlas_rect[4]; float uv[4][2]; uint32_t flags; float shade[4]; int blend;
                  float corner[4][3]; float part[4]; uint16_t over_rect[4]; float over_uv[4][2]; float over_shade[4];
-                 uint32_t car; int key; uint8_t roof[3], roof_ok; } v3d_sprite_t;
+                 uint32_t car; int key; uint8_t roof[3], roof_ok;
+                 int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage; } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
 /* flags: the image is mirrored on screen (the game's corners map it with the
  * other handedness); the draw uses the colour key; a car has a second image
@@ -153,7 +154,14 @@ enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
  * rest stand on it, not on the image's see-through margins (opaque_part).
  * A car's: car, the car ([sprite+8], sub_0040FEB0), key, its table key
  * (car_key), and roof, its image's commonest colour (kept by opaque_part),
- * roof_ok 0 when its texels were not at hand (gta2_view3d_cars.m). */
+ * roof_ok 0 when its texels were not at hand (gta2_view3d_cars.m).
+ * The fire (read only, at the call; see fx_read): fx_rel, a type 8 sprite's
+ * (a particle: smoke, fire, explosion) frame less the particles' first frame
+ * BASE, -1 for any other sprite or a frame under BASE; flame, a type 4
+ * sprite drawn from code object 0xC5's frames (the flames on a burning ped
+ * or car); a car's car_damage, the word at car+0x74 (0..32000, 0x7D01 blown
+ * up) and car_stage, the byte at car+0x8C (3 smoking, 4 on fire), both 0 when
+ * the car could not be read. */
 #define V3D_MIRRORED 1u
 #define V3D_KEYED 2u
 #define V3D_OVERLAID 4u
@@ -261,6 +269,7 @@ static void blend_note(const v3d_sprite_t *s) {
     if (!said_more) said_more = 1, fprintf(stderr, "[3d] sprites: more than 8 blend states for %s\n", names[s->kind]);
 }
 static void corner_check(const v3d_sprite_t *s, const rvert_t *a, const rvert_t *b, const rvert_t *c);
+static void fire_note_image(int w, int h);
 static void over_note(const v3d_sprite_t *s);
 static int topdown_on(void);
 static float maxf3(float a, float b, float c) { return fmaxf(a, fmaxf(b, c)); }
@@ -415,6 +424,7 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
     texrect_t r = tex_rect(st->tex, a, b, c);
     if (s->kind == K_CAR) opaque_part(st->tex, &r, s->part, s->roof, &s->roof_ok);   /* and its roof colour, kept with it */
     else opaque_part(st->tex, &r, s->part, NULL, NULL);
+    fire_note_image(r.w, r.h);
     float ds = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
     float dt = (b->u - a->u) * (c->v - a->v) - (b->v - a->v) * (c->u - a->u);
     s->flags = (ds * dt < 0 ? V3D_MIRRORED : 0) | (st->colorkey ? V3D_KEYED : 0);
@@ -2461,6 +2471,246 @@ static void city_free(void) {
     free(g_sv), g_sv = NULL, g_sv_cap = 0;
 }
 
+/* ---- the fire: what a sprite tells of smoke, fire and explosions (reads only) ----
+ * From the lift (src/recomp/gen_gta2, each address read there):
+ *  - every particle spawner sets its sprite's type to 8 (push 8; call 0x4206F0) and its frame (+0x22; type 8
+ *    draws from the code-object group, see the file comment) to BASE + an offset. BASE is the word
+ *    [[0x665B40] + 0x8CA4], set at a level's load by sub_00488E50 from info(0x70)+0x1E, where info(kind) =
+ *    [[0x665B40] + kind * 4 + 0x87F4] (sub_00488170) and +0x1E is a kind's first frame (sub_004883A0).
+ *  - flames on a ped or a car are code object 0xC5 (sub_00493690), type 4: its frames run from info(0xC5)+0x1E,
+ *    as many as the byte info+0x6C (sub_00488420 writes the pair for a kind; 8 when that byte is not 1..64).
+ *  - a car (a type 2 sprite's owner): the word car+0x74 its damage (sub_00427180 adds to it, 0..32000; 0x7D01
+ *    blown up, sub_0040F890 / sub_00426FA0), the byte car+0x8C its stage (3 at damage >= 16000, 4 at >= 25000:
+ *    0x0042722A, 0x00427253), the byte car+0xA9 the countdown to the wreck's sprite (50 at the explosion,
+ *    sub_00423830; sub_00429660 counts it down and calls sub_00427B60 at 0).
+ * Read through guest_read (a page not mapped is not read); nothing is written. GTA2_3D_CHECK=fire logs what was
+ * read (fire_frame): which particle frames burn near which car, by stage, and each explosion piece. */
+#define OBJMGR_VA 0x00665B40u
+#define FX_BASE_OFF 0x8CA4u
+#define OBJ_INFO_OFF 0x87F4u
+#define FLAME_KIND 0xC5u
+#define CAR_WRECKED 0x7D01u
+static uint32_t g_fx_key[3];                         /* the object manager, the map, the level: read again on a change */
+static int g_fx_base = -1;                           /* BASE, -1 not read (yet) */
+static int g_flame0 = -1, g_flame_n;                 /* code object 0xC5's frames */
+static int fire_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "fire");
+    return on;
+}
+/* Once per level (and until BASE is set): BASE and the flames' frames. */
+static void fx_level_update(void) {
+    uint32_t mgr = 0;
+    if (guest_read(OBJMGR_VA, &mgr, 4)) mgr = 0;
+    uint32_t key[3] = { mgr, g_dmap_va, (uint32_t)g_level };
+    if (g_fx_base > 0 && !memcmp(key, g_fx_key, sizeof key)) return;
+    memcpy(g_fx_key, key, sizeof key);
+    g_fx_base = -1, g_flame0 = -1, g_flame_n = 0;
+    uint16_t base = 0;
+    if (!mgr || guest_read(mgr + FX_BASE_OFF, &base, 2) || !base) return;   /* not loaded yet: again next frame */
+    g_fx_base = base;
+    uint32_t info = 0;
+    uint16_t f0 = 0;
+    uint8_t n = 0;
+    int n_ok = 0;
+    if (!guest_read(mgr + OBJ_INFO_OFF + FLAME_KIND * 4, &info, 4) && info && !guest_read(info + 0x1E, &f0, 2) &&
+        !guest_read(info + 0x6C, &n, 1))
+        n_ok = n >= 1 && n <= 64, g_flame0 = f0, g_flame_n = n_ok ? n : 8;
+    if (fire_on()) {
+        char name[64];
+        fprintf(stderr, "[3d] fire: %s: BASE %d (particles' first code-object frame), flames (kind 0xC5) frames %d..%d (%s)\n",
+                level_name(name, sizeof name), g_fx_base, g_flame0, g_flame0 + g_flame_n - 1,
+                g_flame0 < 0 ? "not read" : n_ok ? "count from info+0x6C" : "count 8, info+0x6C not 1..64");
+    }
+}
+
+/* GTA2_3D_CHECK=fire: this frame's particles and burning cars (gta2_view3d_sprite), looked at in fire_frame. */
+#define FIRE_CARS 16
+#define FIRE_PARTS 1024
+#define FIRE_TRACK 2048                              /* a power of two */
+typedef struct { uint32_t car; float pos[3]; uint16_t damage; uint8_t stage, a9; int key; } fire_car_t;
+typedef struct { uint32_t spr; int rel, flame; float pos[3], w, h; int px[2]; } fire_part_t;   /* px: its image, captured */
+static fire_car_t g_fc[FIRE_CARS];
+static int g_nfc;
+static fire_part_t g_fp[FIRE_PARTS];
+static int g_nfp, g_fp_under;
+/* The cars followed: their last state, and the second's counts of particle frames near them. */
+typedef struct { fire_car_t c; uint64_t seen; int in_sec; uint32_t hist[256], flames, wide; } fire_follow_t;
+static fire_follow_t g_ff[FIRE_CARS];
+static uint32_t g_fh[256], g_fh_wide, g_fh_flames;   /* every particle frame this second */
+/* Each particle sprite followed from its first frame to its last: where it started and how its frames ran. */
+typedef struct { uint32_t spr; int rel0, rel_min, rel_max, last_rel; uint32_t t0, t1; uint64_t f0, f1; float pos0[3], side_min, side_max; } fire_track_t;
+static fire_track_t g_ftk[FIRE_TRACK];
+/* Ended particles by first frame: how many, their lives in ticks, the frames they went through and their size on
+ * the ground (the corners' larger side, blocks: the game scales a particle's image as it goes). */
+typedef struct { uint32_t n, life_sum, life_max, life_min; int rel_min, rel_max; float side_min, side_max; } fire_phase_t;
+static fire_phase_t g_fph[256];
+static uint8_t g_fimg_said[256];                     /* a rel's image size said */
+static uint64_t g_fire_frames;
+static uint32_t g_fire_t0, g_fire_t5;
+
+/* At a sprite's call: its fire fields (always), and with the check on, the frame's note of it. */
+static void fx_read(uint32_t spr, uint32_t type, v3d_sprite_t *s) {
+    s->fx_rel = -1, s->flame = 0, s->car_damage = 0, s->car_stage = 0;
+    uint8_t a9 = 0;
+    if (type == 8 || type == 4) {
+        int f = MEM16(spr + 0x22);
+        if (type == 8 && g_fx_base > 0 && f >= g_fx_base) s->fx_rel = f - g_fx_base;
+        if (type == 8 && g_fx_base > 0 && f < g_fx_base) g_fp_under++;
+        if (type == 4 && g_flame0 >= 0 && f >= g_flame0 && f < g_flame0 + g_flame_n) s->flame = 1;
+    } else if (type == 2 && s->car) {
+        uint8_t c[0xAA - 0x74];                      /* car+0x74 .. car+0xA9 in one read */
+        if (!guest_read(s->car + 0x74, c, sizeof c))
+            s->car_damage = (uint16_t)(c[0] | c[1] << 8), s->car_stage = c[0x8C - 0x74], a9 = c[0xA9 - 0x74];
+    }
+    if (!fire_on()) return;
+    if (s->kind == K_CAR && s->car) {                /* every car once (a key script's targets): where, and its state */
+        static uint32_t seen[1024];
+        uint32_t h = (s->car >> 4) * 2654435761u >> 22, k = 0;
+        while (k < 1024 && seen[h] && seen[h] != s->car) h = (h + 1) & 1023, k++;
+        if (k < 1024 && !seen[h])
+            seen[h] = s->car, fprintf(stderr, "[3d] fire: tick %u car %08X key %d met at %.2f,%.2f,%.2f: damage %u stage %u\n",
+                                      MEM16(TICK_VA), s->car, s->key, s->pos[0], s->pos[1], s->pos[2], s->car_damage, s->car_stage);
+    }
+    if (s->kind == K_CAR && (s->car_stage >= 3 || s->car_damage == CAR_WRECKED) && g_nfc < FIRE_CARS)
+        g_fc[g_nfc++] = (fire_car_t){ s->car, { s->pos[0], s->pos[1], s->pos[2] }, s->car_damage, s->car_stage, a9, s->key };
+    if ((s->fx_rel >= 0 || s->flame) && g_nfp < FIRE_PARTS) {
+        fire_part_t *p = &g_fp[g_nfp++];
+        uint32_t shape = MEM32(spr + 4);             /* the corners (see v3d_sprite_t): the piece's size on the ground */
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+        for (uint32_t k = 0; shape && k < 4; k++) {
+            float x = (float)(int32_t)MEM32(shape + 0x0C + 8 * k) / 16384.0f, y = (float)(int32_t)MEM32(shape + 0x10 + 8 * k) / 16384.0f;
+            x0 = fminf(x0, x), x1 = fmaxf(x1, x), y0 = fminf(y0, y), y1 = fmaxf(y1, y);
+        }
+        *p = (fire_part_t){ spr, s->flame ? -1 : s->fx_rel, s->flame, { s->pos[0], s->pos[1], s->pos[2] }, shape ? x1 - x0 : 0, shape ? y1 - y0 : 0,
+                            { 0, 0 } };
+    }
+}
+
+/* GTA2_3D_CHECK=fire: the captured image's size (texels) of the particle just noted, if it is this sprite's. */
+static void fire_note_image(int w, int h) {
+    if (fire_on() && g_nfp && g_fp[g_nfp - 1].spr == g_pend_va) g_fp[g_nfp - 1].px[0] = w, g_fp[g_nfp - 1].px[1] = h;
+}
+
+/* A second's counts of particle frames, as "rel:count" runs (hex rel). */
+static void fire_hist_str(const uint32_t *h, char *out, size_t n) {
+    size_t at = 0;
+    out[0] = 0;
+    for (int r = 0; r < 256 && at + 16 < n; r++)
+        if (h[r]) at += (size_t)snprintf(out + at, n - at, " %02x:%u", r, h[r]);
+}
+
+static void fire_track_end(fire_track_t *t) {
+    if (t->rel0 >= 0 && t->rel0 < 256) {
+        fire_phase_t *ph = &g_fph[t->rel0];
+        uint32_t life = (uint32_t)(uint16_t)(t->t1 - t->t0) + 1;
+        if (!ph->n) ph->rel_min = t->rel_min, ph->rel_max = t->rel_max, ph->life_min = life, ph->side_min = t->side_min, ph->side_max = t->side_max;
+        ph->side_min = fminf(ph->side_min, t->side_min), ph->side_max = fmaxf(ph->side_max, t->side_max);
+        ph->n++, ph->life_sum += life;
+        if (life > ph->life_max) ph->life_max = life;
+        if (life < ph->life_min) ph->life_min = life;
+        if (t->rel_min < ph->rel_min) ph->rel_min = t->rel_min;
+        if (t->rel_max > ph->rel_max) ph->rel_max = t->rel_max;
+    }
+    t->spr = 0;
+}
+
+/* GTA2_3D_CHECK=fire, at a frame's end: the cars at stage 3 or more or blown up (a line on each change, and each
+ * second their state and the particle frames seen within 2 blocks of them), every new explosion piece (rel 0x14
+ * to 0x48: its frame, place and size), and every 5 s the ended particles by first frame (their lives and frames). */
+static void fire_frame(void) {
+    uint32_t tick = MEM16(TICK_VA), now = hle_ticks_ms();
+    uint64_t fr = ++g_fire_frames;
+    if (!g_fire_t0) g_fire_t0 = g_fire_t5 = now;
+    for (int i = 0; i < g_nfc; i++) {                /* the cars: followed, and their changes said */
+        fire_car_t *c = &g_fc[i];
+        fire_follow_t *f = NULL, *old = &g_ff[0];
+        for (int k = 0; k < FIRE_CARS && !f; k++) if (g_ff[k].c.car == c->car) f = &g_ff[k];
+        if (!f) {
+            for (int k = 0; k < FIRE_CARS; k++) if (g_ff[k].seen < old->seen) old = &g_ff[k];
+            f = old;
+            memset(f, 0, sizeof *f);
+            fprintf(stderr, "[3d] fire: tick %u frame %llu car %08X key %d first seen: damage %u stage %u a9 %u at %.2f,%.2f,%.2f\n",
+                    tick, (unsigned long long)fr, c->car, c->key, c->damage, c->stage, c->a9, c->pos[0], c->pos[1], c->pos[2]);
+        } else if (c->stage != f->c.stage || (c->damage == CAR_WRECKED) != (f->c.damage == CAR_WRECKED) || (c->a9 == 0) != (f->c.a9 == 0)) {
+            fprintf(stderr, "[3d] fire: tick %u frame %llu car %08X key %d changed: damage %u -> %u, stage %u -> %u, a9 %u -> %u at %.2f,%.2f,%.2f\n",
+                    tick, (unsigned long long)fr, c->car, c->key, f->c.damage, c->damage, f->c.stage, c->stage, f->c.a9, c->a9,
+                    c->pos[0], c->pos[1], c->pos[2]);
+        }
+        f->c = *c, f->seen = fr, f->in_sec = 1;
+    }
+    for (int i = 0; i < g_nfp; i++) {                /* the particles: counted, near each car seen this frame, and followed */
+        fire_part_t *p = &g_fp[i];
+        if (p->flame) g_fh_flames++;
+        else if (p->rel < 256) g_fh[p->rel]++;
+        else g_fh_wide++;
+        for (int k = 0; k < FIRE_CARS; k++) {
+            fire_follow_t *f = &g_ff[k];
+            if (!f->c.car || f->seen != fr) continue;
+            float dx = p->pos[0] - f->c.pos[0], dy = p->pos[1] - f->c.pos[1];
+            if (dx * dx + dy * dy > 4.0f) continue;
+            if (p->flame) f->flames++;
+            else if (p->rel < 256) f->hist[p->rel]++;
+            else f->wide++;
+        }
+        if (p->flame) continue;
+        uint32_t h = (p->spr >> 4) * 2654435761u >> 21 & (FIRE_TRACK - 1);
+        fire_track_t *t = NULL, *empty = NULL;       /* its entry within 64 probes, else the first free one */
+        for (int k = 0; k < 64 && !t; k++, h = (h + 1) & (FIRE_TRACK - 1))
+            if (g_ftk[h].spr == p->spr) t = &g_ftk[h];
+            else if (!g_ftk[h].spr && !empty) empty = &g_ftk[h];
+        if (!t && !(t = empty)) continue;
+        if (t->spr && (t->f1 + 1 < fr || p->rel < t->last_rel - 8)) fire_track_end(t);   /* gone a frame, or its frames began again */
+        if (!t->spr) {
+            float side = fmaxf(p->w, p->h);
+            *t = (fire_track_t){ p->spr, p->rel, p->rel, p->rel, p->rel, tick, tick, fr, fr, { p->pos[0], p->pos[1], p->pos[2] }, side, side };
+            if (p->rel >= 0x14 && p->rel <= 0x48)
+                fprintf(stderr, "[3d] fire: tick %u frame %llu piece %08X rel %02x at %.3f,%.3f,%.3f corners %.3fx%.3f image %dx%d\n", tick,
+                        (unsigned long long)fr, p->spr, p->rel, p->pos[0], p->pos[1], p->pos[2], p->w, p->h, p->px[0], p->px[1]);
+        }
+        t->t1 = tick, t->f1 = fr, t->last_rel = p->rel;
+        t->side_min = fminf(t->side_min, fmaxf(p->w, p->h)), t->side_max = fmaxf(t->side_max, fmaxf(p->w, p->h));
+        if (p->rel < 256 && p->px[0] > 1 && !g_fimg_said[p->rel])
+            g_fimg_said[p->rel] = 1, fprintf(stderr, "[3d] fire: rel %02x image %dx%d\n", p->rel, p->px[0], p->px[1]);
+        if (p->rel < t->rel_min) t->rel_min = p->rel;
+        if (p->rel > t->rel_max) t->rel_max = p->rel;
+    }
+    for (int k = 0; k < FIRE_TRACK; k++)             /* the particles not seen this frame or the last: ended */
+        if (g_ftk[k].spr && g_ftk[k].f1 + 1 < fr) fire_track_end(&g_ftk[k]);
+    g_nfc = g_nfp = 0;
+    char buf[2048];
+    if (now - g_fire_t0 >= 1000) {                   /* each second: the cars and every particle frame seen */
+        for (int k = 0; k < FIRE_CARS; k++) {
+            fire_follow_t *f = &g_ff[k];
+            if (!f->c.car || !f->in_sec) continue;
+            fire_hist_str(f->hist, buf, sizeof buf);
+            fprintf(stderr, "[3d] fire: tick %u car %08X key %d damage %u%s stage %u a9 %u at %.2f,%.2f; near (2 blocks): flames %u,%s%s\n",
+                    tick, f->c.car, f->c.key, f->c.damage, f->c.damage == CAR_WRECKED ? " (blown up)" : "", f->c.stage, f->c.a9,
+                    f->c.pos[0], f->c.pos[1], f->flames, buf[0] ? " rels" : " no particle", buf);
+            f->in_sec = 0, f->flames = f->wide = 0, memset(f->hist, 0, sizeof f->hist);
+        }
+        fire_hist_str(g_fh, buf, sizeof buf);
+        if (buf[0] || g_fh_flames || g_fh_wide || g_fp_under)
+            fprintf(stderr, "[3d] fire: tick %u all particles this second: flames %u, under BASE %d, rel >= 256 %u, rels%s\n", tick,
+                    g_fh_flames, g_fp_under, g_fh_wide, buf);
+        memset(g_fh, 0, sizeof g_fh), g_fh_wide = g_fh_flames = 0, g_fp_under = 0;
+        g_fire_t0 = now;
+    }
+    if (now - g_fire_t5 >= 5000) {                   /* every 5 s: the ended particles by first frame */
+        int said = 0;
+        for (int r = 0; r < 256; r++) {
+            fire_phase_t *ph = &g_fph[r];
+            if (!ph->n) continue;
+            if (!said++) fprintf(stderr, "[3d] fire: ended particles by first rel (count, life in ticks min/mean/max, rels seen, "
+                                 "size on the ground in blocks min..max):\n");
+            fprintf(stderr, "[3d] fire:   %02x: %u, %u/%.1f/%u, %02x..%02x, %.3f..%.3f\n", r, ph->n, ph->life_min, (double)ph->life_sum / ph->n,
+                    ph->life_max, ph->rel_min, ph->rel_max, ph->side_min, ph->side_max);
+        }
+        memset(g_fph, 0, sizeof g_fph);
+        g_fire_t5 = now;
+    }
+}
+
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
     memset(g_arrow_drawn, 0, sizeof g_arrow_drawn);  /* until this frame's pass draws them */
@@ -2490,6 +2740,7 @@ void gta2_view3d_draw_begin(void) {
     mirror_read = 1;
     g_city_live = 1;
     map_update();
+    fx_level_update();                               /* the particles' BASE, once a level */
     tiles_update();
     if (g_tiles) anim_update(), sky_update();
     tint_take();
@@ -2530,6 +2781,7 @@ void gta2_view3d_draw_end(void) {
     g_phase = 0;
     sprite_done();
     g_state = 0;
+    if (fire_on()) fire_frame();
     if (td) return;
     if (g_full) {
         static uint32_t last;
@@ -2605,6 +2857,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     for (int i = 0; i < 3; i++) g_pend.pos[i] = (float)(int32_t)MEM32(spr + 0x14 + 4 * (uint32_t)i) / 16384.0f;
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));
     g_pend.kind = kind_of_type(type);
+    fx_read(spr, type, &g_pend);                     /* the fire's fields (reads only) */
     g_pend_va = spr;
     target_note(spr, type, g_pend.pos, g_pend.heading);
     g_pend_tex = g_over_tex = NULL, g_body = -1;
