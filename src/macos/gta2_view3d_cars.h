@@ -39,7 +39,8 @@ typedef struct {
     uint32_t driver;         /* car+0x54 (sub_004221D0 writes it); 0 none or unread */
 } v3d_car_t;
 
-void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D cars" or "3D effects" says gta3 */
+void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D cars", "3D effects" or "3D water"
+                                           says gta3 */
 void gta2_view3d_cars_exit(void);       /* gta2_main.c's exit (any thread): everything freed on the drawing thread, else (or before
                                            any 3D frame) left to _exit */
 
@@ -63,13 +64,16 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> enc, const v3d_car_t *car)
 int gta2_view3d_cars_glass(id<MTLRenderCommandEncoder> enc, float d);
 void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> enc);   /* the see-through parts still queued (nearest), the 5 s line */
 /* For the effects (gta2_view3d_fx.m), on the drawing thread after gta2_view3d_cars_frame: the cache if it is
- * open (it is kept while "3D cars" or "3D effects" wants it), else NULL; and its texture i on the GPU (nil if
+ * open (it is kept while "3D cars", "3D effects" or "3D water" wants it), else NULL; and its texture i on the GPU (nil if
  * it cannot be made). Both valid until the next gta2_view3d_cars_frame. */
 const g3c_cache_t *gta2_view3d_cars_cache(void);
 id<MTLTexture> gta2_view3d_cars_texture(id<MTLDevice> dev, uint32_t i);
 /* For the shadows (gta2_view3d_shadow.m), likewise: GTA III's blob shadows of the open cache, looked up by name
  * when it opened: idx[0] shad_car's texture, idx[1] shad_ped's, -1 each one it has not (an old cache). 0: no cache open. */
 int gta2_view3d_cars_shadow_textures(int idx[2]);
+/* For the water (gta2_view3d_water.m), likewise: GTA III's water_old in the open cache, looked up by name when it
+ * opened: its texture index; -1 the cache has none (an old cache); -2 no cache open. */
+int gta2_view3d_cars_water_texture(void);
 /* A G3TX texture (the cars' or the people's cache) made on the GPU, retained (the caller releases it); nil if it
  * cannot be, said once a kind as "[3d] <who>: ...". */
 id<MTLTexture> gta2_view3d_g3_texture_make(id<MTLDevice> dev, const g3c_texture_t *t, const char *who);

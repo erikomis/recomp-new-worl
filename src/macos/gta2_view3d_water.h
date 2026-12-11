@@ -34,4 +34,14 @@ int v3d_face_water(const v3d_face_t *f, const uint8_t water[V3D_TILES]);
 /* Where in its scroll cycle the water is at this time: [0, 1). */
 float v3d_water_phase(double seconds);
 
+#ifdef __OBJC__
+#import <Metal/Metal.h>
+/* gta2_view3d_water.m, on the drawing thread inside the city's pass: 1 when "3D water" is "GTA III" and the cars'
+ * cache (gta2_view3d_cars.h) holds water_old, after setting it as fragment texture 2 with the water's sampler (1:
+ * repeating, linear mips, anisotropy 4, made once); 0 otherwise, and the water is drawn as its tiles. Each change of
+ * that state is said once ("[3d] water: ..."). The texture is the cache's, valid until the next
+ * gta2_view3d_cars_frame (the frame's command buffer keeps what it was given). */
+int gta2_view3d_water_bind(id<MTLRenderCommandEncoder> e);
+#endif
+
 #endif

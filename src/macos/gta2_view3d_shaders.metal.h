@@ -20,6 +20,13 @@
  * tint: the game's own colour of its lit tiles (their vertex colour), which
  * the light level and the side's shade scale.
  *
+ * The water (v3d_water_*): the lids gta2_view3d_water.h calls water, drawn
+ * with GTA III's water_old (texture 2, sampler 1, repeating) in place of
+ * their tile, fixed to the world (its x, y in blocks / V3D_WATER_BLOCKS)
+ * and scrolled by misc.z (v3d_water_phase), times misc.w (V3D_WATER_TONE).
+ * Its vertex shader is v3d_vs's (v3d_vert: the same place, light, tint and
+ * fog distance), and its colour goes through the same lit().
+ *
  * The _id fragment functions also write each pixel's face class (1 + kind *
  * 4 + light, + 32 on a flat face, 0 nothing) into a second target, for the top-down check;
  * v3d_mask_* fill the sprites' screen triangles there with 255; v3d_shade_*
@@ -40,6 +47,11 @@
 #ifndef GTA2_VIEW3D_SHADERS_METAL_H
 #define GTA2_VIEW3D_SHADERS_METAL_H
 
+#include "gta2_view3d_water.h"                     /* V3D_WATER_BLOCKS, into the water's shader */
+
+#define V3D_MSL_STR_(x) #x
+#define V3D_MSL_STR(x) V3D_MSL_STR_(x)
+
 /* The uniforms (U, v3d_uni_t in gta2_view3d.m), one definition for every library here. */
 #define V3D_MSL_U "struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
 
@@ -49,9 +61,7 @@ static const char *k_v3d_src __attribute__((unused)) =
 "struct V { packed_float3 p; packed_float2 uv; uint info; };\n"
 V3D_MSL_U
 "struct VO { float4 pos [[position]]; float2 uv; float dist; uint tile [[flat]]; uint hd [[flat]]; float3 shade [[flat]]; uint id [[flat]]; };\n"
-"vertex VO v3d_vs(uint vid [[vertex_id]], const device V *v [[buffer(0)]], constant U &u [[buffer(1)]],\n"
-"                 constant ushort *anim [[buffer(2)]], constant ushort *hd [[buffer(3)]]) {\n"
-"    V a = v[vid];\n"
+"static VO v3d_vert(V a, constant U &u, constant ushort *anim, constant ushort *hd) {\n"
 "    float3 p = float3(a.p);\n"
 "    uint tile = anim[a.info & 0x3FFu] & 0x3FFu, light = (a.info >> 10) & 3u, kind = (a.info >> 12) & 7u;\n"
 "    VO o;\n"
@@ -62,6 +72,10 @@ V3D_MSL_U
 "    o.shade = u.tint.rgb * (kind == 0u ? u.lid[light] : u.side[min(kind, 4u) - 1u]);\n"
 "    o.id = 1u + kind * 4u + light + ((a.info >> 15) & 1u) * 32u;\n"
 "    return o;\n"
+"}\n"
+"vertex VO v3d_vs(uint vid [[vertex_id]], const device V *v [[buffer(0)]], constant U &u [[buffer(1)]],\n"
+"                 constant ushort *anim [[buffer(2)]], constant ushort *hd [[buffer(3)]]) {\n"
+"    return v3d_vert(v[vid], u, anim, hd);\n"
 "}\n"
 "static float4 lit(VO in, float4 c, constant U &u) {\n"
 "    float3 rgb = c.rgb * in.shade;\n"
@@ -80,6 +94,18 @@ V3D_MSL_U
 "    float4 c = tex(in, t, h, s);\n"
 "    if (c.a < 0.5f) discard_fragment();\n"
 "    return lit(in, c, u);\n"
+"}\n"
+/* The water: v3d_vs's vertex with the world's x, y (blocks) in place of the tile's texel coordinates. */
+"vertex VO v3d_water_vs(uint vid [[vertex_id]], const device V *v [[buffer(0)]], constant U &u [[buffer(1)]],\n"
+"                       constant ushort *anim [[buffer(2)]], constant ushort *hd [[buffer(3)]]) {\n"
+"    V a = v[vid];\n"
+"    VO o = v3d_vert(a, u, anim, hd);\n"
+"    o.uv = float2(a.p[0], a.p[1]);\n"
+"    return o;\n"
+"}\n"
+"fragment float4 v3d_water_fs(VO in [[stage_in]], texture2d<float> w [[texture(2)]], sampler s [[sampler(1)]],\n"
+"                             constant U &u [[buffer(0)]]) {\n"
+"    return lit(in, w.sample(s, in.uv / " V3D_MSL_STR(V3D_WATER_BLOCKS) " + u.misc.z) * u.misc.w, u);\n"
 "}\n"
 "struct FO { float4 c [[color(0)]]; uint id [[color(1)]]; };\n"
 "fragment FO v3d_fs_id(VO in [[stage_in]], texture2d_array<float> t [[texture(0)]], texture2d_array<float> h [[texture(1)]],\n"

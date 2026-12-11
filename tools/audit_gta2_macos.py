@@ -157,6 +157,9 @@ def main():
     parser.add_argument("--fx3d", choices=("gta3", "sprites"),
                         help="the 3D view's smoke, fire and explosions: GTA III's textures or the game's sprites "
                              "(into the session's gta2-macos.ini, with the cars' lines)")
+    parser.add_argument("--water3d", choices=("gta3", "tiles"),
+                        help="the 3D view's water: GTA III's water_old (from the cars' folder) or the map's animated tile "
+                             "(into the session's gta2-macos.ini, with the cars' lines)")
     parser.add_argument("--peds3d", choices=("gta3", "sprites"),
                         help="the 3D view's people: the GTA III models or the game's sprites (into the session's "
                              "gta2-macos.ini, with the cars' lines)")
@@ -231,8 +234,9 @@ def main():
     peds_dir = args.peds3d_dir.resolve() if args.peds3d_dir else binary.parent / "gta3-peds"
     props_dir = args.props3d_dir.resolve() if args.props3d_dir else binary.parent / "gta3-props"
     ini = ""
-    if args.cars3d or args.cars3d_dir or args.fx3d or cars_dir.is_dir():
-        ini += "cars3d=%s\ncars3d_dir=%s\n%s" % (args.cars3d or "gta3", cars_dir, "fx3d=%s\n" % args.fx3d if args.fx3d else "")
+    if args.cars3d or args.cars3d_dir or args.fx3d or args.water3d or cars_dir.is_dir():
+        ini += "cars3d=%s\ncars3d_dir=%s\n%s%s" % (args.cars3d or "gta3", cars_dir, "fx3d=%s\n" % args.fx3d if args.fx3d else "",
+                                                 "water3d=%s\n" % args.water3d if args.water3d else "")
     if args.peds3d or args.peds3d_dir or peds_dir.is_dir():
         ini += "peds3d=%s\npeds3d_dir=%s\n" % (args.peds3d or "gta3", peds_dir)
     if args.props3d or args.props3d_dir or props_dir.is_dir():

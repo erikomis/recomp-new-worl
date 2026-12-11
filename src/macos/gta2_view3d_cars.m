@@ -83,6 +83,7 @@
 
 int gta_menu_gta2_cars3d(void);                                   /* gta_menu.c: 1 GTA III models, 0 boxes */
 int gta_menu_gta2_fx3d(void);                                     /* ...1 GTA III effects (which take their textures from this cache) */
+int gta_menu_gta2_water3d(void);                                  /* ...1 GTA III water (its texture, water_old, from this cache too) */
 const char *gta_menu_gta2_cars3d_dir(char *buf, size_t n);        /* ...the cache folder */
 const char *gta_menu_gta2_dir(char *buf, size_t n);               /* ...the ini's folder */
 
@@ -121,9 +122,9 @@ typedef struct {
 static g3c_cache_t g_c;
 static g3c_table_t g_t;
 static int g_open;                                   /* the cache and the table read */
-static int g_failed;                                 /* ...could not be, said; tried again when either option (cars, effects) changes (g3c_retry_latch) */
+static int g_failed;                                 /* ...could not be, said; tried again when an option (cars, effects, water) changes (g3c_retry_latch) */
 static int g_want_said = -1;
-static int g_seen_cars = -1, g_seen_fx = -1;         /* the options g_failed was last judged against */
+static int g_seen_cars = -1, g_seen_fx = -1;         /* the options g_failed was last judged against (fx: effects or water) */
 static int g_exit;                                   /* the process is leaving: nothing more is drawn */
 static pthread_t g_draw_thread;
 static int g_draw_thread_set;
@@ -132,6 +133,7 @@ static id<MTLTexture> *g_tex;
 static int8_t *g_tex_state;                          /* 0 not made, 1 made, -1 could not be */
 static int g_env = -1;                               /* the env map's texture, -1 none */
 static int g_shad[2] = { -1, -1 };                   /* GTA III's blob shadows, shad_car and shad_ped (gta2_view3d_shadow.m), -1 none */
+static int g_water = -1;                             /* GTA III's water_old (gta2_view3d_water.m), -1 none */
 static int g_keymodel[KEYS];                         /* -2 not looked up; -1 box; else the model */
 static id<MTLRenderPipelineState> g_pp_solid, g_pp_trans;
 static id<MTLDepthStencilState> g_ds_write, g_ds_test;
@@ -186,7 +188,7 @@ static void cache_close(void) {
     gpu_models_free();
     g3c_table_free(&g_t);
     g3c_close(&g_c);
-    g_open = 0, g_env = -1, g_shad[0] = g_shad[1] = -1;
+    g_open = 0, g_env = -1, g_shad[0] = g_shad[1] = -1, g_water = -1;
     memset(&g_motion, 0, sizeof g_motion);
 }
 
@@ -225,11 +227,12 @@ static void cache_open(void) {
         return;
     }
     for (int k = 0; k < KEYS; k++) g_keymodel[k] = -2;
-    g_env = -1, g_shad[0] = g_shad[1] = -1;
+    g_env = -1, g_shad[0] = g_shad[1] = -1, g_water = -1;
     for (uint32_t i = 0; i < g_c.ntextures; i++) {
         if (!strcasecmp(g_c.textures[i].name, "reflection01") || !strcasecmp(g_c.textures[i].name, "xvehicleenv128")) g_env = (int)i;
         if (!strcasecmp(g_c.textures[i].name, "shad_car")) g_shad[0] = (int)i;
         if (!strcasecmp(g_c.textures[i].name, "shad_ped")) g_shad[1] = (int)i;
+        if (!strcasecmp(g_c.textures[i].name, "water_old")) g_water = (int)i;
     }
     g_open = 1, g_failed = 0;
     fprintf(stderr, "[3d] cars: GTA III models from %s: %u models, %u textures (disc %.12s...), env map %s; the table %s, %zu entries\n",
@@ -239,10 +242,10 @@ static void cache_open(void) {
 
 void gta2_view3d_cars_start(void) {
     if (!g_gta2_3d_want) return;                     /* read at the first 3D frame, if F9 turns the view on */
-    if (gta_menu_gta2_cars3d() || gta_menu_gta2_fx3d()) cache_open();
+    if (gta_menu_gta2_cars3d() || gta_menu_gta2_fx3d() || gta_menu_gta2_water3d()) cache_open();
     if (!gta_menu_gta2_cars3d()) fprintf(stderr, "[3d] cars: boxes (the option: [game] cars3d=boxes)\n");
     g_want_said = gta_menu_gta2_cars3d();
-    g_seen_cars = gta_menu_gta2_cars3d(), g_seen_fx = gta_menu_gta2_fx3d();   /* a failure just said is not tried again at once */
+    g_seen_cars = gta_menu_gta2_cars3d(), g_seen_fx = gta_menu_gta2_fx3d() || gta_menu_gta2_water3d();   /* a failure just said is not tried again at once */
 }
 
 /* ---- the GPU ---- */
@@ -517,18 +520,18 @@ int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_
     g_frame_ok = 0, g_ntrans = 0, g_trans_next = 0, g_trans_sorted = 0;
     if (g_exit) return 0;
     if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
-    int want = gta_menu_gta2_cars3d(), fx = gta_menu_gta2_fx3d();
+    int want = gta_menu_gta2_cars3d(), fx = gta_menu_gta2_fx3d(), water = gta_menu_gta2_water3d();
     if (want != g_want_said) {
         fprintf(stderr, "[3d] cars: %s (the option)\n", want ? "GTA III models" : "boxes");
         g_want_said = want;
     }
-    g_failed = g3c_retry_latch(g_failed, &g_seen_cars, &g_seen_fx, want, fx);   /* either option changed: tried again */
-    if (!want && !fx) {                              /* the effects take their textures from the cache too */
+    g_failed = g3c_retry_latch(g_failed, &g_seen_cars, &g_seen_fx, want, fx || water);   /* an option changed: tried again */
+    if (!want && !fx && !water) {                    /* the effects and the water take their textures from the cache too */
         if (g_open) cache_close(), fprintf(stderr, "[3d] cars: the GTA III models freed\n");
         return 0;
     }
     if (!g_open && !g_failed) cache_open();
-    if (!g_open || !want) return 0;                  /* boxes: the cache kept for the effects alone */
+    if (!g_open || !want) return 0;                  /* boxes: the cache kept for the effects or the water alone */
     id<MTLDevice> dev = enc.device;
     if (gpu_init(dev) != 0) return 0;
     if (!g_trans && !(g_trans = malloc(sizeof *g_trans * MAX_TRANS))) return 0;
@@ -768,6 +771,7 @@ void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
 
 const g3c_cache_t *gta2_view3d_cars_cache(void) { return g_open && !g_exit ? &g_c : NULL; }
 id<MTLTexture> gta2_view3d_cars_texture(id<MTLDevice> dev, uint32_t i) { return g_open && !g_exit ? texture(dev, i) : nil; }
+int gta2_view3d_cars_water_texture(void) { return !g_open || g_exit ? -2 : g_water; }
 int gta2_view3d_cars_shadow_textures(int idx[2]) {
     if (!g_open || g_exit) return 0;
     idx[0] = g_shad[0], idx[1] = g_shad[1];

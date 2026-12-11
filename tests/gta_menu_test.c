@@ -34,6 +34,8 @@ float gta_menu_bloom(void), gta_menu_gamma(void);
 int gta_menu_hud(void), gta_menu_hud_smooth(void), gta_menu_hud_text(void);
 void gta_menu_set_bloom(float), gta_menu_set_gamma(float), gta_menu_set_hud(int), gta_menu_set_hud_smooth(int);
 void gta_menu_set_hud_text(int);
+int gta_menu_gta2_water3d(void);
+void gta_menu_gta2_toggle_water3d(void);
 
 static const hle_menu_item_t *item(const char *label) {
     for (int i = 0; i < g_n; i++) if (!strcmp(g_items[i].label, label)) return &g_items[i];
@@ -54,6 +56,14 @@ static void choose(const char *label, int k) {
 static void ini_is(const char *text) {
     FILE *f = fopen(g_ini, "w");
     if (f) fputs(text, f), fclose(f);
+}
+/* The ini as it is now, into buf ("" with none). */
+static const char *ini_now(char *buf, size_t n) {
+    FILE *f = fopen(g_ini, "r");
+    size_t k = f ? fread(buf, 1, n - 1, f) : 0;
+    if (f) fclose(f);
+    buf[k] = 0;
+    return buf;
 }
 
 int main(void) {
@@ -165,6 +175,7 @@ int main(void) {
     g_gta2_3d_want = 0;
     gta_menu_start(), gta_menu_open();
     CHECK(!item("3D view"));                           /* GTA1's menu */
+    CHECK(!item("3D water"));
     gta_menu_start_gta2();
     snprintf(g_ini, sizeof g_ini, "%s/gta2-macos.ini", d);
     remove(g_ini);
@@ -181,9 +192,31 @@ int main(void) {
     CHECK(g_gta2_3d_want == 0);                        /* mode3d=off */
     remove(g_ini);
 
+    /* GTA2 in 3D's water: "3D water" GTA III / Tiles, GTA III ticked with no ini; Tiles saved as [game] water3d=tiles and
+     * read back as the game starts again; a bad value is GTA III; the key script's toggle flips it and saves */
+    gta_menu_start_gta2(), gta_menu_open();
+    CHECK(gta_menu_gta2_water3d() == 1);
+    CHECK(item("3D water") && item("3D water")->nsub == 2 && ticked("3D water") == 0);
+    CHECK(item("3D water") && !strcmp(item("3D water")->sub[0].label, "GTA III") && !strcmp(item("3D water")->sub[1].label, "Tiles"));
+    choose("3D water", 1);
+    CHECK(gta_menu_gta2_water3d() == 0 && ticked("3D water") == 1);
+    char saved[4096];
+    CHECK(strstr(ini_now(saved, sizeof saved), "water3d=tiles\n") != NULL);
+    choose("3D water", 0);                             /* back to GTA III in memory and in the ini */
+    CHECK(gta_menu_gta2_water3d() == 1 && ticked("3D water") == 0);
+    ini_is(saved), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_water3d() == 0);               /* water3d=tiles read back */
+    ini_is("[game]\nwater3d=sea\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_water3d() == 1);               /* not gta3 or tiles: GTA III, said */
+    gta_menu_gta2_toggle_water3d();
+    CHECK(gta_menu_gta2_water3d() == 0 && strstr(ini_now(saved, sizeof saved), "water3d=tiles\n") != NULL);
+    gta_menu_gta2_toggle_water3d();
+    CHECK(gta_menu_gta2_water3d() == 1 && strstr(ini_now(saved, sizeof saved), "water3d=gta3\n") != NULL);
+    remove(g_ini);
+
     remove(g_ini);
     rmdir(d);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
-    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma and GTA2 3D view chosen, saved and read back\n");
+    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view and 3D water chosen, saved and read back\n");
     return 0;
 }

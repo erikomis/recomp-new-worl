@@ -706,7 +706,7 @@ static void sky_update(void) {
     }
 }
 
-typedef struct { uint64_t hash; int have; id<MTLBuffer> vb; uint32_t nopaque, none, nalpha; } chunk_t;   /* opaque, flat one-sided, flat both sides: the vertices in that order */
+typedef struct { uint64_t hash; int have; id<MTLBuffer> vb; uint32_t nopaque, none, nalpha, nwater; } chunk_t;   /* opaque, flat one-sided, flat both sides, water: the vertices in that order */
 static chunk_t g_ch[NCHUNK];
 static v3d_dmap_t g_map;
 static uint32_t g_dmap_va;
@@ -731,6 +731,7 @@ static uint16_t g_hd_slice[V3D_TILES];
 static uint16_t g_anim[V3D_TILES];
 static MTLCullMode g_cull = MTLCullModeBack;         /* GTA2_3D_CULL=front|none: a diagnostic of the winding */
 static id<MTLRenderPipelineState> g_pp[2][2];        /* [check: with the class target][alpha test] */
+static id<MTLRenderPipelineState> g_water_pp;        /* the water with GTA III's water_old (gta2_view3d_water.h); nil: its tiles */
 static id<MTLRenderPipelineState> g_mask_pp, g_shade_pp;
 static id<MTLComputePipelineState> g_cmp_pp;
 static id<MTLDepthStencilState> g_ds_on, g_ds_off, g_ds_test;   /* test and write; neither; test only */
@@ -935,25 +936,26 @@ static int chunk_build(int ci) {
         if (!g_verts) { g_verts_cap = 0; return -1; }
     }
     v3d_vert_t *o = g_verts;
-    for (int pass = 0; pass < 3; pass++) {            /* opaque, then flat one-sided (cut), then flat both sides (cut) */
+    for (int pass = 0; pass < 4; pass++) {            /* opaque, flat one-sided (cut), flat both sides (cut), then the water */
         v3d_vert_t *start = o;
         for (size_t i = 0; i < n; i++) {
             const v3d_face_t *f = &g_faces[i];
             if (f->tile >= 992 || f->tile == 0) continue;   /* 992-1022 the engine's own; 0 none */
-            int cls = !f->flat ? 0 : f->two_sided ? 2 : 1;
+            int water = v3d_face_water(f, g_water);  /* never flat: out of the other three passes, opaque in its own */
+            int cls = water ? 3 : !f->flat ? 0 : f->two_sided ? 2 : 1;
             if (cls != pass) continue;
-            if (v3d_face_water(f, g_water)) g_water_faces++, g_water_log_tile += f->tile == WATER_LOG_TILE;
+            if (water) g_water_faces++, g_water_log_tile += f->tile == WATER_LOG_TILE;
             o = put_face(o, f);
         }
         uint32_t k = (uint32_t)(o - start);
-        if (pass == 0) c->nopaque = k; else if (pass == 1) c->none = k; else c->nalpha = k;
+        if (pass == 0) c->nopaque = k; else if (pass == 1) c->none = k; else if (pass == 2) c->nalpha = k; else c->nwater = k;
     }
     [c->vb release], c->vb = nil;
     size_t bytes = (size_t)(o - g_verts) * sizeof *g_verts;
     if (bytes) {
         id<MTLDevice> dev = (id<MTLDevice>)hle_metal_device();
         c->vb = [dev newBufferWithBytes:g_verts length:bytes options:MTLResourceStorageModeShared];
-        if (!c->vb) { c->nopaque = c->none = c->nalpha = 0; return -1; }
+        if (!c->vb) { c->nopaque = c->none = c->nalpha = c->nwater = 0; return -1; }
     }
     g_map_faces += n;
     return 0;
@@ -1012,10 +1014,11 @@ static void map_update(void) {
     }
     char name[64];
     if (all) {
-        uint64_t v = 0;
-        for (int i = 0; i < NCHUNK; i++) v += g_ch[i].nopaque + g_ch[i].none + g_ch[i].nalpha;
-        fprintf(stderr, "[3d] map: rebuilt for %s: %llu faces, %llu triangles in %d chunks, %.1f ms\n", level_name(name, sizeof name),
-                (unsigned long long)g_map_faces, (unsigned long long)(v / 3), NCHUNK, (now_s() - t0) * 1000.0);
+        uint64_t v = 0, w = 0;
+        for (int i = 0; i < NCHUNK; i++) v += g_ch[i].nopaque + g_ch[i].none + g_ch[i].nalpha + g_ch[i].nwater, w += g_ch[i].nwater;
+        fprintf(stderr, "[3d] map: rebuilt for %s: %llu faces, %llu triangles in %d chunks (%llu of them water), %.1f ms\n",
+                level_name(name, sizeof name), (unsigned long long)g_map_faces, (unsigned long long)(v / 3), NCHUNK,
+                (unsigned long long)(w / 3), (now_s() - t0) * 1000.0);
         props_level();                               /* GTA2_3D_CHECK=props */
         /* g_anim as a builder sees it: map_update runs before the frame's anim_update (the spec's builder check) */
         static int said_none;
@@ -1304,6 +1307,8 @@ static int city_init(void) {
         g_pp[1][1] = make_pp(dev, lib, @"v3d_vs", @"v3d_fs_id_alpha", 1, 0);
         g_mask_pp = make_pp(dev, lib, @"v3d_mask_vs", @"v3d_mask_fs", 1, 1);
         g_shade_pp = make_pp(dev, lib, @"v3d_shade_vs", @"v3d_shade_fs", 0, 2);
+        g_water_pp = make_pp(dev, lib, @"v3d_water_vs", @"v3d_water_fs", 0, 0);
+        if (!g_water_pp) fprintf(stderr, "[3d] water: no pipeline for GTA III's water; the water is drawn as its tiles\n");
         g_spr_vs = [lib newFunctionWithName:@"v3d_spr_vs"], g_spr_bfs = [lib newFunctionWithName:@"v3d_spr_fs_blend"];
         for (int c = 0; c < 2; c++) {
             id<MTLFunction> f = [lib newFunctionWithName:c ? @"v3d_spr_fs_id" : @"v3d_spr_fs"];
@@ -1411,9 +1416,13 @@ static void uniforms(v3d_uni_t *u, const float vp[16], const float eye[3], int f
     /* d3ddll maps a tile's 64 texels with 63 of them (its UVs span 63/64; see the AO's note in
      * d3d_metal-present.patch): the same here, from the first texel's centre to the last's. */
     u->misc[0] = 63.0f / 64.0f, u->misc[1] = 0.5f / 64.0f;
+    u->misc[2] = v3d_water_phase(now_s()), u->misc[3] = V3D_WATER_TONE;   /* the water's scroll and tone (gta2_view3d_water.h) */
 }
 
-/* The city's draws, into an encoder: the opaque faces, then the flat ones with alpha test, one-sided, then both sides. */
+/* The city's draws, into an encoder: the opaque faces, then the flat ones with alpha test, one-sided, then both sides,
+ * then the water: with GTA III's water_old when "3D water" says so and the cars' cache has it (gta2_view3d_water_bind),
+ * else as today's tile (g_pp[check][0]); the option is read each frame, so a toggle makes no mesh again. The top-down
+ * check always draws the tile, the game's. */
 static uint32_t g_drawn_chunks;
 static void draw_city(id<MTLRenderCommandEncoder> e, int check, const float vp[16], const float eye[3], float far, const v3d_uni_t *u) {
     [e setDepthStencilState:g_ds_on];
@@ -1439,6 +1448,18 @@ static void draw_city(id<MTLRenderCommandEncoder> e, int check, const float vp[1
             [e setVertexBuffer:g_ch[i].vb offset:first * sizeof(v3d_vert_t) atIndex:0];
             [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:n];
         }
+    }
+    uint32_t nwater = 0;
+    for (int i = 0; i < NCHUNK; i++) nwater += vis[i] ? g_ch[i].nwater : 0;
+    if (!nwater) return;
+    int gta3 = !check && g_water_pp && gta2_view3d_water_bind(e);
+    [e setRenderPipelineState:gta3 ? g_water_pp : g_pp[check][0]];
+    [e setCullMode:g_cull];                          /* opaque, the depth written (g_ds_on), as the tile it was */
+    for (int i = 0; i < NCHUNK; i++) {
+        if (!vis[i] || !g_ch[i].nwater) continue;
+        NSUInteger first = g_ch[i].nopaque + g_ch[i].none + g_ch[i].nalpha;
+        [e setVertexBuffer:g_ch[i].vb offset:first * sizeof(v3d_vert_t) atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:g_ch[i].nwater];
     }
 }
 
