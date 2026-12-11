@@ -9,6 +9,8 @@ Estado: aprovado pelo dono em 11 de dezembro de 2026. O dono escolheu cinco cois
 - em ste e bil, a etapa 1 troca só os postes que cabem;
 - uma árvore a cada 2×2 ladrilhos da copa.
 
+Em 11 de dezembro de 2026 o dono acrescentou à etapa 3 as armas, os power-ups, as fichas, as caveiras, a mina, o óleo e a sombra dos objetos.
+
 ## Intenção
 
 No 3D do GTA 2, carros e pessoas já são desenhados com os modelos do GTA III de Xbox do dono:
@@ -61,6 +63,16 @@ As etapas seguem a ordem que o dono escolheu. Cada etapa é testável sozinha.
    - **Quebrado** (lascas de caixa): usa o amassado ou fica escondido (`hide`), por linha da tabela.
 
    Se não houver par na tabela, o objeto continua como está hoje.
+
+   **Coletáveis e chão (decisão do dono, 11 de dezembro de 2026, "pode ser assim, com o radar junto").** Antes ficavam como sprite. Agora entram na etapa 3, pelo mesmo caminho do número do modelo:
+   - **Armas no chão** → o modelo da arma do GTA III (`default.ide`: `colt45`, `uzi`, `ak47`, `m16`, `shotgun`, `rocketla`, `flame`, `molotov`, `grenade`, `sniper`...). Arma do GTA 2 sem par exato usa a mais parecida, escolhida a olho com imagem e escrita na tabela.
+   - **Power-ups** → os ícones do GTA III (`health`, `bodyarmour`, `adrenaline`, `bribe`, `bonus`, `info`...). Power-up sem par usa `bonus`, e o documento lista quais.
+   - **Fichas "GTA2"** → `package1`.
+   - **Caveiras de matança** → `killfrenzy`.
+   - Esses quatro giram no lugar e flutuam um pouco, como no GTA III. O giro é só desenho, pelo relógio da tela, e não toca o jogo.
+   - **Mina** → o modelo de mina do GTA III (id 1324).
+   - **Óleo** → o próprio desenho do GTA 2 deitado no chão, como decalque, em vez de cartão em pé. O GTA III não tem mancha de óleo, e o desenho de cima já é a mancha certa.
+   - **Sombra:** os objetos 3D desta etapa ganham a sombra do chão do plano das sombras (`shad_ped`, do tamanho da caixa do modelo), menos o óleo. Segue a opção de efeitos, como as outras sombras.
 5. **A opção do usuário: "3D objects".** Os valores são "GTA III" e "tiles".
    - Fica no F10 e no ini (`props3d=gta3|tiles`).
    - Com "tiles", o 3D fica exatamente como hoje.
@@ -68,7 +80,8 @@ As etapas seguem a ordem que o dono escolheu. Cada etapa é testável sozinha.
 
 ## Fora do escopo
 
-- **O que continua sprite:** armas, power-ups, fichas "GTA2" e caveiras continuam sprites girando, porque não são mobília. O óleo e as minas também ficam como estão: são as únicas coisas que o jogo marca como chão.
+- **O que continua sprite:** só o que não tiver par na tabela, contado no log. Armas, power-ups, fichas, caveiras, mina e óleo saíram desta lista em 11 de dezembro de 2026 (ver a etapa 3).
+- **Para outro plano:** as setas e os marcadores de missão (`arrow.DFF`, `zonecylb`) e o radar do GTA III (`hud.txd`). Vêm depois das pessoas, etapa 2.
 - **O que continua ladrilho:**
   - fios e cabos;
   - cercas, grades e passarelas, que são lados "flat" de blocos;
@@ -287,7 +300,7 @@ Os números de ladrilho são de cada estilo (`wil.sty`, `ste.sty`, `bil.sty`), e
    - Luminária no fio → `doublestreetlght1` ou `Streetlamp*`.
    - Copa → a árvore de tamanho parecido.
 4. **A seção da tabela é por cidade,** porque os números de ladrilho são de cada estilo.
-5. **Não entram:** armas, power-ups, fichas, caveiras, óleo e minas.
+5. **Entram na etapa 3 (mudado pelo dono em 11 de dezembro de 2026):** armas, power-ups, fichas, caveiras, mina e óleo. Antes não entravam.
 6. **As luzes do `2dfx` já entram na pasta agora,** sem uso, para a etapa da noite não precisar converter de novo.
 7. **A ordem das etapas segue a do dono.** Cada etapa termina com medição e capturas antes da próxima.
 8. **O poste de braço de wil é o par espelhado de ladrilhos 203.** Ele vira um objeto só, e o encaixe e o modelo, de um ou de dois braços, são escolhidos olhando o par desenhado. A razão vem da contagem do revisor: 786 dos 820 ladrilhos formam pares.

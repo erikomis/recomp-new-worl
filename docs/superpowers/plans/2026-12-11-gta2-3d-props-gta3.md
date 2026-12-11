@@ -392,6 +392,28 @@ The file is `config/gta2-gta3-props.txt`, with `#` comments.
 - [ ] **Step 3: Replay compare.** Include a ste cone route.
 - [ ] **Step 4: Leaks**, then the build gate. Commit: "GTA3 street props for GTA2's 3D view: the loose objects, fallen and broken".
 
+### Task 9b: Stage 3, pickups, tokens, skulls, mine, oil and object shadows
+
+Added on 2026-12-11 after the owner moved these out of "out of scope" (spec, stage 3, "Coletáveis e chão").
+
+**Files:**
+- Modify: `tools/gta3_xbox_props.py` and `tools/gta3_xbox/propnames.txt`: also convert the weapon models from `default.ide` (`colt45`, `uzi`, `ak47`, `m16`, `shotgun`, `rocketla`, `flame`, `molotov`, `grenade`, `sniper` and any others the GTA2 weapons need), the pickup icons (`health`, `bodyarmour`, `adrenaline`, `bribe`, `bonus`, `info`, `package1`, `killfrenzy`) and the mine (id 1324). Same cache format, no version bump unless the record layout changes.
+- Modify: `tests/gta3_xbox_props_test.py`: the new names resolve on the fixture IDE, and a missing name is reported, not skipped.
+- Modify: `config/gta2-gta3-props.txt`: `object` lines for every GTA2 weapon, power-up, token, skull, mine and oil model id, with two new poses: `spin` (rotates about z by the screen clock, bobbing 0.05 block, as GTA III pickups do) and `decal` (the GTA2 sprite laid flat on the ground, no model).
+- Modify: `src/macos/gta2_view3d_props.m` and `src/macos/gta2_g3props.{c,h}`: parse and draw the two poses; draw the ground shadow under every 3D loose object except `decal`, using `v3d_shadow_quad` and `shad_ped` from the shadows plan, sized from the model box, following the fx3d option.
+
+**Interfaces:**
+- Consumes: `v3d_shadow_quad(m, cx, cy, z, heading, half_len, half_wid, out[4][3])` from `src/macos/gta2_view3d_shadow.h` (shadows plan, Task 1). If the shadows branch has not landed on main yet, this task waits for it.
+- Produces: the `spin` and `decal` poses in the table grammar: `object <gta2model> <gta3model|-> <whole|damaged|falling|lying|hide|spin|decal>`; `-` is only valid with `decal`.
+
+- [ ] **Step 1: Test the table parser** for `spin` and `decal`, and that `decal` with a model, or `spin` without one, is a parse error with the line number.
+- [ ] **Step 2: Converter and its test**, then convert to `work/props-cache` and list the new atomics.
+- [ ] **Step 3: Pair the models,** each by looking at the GTA2 sprite sheet and the GTA III model. A power-up with no GTA III counterpart uses `bonus`; write the list in the report. A GTA2 weapon with no exact counterpart uses the closest by look.
+- [ ] **Step 4: Implement the poses and the shadows.** The spin angle comes from the frame time only; nothing reads or writes game memory.
+- [ ] **Step 5: Captures:** a weapon pickup, a power-up, a token, a kill-frenzy skull, a mine and an oil slick, with shadows on and off.
+- [ ] **Step 6: Replay compare** with the option on and off: 0 ticks different.
+- [ ] **Step 7: Leaks**, then the build gate. Commit: "GTA3 street props for GTA2's 3D view: pickups, tokens, skulls, mines and oil".
+
 ### Task 10: Measured, soaked and written up
 
 **Files:**
