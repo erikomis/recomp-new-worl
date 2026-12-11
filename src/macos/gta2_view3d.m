@@ -815,16 +815,23 @@ static v3d_vert_t *put_face(v3d_vert_t *o, const v3d_face_t *f) {
  *   (0x00464C0F..0x00464C28); the map's constructor sub_00464A40 zeroes it (0x00464A86).
  * - Its byte length is not kept: sub_00464670 hands the chunk's size, a stack argument, to sub_00464550 (ebx,
  *   0x00464551) and nothing stores it ([map+0x344] and [map+0x348] are other chunks' counts).
- * - So the end is told by the game's animation objects. sub_00464550 calls sub_004C3470 for each record (0x0046456D),
- *   which takes an object from the pool [0x671C0C] (sub_004C3380: from the free list [pool+0] to the in-use list
- *   [pool+4], linked through +0x14) and fills it from the record (sub_004C32A0: +0xC the record's address, +0x10 its
- *   base tile). The pool holds 50 objects of 0x18 bytes from +8 (sub_004C34B0; 0x4BC bytes with the count at
- *   +0x4B8). The tick sub_004C3500 walks [pool+4] and moves a finished object back to [pool+0] (a record's repeat
- *   counted down to 0: sub_004C3300; 0 repeats for ever, as every record of wil, ste and bil does). The objects a
- *   script makes (sub_004C3430 -> sub_004C33F0) have +0xC = 0.
- * So the records are the objects in use whose +0xC points into [map+0x340]: N of them, the buffer's length the end of
- * the last, and the buffer parsed whole (v3d_anim_bases) must give exactly those N records, each object's base among
- * them. Read only, every read through guest_read. */
+ * - So the end is told by the game's animation objects. The level's setup sub_0045C4D0 makes the pool [0x671C0C]
+ *   (sub_004C35A0, 0x0045CA8E) with the map object, and its teardown sub_0045D3D0 deletes it (sub_0045AB10 ->
+ *   sub_004C3650, 0x0045D603): one pool a level. It holds 50 objects of 0x18 bytes from +8 (sub_004C34B0; 0x4BC bytes
+ *   with the count at +0x4B8), each made with +0xC = 0 (sub_004C33A0). sub_00464550 calls sub_004C3470 for each
+ *   record (0x0046456D), which takes an object (sub_004C3380: from the free list [pool+0] to the in-use list [pool+4],
+ *   linked through +0x14) and fills it from the record (sub_004C32A0: +0xC the record's address at 0x004C32A4, +0x10
+ *   its base tile). A finished animation (its repeat counted down to 0, sub_004C3300; 0 repeats for ever, as every
+ *   record of wil, ste and bil does) is only moved back to [pool+0] by the tick sub_004C3500: its +0xC stays. The
+ *   class's other writers of +0xC store 0: a script's animation (sub_004C3430 -> sub_004C33F0, 0x004C341C), the
+ *   constructor (0x004C33BB) and destructor (0x004C33D2).
+ * So every slot of the pool with +0xC set is one of this level's records, running or finished: N of them, the buffer's
+ * length the end of the last, and the buffer parsed whole (v3d_anim_bases) must give exactly those N records, each
+ * object's base among them. One gap stays: a finished record at the end whose object a script took again (+0xC 0)
+ * leaves the end short. So the closing check: the bytes after the end must not read as one more record (a base and
+ * frames in 1..991, at least one frame, inside the 64K bound); if they do, the end is not known and there is no
+ * table (the water is drawn as tiles, said), never a table short of a record. Read only, every read through
+ * guest_read. */
 #define ANIM_POOL_VA 0x00671C0Cu
 #define ANIM_POOL_BYTES 0x4BCu
 #define ANIM_OBJS 50
@@ -845,6 +852,20 @@ static int water_none(uint8_t out[V3D_TILES], char *src, size_t n, const char *w
     memset(out, 0, V3D_TILES);
     return -1;
 }
+/* 1 if the guest bytes at va, within room bytes, read as an ANIM record: a base and its frames in 1..991 (the map's
+ * tiles; every record of the game's maps is), at least one frame. Bytes not mapped are no record. */
+static int anim_record_at(uint32_t va, uint32_t room) {
+    uint8_t h[6];
+    uint8_t fr[2 * 255];
+    if (room < sizeof h || guest_read(va, h, sizeof h) != 0) return 0;
+    unsigned b = h[0] | (unsigned)h[1] << 8, len = h[4];
+    if (b < 1 || b >= 992 || len < 1 || sizeof h + 2 * len > room || guest_read(va + 6, fr, 2 * len) != 0) return 0;
+    for (unsigned i = 0; i < len; i++) {
+        unsigned t = fr[2 * i] | (unsigned)fr[2 * i + 1] << 8;
+        if (t < 1 || t >= 992) return 0;
+    }
+    return 1;
+}
 /* g_water's table from the map's ANIM records (above): the records, or -1 with out all 0. src gets the source read,
  * or the reason there is none. */
 static int water_tiles_read(uint8_t out[V3D_TILES], char *src, size_t n) {
@@ -855,17 +876,13 @@ static int water_tiles_read(uint8_t out[V3D_TILES], char *src, size_t n) {
     if (guest_read(ANIM_POOL_VA, &pool, 4) != 0 || !pool) return water_none(out, src, n, "no animation pool at [0x671C0C]");
     uint8_t p[ANIM_POOL_BYTES];
     if (guest_read(pool, p, sizeof p) != 0) return water_none(out, src, n, "the pool %08X is not readable", pool);
-    uint32_t end = 0, obj = rd32(p + 4);
+    uint32_t end = 0;
     int recs = 0;
     uint16_t base[ANIM_OBJS];
-    for (int seen = 0; obj; seen++) {                /* the in-use list, from [pool+4] through +0x14 */
-        uint32_t at = obj - pool - 8;
-        if (obj < pool + 8 || at % ANIM_OBJ_BYTES || at / ANIM_OBJ_BYTES >= ANIM_OBJS || seen >= ANIM_OBJS)
-            return water_none(out, src, n, "the pool's in-use list leaves the pool at %08X", obj);
-        const uint8_t *o = p + 8 + at;
+    for (int k = 0; k < ANIM_OBJS; k++) {            /* every slot, in use or free */
+        const uint8_t *o = p + 8 + k * ANIM_OBJ_BYTES;
         uint32_t rec = rd32(o + 0xC);
-        obj = rd32(o + 0x14);
-        if (!rec) continue;                          /* a script's animation */
+        if (!rec) continue;                          /* never a record's, or a script's animation */
         uint8_t hdr[6];
         if (rec < buf || rec - buf >= ANIM_MAX_BYTES || guest_read(rec, hdr, sizeof hdr) != 0)
             return water_none(out, src, n, "an animation's record %08X is not in [map+0x340] %08X", rec, buf);
@@ -873,8 +890,11 @@ static int water_tiles_read(uint8_t out[V3D_TILES], char *src, size_t n) {
         end = e > end ? e : end;
         base[recs++] = (uint16_t)(o[0x10] | o[0x11] << 8);
     }
-    if (!recs) return water_none(out, src, n, "no animation object in use points into [map+0x340] %08X", buf);
+    if (!recs) return water_none(out, src, n, "no animation object points into [map+0x340] %08X", buf);
     if (end > ANIM_MAX_BYTES) return water_none(out, src, n, "the records end past %u bytes", ANIM_MAX_BYTES);
+    if (anim_record_at(buf + end, ANIM_MAX_BYTES - end))
+        return water_none(out, src, n, "a record may follow the %d the pool knows, at [map+0x340] %08X + %u: the length is not "
+                          "kept", recs, buf, end);
     uint8_t *a = malloc(end);
     if (!a) return water_none(out, src, n, "no memory for %u bytes", end);
     int ok = guest_read(buf, a, end) == 0, got = ok ? v3d_anim_bases(a, end, out) : -1;
@@ -885,7 +905,8 @@ static int water_tiles_read(uint8_t out[V3D_TILES], char *src, size_t n) {
     for (int i = 0; i < recs; i++)
         if (base[i] >= V3D_TILES || !out[base[i]])
             return water_none(out, src, n, "an animation object's base tile %u is no record's", base[i]);
-    snprintf(src, n, "[[0x662C08]+0x340] %08X (sub_00464670), %u bytes ended by [0x671C0C]'s %d objects", buf, end, recs);
+    snprintf(src, n, "[[0x662C08]+0x340] %08X (sub_00464670), %u bytes ended by [0x671C0C]'s %d objects, no record after",
+             buf, end, recs);
     return recs;
 }
 
@@ -952,6 +973,8 @@ static void map_update(void) {
         if (v3d_dmap_from_guest(dmap, &g_map) != 0) {
             static int said;
             if (!said) said = 1, fprintf(stderr, "[3d] map: [[0x662C08]] = %08X has no column words or blocks; no city, the world is drawn in 2D\n", dmap);
+            memset(g_water, 0, sizeof g_water), g_water_n = -1;   /* no map: no water table left from the last one */
+            snprintf(g_water_src, sizeof g_water_src, "no map to read it with");
             return;
         }
         g_dmap_va = dmap, g_level = level, g_map_live = 1;

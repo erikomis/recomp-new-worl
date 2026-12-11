@@ -4348,15 +4348,25 @@ três fontes do plano vale, com o fim dado pela segunda:
    `[0x671C0C]` (`sub_004C3470` → `sub_004C3380`: da lista livre
    `[pool+0]` para a lista em uso `[pool+4]`, encadeada por `+0x14`), com
    `+0xC` o endereço do registro e `+0x10` o tile base (`sub_004C32A0`).
-   Os objetos de script têm `+0xC = 0`; um registro só sai da lista em uso
-   quando as repetições acabam (`sub_004C3300`), e todos os registros de
-   wil, ste e bil repetem para sempre (repetição 0).
-3. Assim: os registros são os objetos em uso que apontam para
-   `[mapa+0x340]`; o comprimento é o fim do último; o buffer inteiro,
-   interpretado por `v3d_anim_bases`, tem de dar exatamente esse número de
-   registros, com a base de cada objeto entre eles. O arquivo `.gmp` (a
-   terceira fonte) não foi preciso. Toda leitura passa por `guest_read`;
-   nada é escrito.
+   O pool é um por nível (criado em `sub_0045C4D0` com o mapa, apagado em
+   `sub_0045D3D0`), e cada objeto nasce com `+0xC = 0` (`sub_004C33A0`).
+   Os objetos de script também têm `+0xC = 0` (`sub_004C33F0`). Um registro
+   cujas repetições acabam (`sub_004C3300`) só volta à lista livre
+   (`sub_004C3500`), com o `+0xC` intacto; todos os registros de wil, ste e
+   bil repetem para sempre (repetição 0).
+3. Assim: os registros são os objetos do pool, em uso ou livres, cujo
+   `+0xC` aponta para `[mapa+0x340]`; o comprimento é o fim do último; o
+   buffer inteiro, interpretado por `v3d_anim_bases`, tem de dar
+   exatamente esse número de registros, com a base de cada objeto entre
+   eles. **Checagem de fechamento:** um registro terminado no fim do buffer
+   cujo objeto um script reaproveitou (`+0xC` zerado) deixaria o fim curto;
+   por isso os bytes depois do fim não podem parecer mais um registro (base
+   e quadros em 1..991, ao menos um quadro, dentro do limite de 64 KiB). Se
+   parecerem, o comprimento não é conhecido e não há tabela (a água fica em
+   tiles, com o motivo no log); nunca uma tabela sem um registro. O arquivo
+   `.gmp` (a terceira fonte) não foi preciso. Toda leitura passa por
+   `guest_read`; nada é escrito. Se o DMAP não puder ser lido, a tabela da
+   água é zerada também.
 
 **O registro.** Uma linha por nível, ao montar o mapa inteiro (antes de
 qualquer `chunk_build`, que agora conta as faces `v3d_face_water`; as
@@ -4364,12 +4374,13 @@ faixas e o desenho não mudam ainda). Em falha, uma vez:
 `[3d] water: no ANIM (<motivo>); the water is drawn as tiles`.
 
 **As execuções** (`slot.sh`, sem áudio, 3D ligado, 60 s cada, Smoke: PASS
-nas três; `work/water3d/`, evidência local, não versionada):
+nas três, repetidas com a checagem de fechamento; `work/water3d/t3f-*`,
+evidência local, não versionada):
 
 ```
-[3d] water: the map's ANIM from [[0x662C08]+0x340] 255DCAD0 (sub_00464670), 242 bytes ended by [0x671C0C]'s 11 objects: 11 records; 4942 water faces (608: 4942); g_anim[608] = 0 at the build
-[3d] water: the map's ANIM from [[0x662C08]+0x340] 255DB020 (sub_00464670), 206 bytes ended by [0x671C0C]'s 14 objects: 14 records; 5084 water faces (608: 5084); g_anim[608] = 0 at the build
-[3d] water: the map's ANIM from [[0x662C08]+0x340] 255DAB50 (sub_00464670), 1276 bytes ended by [0x671C0C]'s 16 objects: 16 records; 2607 water faces (608: 2607); g_anim[608] = 0 at the build
+[3d] water: the map's ANIM from [[0x662C08]+0x340] 255DCAD0 (sub_00464670), 242 bytes ended by [0x671C0C]'s 11 objects, no record after: 11 records; 4942 water faces (608: 4942); g_anim[608] = 0 at the build
+[3d] water: the map's ANIM from [[0x662C08]+0x340] 255DB020 (sub_00464670), 206 bytes ended by [0x671C0C]'s 14 objects, no record after: 14 records; 5084 water faces (608: 5084); g_anim[608] = 0 at the build
+[3d] water: the map's ANIM from [[0x662C08]+0x340] 255DAB50 (sub_00464670), 1276 bytes ended by [0x671C0C]'s 16 objects, no record after: 16 records; 2607 water faces (608: 2607); g_anim[608] = 0 at the build
 ```
 
 wil, ste e bil, nessa ordem. Os bytes (242, 206, 1276) e os registros (11,
