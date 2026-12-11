@@ -108,6 +108,7 @@ v3d_motion_t *v3d_motion_note(v3d_motions_t *mt, uint32_t car, const float pos[2
     if (fresh) {
         memset(e, 0, sizeof *e);
         e->car = car, e->pos[0] = pos[0], e->pos[1] = pos[1], e->yaw = yaw, e->t = t;
+        for (int g = 0; g < 4; g++) e->door[g] = -1;  /* unset: the first ease snaps to the game's frame */
     } else if (t > e->t) {
         float dt = (float)(t - e->t);
         float fx = sinf(yaw), fy = -cosf(yaw);       /* the heading's forward */
@@ -122,6 +123,11 @@ v3d_motion_t *v3d_motion_note(v3d_motions_t *mt, uint32_t car, const float pos[2
     }
     e->seen = mt->frame;
     return e;
+}
+
+v3d_motion_t *v3d_motion_find(v3d_motions_t *mt, uint32_t car) {
+    for (int i = 0; car && i < V3D_MOTION_N; i++) if (mt->e[i].car == car) return &mt->e[i];
+    return NULL;
 }
 
 int v3d_car_extra(uint32_t car, int n) { return n > 0 ? (int)((car >> 4) % (uint32_t)n) : -1; }

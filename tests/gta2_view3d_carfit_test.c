@@ -239,12 +239,44 @@ static void test_extra(void) {
     CHECK(v3d_car_extra(0x1234, 1) == 0 && v3d_car_extra(0x1234, 0) == -1);
 }
 
+/* The doors' shown openings start unset (-1) for a new car, are kept between notes, survive a jump of exactly 2 blocks
+ * (the restart is strictly over 2) and are unset again by a 2.5-block jump; a car noted without wheels (radius 0)
+ * never spins. v3d_motion_find gives the entry without noting it. */
+static void test_motion_door_reset(void) {
+    static v3d_motions_t mt;
+    memset(&mt, 0, sizeof mt);
+    float pos[2] = { 10, 10 };
+    v3d_motion_frame(&mt);
+    CHECK(v3d_motion_find(&mt, 0x1000) == NULL && v3d_motion_find(&mt, 0) == NULL);
+    v3d_motion_t *e = v3d_motion_note(&mt, 0x1000, pos, 0, 0.0, 0);
+    CHECK(e && v3d_motion_find(&mt, 0x1000) == e);
+    for (int g = 0; g < 4; g++) CHECK(e && e->door[g] == -1);   /* a new car */
+    for (int g = 0; g < 4; g++) e->door[g] = 0.5f;
+    v3d_motion_frame(&mt);
+    pos[1] -= 0.5f;                                    /* north, 0.5 blocks in 0.1 s */
+    e = v3d_motion_note(&mt, 0x1000, pos, 0, 0.1, 0);
+    for (int g = 0; g < 4; g++) CHECK(e->door[g] == 0.5f);   /* kept between notes */
+    CHECK(e->speed > 0 && e->spin == 0);               /* moving, no wheels: no spin */
+    v3d_motion_frame(&mt);
+    pos[1] -= 2.0f;                                    /* exactly 2 blocks: not a restart */
+    e = v3d_motion_note(&mt, 0x1000, pos, 0, 0.2, 0);
+    for (int g = 0; g < 4; g++) CHECK(e->door[g] == 0.5f);
+    v3d_motion_frame(&mt);
+    pos[1] -= 2.5f;                                    /* 2.5 blocks: another car in the slot */
+    e = v3d_motion_note(&mt, 0x1000, pos, 0, 0.3, 0);
+    for (int g = 0; g < 4; g++) CHECK(e->door[g] == -1);
+    /* a second car in a free slot: unset too */
+    v3d_motion_t *o = v3d_motion_note(&mt, 0x2000, pos, 0, 0.3, 0);
+    for (int g = 0; g < 4; g++) CHECK(o && o != e && o->door[g] == -1);
+}
+
 int main(void) {
     test_slope();
     test_ground();
     test_place_matrix();
     test_heading();
     test_motion();
+    test_motion_door_reset();
     test_roof();
     test_extra();
     if (failures) { fprintf(stderr, "gta2_view3d_carfit: %d failure(s)\n", failures); return 1; }

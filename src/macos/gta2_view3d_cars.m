@@ -26,6 +26,11 @@
  *    the car's speed and the front ones steering with its yaw rate, both
  *    measured from mode A's positions between frames, keyed by the car
  *    (v3d_motion_note);
+ *  - the doors, with "3D people" at GTA III too: each GTA2 door of the car's CARI list mapped to the model's
+ *    (g3pc_door_map), its part (door_lf* .. door_rr*, its dented pair and its glass) swung about the model's hinge by
+ *    V3D_DOOR_MAX_DEG times its opening, eased toward GTA2's door frame (g3pc_door_ease, keyed by the car with its
+ *    motion); a door with no hinge or no GTA2 door stays shut. Each drawn car's pose is kept the frame for its people
+ *    (gta2_view3d_cars_pose);
  *  - the see-through materials (a material alpha under 255 or a texture
  *    with alpha: GTA III's windows) after every car's solid ones, blended,
  *    far first;
@@ -73,6 +78,7 @@
 #include <sys/stat.h>
 #include "win32hle.h"
 #include "gta2_cars3d.h"
+#include "gta2_peds3d_car.h"
 #include "gta2_view3d_carfit.h"
 #include "gta2_view3d.h"
 #include "gta2_view3d_cars.h"
@@ -84,6 +90,7 @@
 int gta_menu_gta2_cars3d(void);                                   /* gta_menu.c: 1 GTA III models, 0 boxes */
 int gta_menu_gta2_fx3d(void);                                     /* ...1 GTA III effects (which take their textures from this cache) */
 int gta_menu_gta2_water3d(void);                                  /* ...1 GTA III water (its texture, water_old, from this cache too) */
+int gta_menu_gta2_peds3d(void);                                   /* ...1 GTA III people (the doors swing only with both) */
 const char *gta_menu_gta2_cars3d_dir(char *buf, size_t n);        /* ...the cache folder */
 const char *gta_menu_gta2_dir(char *buf, size_t n);               /* ...the ini's folder */
 
@@ -94,6 +101,7 @@ const char *gta_menu_gta2_dir(char *buf, size_t n);               /* ...the ini'
 #define KEYS 512                                     /* keys with their model looked up once (models are bytes; the fallback is 256+) */
 #define MAX_EXTRAS 16                                /* extraN parts kept a model (GTA III's have up to 6) */
 #define MAX_TRANS 4096                               /* see-through draws a frame */
+#define MAX_POSES 512                                /* cars whose drawn pose is kept a frame, for their people */
 /* A burnt car (GTA III's wreck, by eye against it): the paint (both colours) this near black, the
  * textures and the untextured materials times CHAR_TEX, the prelight times CHAR_PRE, no env map. */
 #define CHAR_PAINT (12.0f / 255.0f)
@@ -106,6 +114,8 @@ typedef struct {
     uint32_t tex;
     int16_t part;
     uint8_t paint, env, trans;
+    int8_t door;                                     /* the G3C_DOOR_* its part swings with (door_lf* .. door_rr*, the model
+                                                        having that hinge), else -1 */
     float rgba[4];
 } item_t;
 typedef struct {
@@ -135,6 +145,7 @@ static int g_env = -1;                               /* the env map's texture, -
 static int g_shad[2] = { -1, -1 };                   /* GTA III's blob shadows, shad_car and shad_ped (gta2_view3d_shadow.m), -1 none */
 static int g_water = -1;                             /* GTA III's water_old (gta2_view3d_water.m), -1 none */
 static int g_keymodel[KEYS];                         /* -2 not looked up; -1 box; else the model */
+static float g_key_scale[KEYS];                      /* each key's stable fit scale (g3pc_key_scale), 0 not yet; zeroed with the cache */
 static id<MTLRenderPipelineState> g_pp_solid, g_pp_trans;
 static id<MTLDepthStencilState> g_ds_write, g_ds_test;
 static id<MTLSamplerState> g_smp;
@@ -152,6 +163,9 @@ static const v3d_dmap_t *g_map;
 typedef struct { float d; int gm; float m[16]; float col[2][4]; float shade[4]; uint32_t first; int charred; } trans_t;
 static trans_t *g_trans;
 static int g_ntrans, g_trans_lost, g_trans_next, g_trans_sorted;   /* the queue, and how far gta2_view3d_cars_glass drew it */
+typedef struct { uint32_t car; v3d_car_pose_t pose; } pose_rec_t;
+static pose_rec_t g_pose[MAX_POSES];                 /* the cars drawn as models this frame (gta2_view3d_cars_pose) */
+static int g_npose;
 
 /* The 5 s line's counts. */
 static uint32_t g_rep_t0;
@@ -190,6 +204,7 @@ static void cache_close(void) {
     g3c_close(&g_c);
     g_open = 0, g_env = -1, g_shad[0] = g_shad[1] = -1, g_water = -1;
     memset(&g_motion, 0, sizeof g_motion);
+    memset(g_key_scale, 0, sizeof g_key_scale);
 }
 
 static int exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
@@ -357,6 +372,15 @@ static id<MTLTexture> texture(id<MTLDevice> dev, uint32_t i) {
     return x;
 }
 
+/* The G3C_DOOR_* a part named door_lf*, door_rf*, door_lr* or door_rr* swings with (its dented "_dam" pair too), when
+ * the model has that door's hinge (door_mask); else -1. */
+static int8_t part_door(const g3c_model_t *m, const char *name) {
+    static const char *const stem[G3C_DOORS] = { "door_lf", "door_rf", "door_lr", "door_rr" };
+    for (int g = 0; g < G3C_DOORS; g++)
+        if (!strncmp(name, stem[g], 7)) return m->door_mask & (1u << g) ? (int8_t)g : -1;
+    return -1;
+}
+
 /* A model's buffers: its parts' vertices put into the model's space (the
  * part's 3x4, the normal by its 3x3), their indices made the model's; an
  * item a sub-mesh. -1 if it cannot be made (said once). */
@@ -391,11 +415,12 @@ static int model_make(id<MTLDevice> dev, int mi) {
         }
         for (uint32_t k = 0; k < pt->nidx; k++) ix[oi + k] = (uint32_t)ov + pt->idx[k];
         /* every part, the dented ones (v2) too: which are drawn is the car's state's (g3c_part_drawn) */
+        int8_t door = part_door(m, pt->name);
         for (uint32_t s = 0; s < pt->nsub; s++) {
             const g3c_sub_t *sb = &pt->subs[s];
             item_t *it = &g->items[g->nitems++];
             it->first = (uint32_t)oi + sb->first, it->count = sb->count, it->tex = sb->tex, it->part = (int16_t)p;
-            it->paint = sb->paint, it->env = sb->envmap;
+            it->paint = sb->paint, it->env = sb->envmap, it->door = door;
             for (int c = 0; c < 4; c++) it->rgba[c] = sb->rgba[c] / 255.0f;
             it->trans = sb->rgba[3] < 255 || (sb->tex < g_c.ntextures && (g_c.textures[sb->tex].flags & 1));
         }
@@ -448,6 +473,14 @@ static void wheel_local(const float t[3], float z, float x, float s, const float
     for (int row = 0; row < 3; row++) o[12 + row] = t[row] - (o[row] * c[0] + o[4 + row] * c[1] + o[8 + row] * c[2]);
     o[15] = 1;
 }
+/* The one crossing of layouts here: a 3x4 row-major matrix (the cache's and the people's rules' layout, r[row * 4 +
+ * col], the translation r[3], r[7], r[11]: g3pc_door_matrix) as this file's column-major 4x4 (o[col * 4 + row]). */
+static void mat44_of_rows34(const float r[12], float o[16]) {
+    for (int col = 0; col < 4; col++) {
+        for (int row = 0; row < 3; row++) o[col * 4 + row] = r[row * 4 + col];
+        o[col * 4 + 3] = col == 3 ? 1.0f : 0.0f;
+    }
+}
 
 /* ---- drawing ---- */
 typedef struct { float m[16]; float col[4]; float shade[4]; float sun[4]; float light[4]; float camx[4]; float camy[4]; float misc[4]; } cd_t;
@@ -491,33 +524,39 @@ static void bind_frame(id<MTLRenderCommandEncoder> e, int trans) {
 }
 
 /* A model's solid items (or all, see-through ones queued), extras but the chosen one left out, and of a
- * part and its dented pair the one the car's state takes (g3c_part_drawn). */
+ * part and its dented pair the one the car's state takes (g3c_part_drawn). An item of a door in the swung mask
+ * (bit 1 << G3C_DOOR_*) is drawn, or its glass queued, with that door's matrix door_m[g]; door_m NULL or swung 0:
+ * every item with m. */
 static void draw_model(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, int mi, const float m[16], const float col[2][4],
-                       const float shade[4], int extra_part, float dist, int state, int charred) {
+                       const float shade[4], int extra_part, float dist, int state, int charred,
+                       const float door_m[][16], unsigned swung) {
     gmodel_t *g = &g_gm[mi];
     const g3c_model_t *md = &g_c.models[mi];
     cd_t d;
     cd_base(&d, m, shade, shade[3] < 0.999f);
+    const float *bound = m;                          /* the matrix in d */
     [e setVertexBuffer:g->vb offset:0 atIndex:0];
     for (int i = 0; i < g->nitems; i++) {
         const item_t *it = &g->items[i];
         int skip = !g3c_part_drawn(md, (uint32_t)it->part, state);
         for (int k = 0; k < g->nextra; k++) skip |= g->extra[k] == it->part && it->part != extra_part;
         if (skip) continue;
+        const float *im = door_m && it->door >= 0 && (swung >> it->door & 1u) ? door_m[it->door] : m;
         if (it->trans) {
             if (g_ntrans == MAX_TRANS) { g_trans_lost++; continue; }
             trans_t *q = &g_trans[g_ntrans++];
-            q->d = dist, q->gm = mi, memcpy(q->m, m, sizeof q->m), memcpy(q->col, col, sizeof q->col);
+            q->d = dist, q->gm = mi, memcpy(q->m, im, sizeof q->m), memcpy(q->col, col, sizeof q->col);
             memcpy(q->shade, shade, sizeof q->shade), q->first = (uint32_t)i, q->charred = charred;
             continue;
         }
+        if (im != bound) memcpy(d.m, im, sizeof d.m), bound = im;
         draw_item(e, dev, g, it, &d, col, charred);
     }
 }
 
 int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, const float view[16], double game_t,
                            const v3d_dmap_t *map) {
-    g_frame_ok = 0, g_ntrans = 0, g_trans_next = 0, g_trans_sorted = 0;
+    g_frame_ok = 0, g_ntrans = 0, g_trans_next = 0, g_trans_sorted = 0, g_npose = 0;
     if (g_exit) return 0;
     if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
     int want = gta_menu_gta2_cars3d(), fx = gta_menu_gta2_fx3d(), water = gta_menu_gta2_water3d();
@@ -628,7 +667,7 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     float s = fit[10];                               /* the uniform scale */
     static int peds_check = -1;                      /* GTA2_3D_CHECK=peds: each model's scale once, for the people's */
     static uint8_t said_fit[1024];
-    if (peds_check < 0) peds_check = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "peds");
+    if (peds_check < 0) peds_check = gta2_view3d_check_word("peds");
     if (peds_check && mi < 1024 && !said_fit[mi])
         said_fit[mi] = 1, fprintf(stderr, "[3d] peds check: car fit: key %d -> %s, %.5f blocks a GTA III unit (car length %.3f blocks, table scale %.2f)\n",
                                   car->key, m->name, s, pl.len, escale);
@@ -652,7 +691,45 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     int extra = g->nextra ? g->extra[v3d_car_extra(car->car, g->nextra)] : -1;
     int burnt = en && en->burnt, state = g3c_car_state(car->damage, car->stage), charred = g3c_charred(state, burnt);
     int dent = g3c_dent_state(state, burnt), emit = g3c_emit_state(state, burnt, car->wreck_countdown);
-    draw_model(e, dev, mi, mat, col, shade, extra, dist, dent, charred);
+    /* the motion, noted for every drawn car (radius 0 without a wheel model: no spin); the doors' dt is the game time
+     * since the car's last note, taken before this one moves it on */
+    const v3d_motion_t *was = v3d_motion_find(&g_motion, car->car);
+    float dt = was && g_game_t > was->t ? (float)(g_game_t - was->t) : 0.0f;
+    v3d_motion_t *mo = v3d_motion_note(&g_motion, car->car, pl.centre, yaw, g_game_t, wr * s);
+    /* The doors, when "3D people" is at GTA III too ("3D cars" is, or nothing is drawn here): each door of the car's
+     * CARI list as the model's (g3pc_door_map; a flipped entry turns the model half a turn, so the car's left front is
+     * the model's right rear, 3 - g), when the model has its hinge, its shown opening eased toward the game's frame
+     * (g3pc_door_ease) and swung about the hinge: door_m[g] = mat * the door's 3x4 (mat44_of_rows34). A door mapped
+     * twice keeps the first. The rest stay shut. */
+    float door_m[G3C_DOORS][16], frac[G3C_DOORS] = { 0 };
+    unsigned swung = 0;
+    if (mo && gta_menu_gta2_peds3d())
+        for (int i = 0; i < car->ndoors && i < 4; i++) {
+            int gd = g3pc_door_map(car->ndoors, car->door_rx, car->door_ry, i);
+            if (gd < 0) continue;
+            if (en && en->flip) gd = G3C_DOOR_RR - gd;
+            if (!(m->door_mask & (1u << gd)) || (swung >> gd & 1u)) continue;
+            mo->door[gd] = g3pc_door_ease(mo->door[gd], car->door_frame[i], dt);
+            float d34[12], d44[16];
+            g3pc_door_matrix(m->door[gd], gd, mo->door[gd], V3D_DOOR_MAX_DEG, d34);
+            mat44_of_rows34(d34, d44);
+            mul(mat, d44, door_m[gd]);
+            frac[gd] = mo->door[gd], swung |= 1u << gd;
+        }
+    draw_model(e, dev, mi, mat, col, shade, extra, dist, dent, charred, door_m, swung);
+    /* the pose, for the car's people (gta2_view3d_cars_pose) */
+    if (g_npose < MAX_POSES) {
+        pose_rec_t *r = &g_pose[g_npose++];
+        r->car = car->car;
+        memcpy(r->pose.m, mat, sizeof r->pose.m);
+        r->pose.scale_frame = s;
+        r->pose.scale = car->key < KEYS ? g3pc_key_scale(&g_key_scale[car->key], s) : s;
+        r->pose.model = m;
+        memcpy(r->pose.door_frac, frac, sizeof r->pose.door_frac);
+    } else {
+        static int said_poses;
+        if (!said_poses++) fprintf(stderr, "[3d] cars: more than %d cars drawn in a frame; the rest keep no pose for their people (said once)\n", MAX_POSES);
+    }
     /* GTA III's blob shadow (gta2_view3d_shadow.h) on the ground under the model's box: half its length and width at the fit scale */
     gta2_view3d_shadow_car(mc[0], mc[1], mc[2], yaw, 0.5f * (m->bbox_max[1] - m->bbox_min[1]) * s,
                            0.5f * (m->bbox_max[0] - m->bbox_min[0]) * s, car->alpha);
@@ -666,7 +743,6 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     }
 
     if (wg) {
-        v3d_motion_t *mo = v3d_motion_note(&g_motion, car->car, pl.centre, yaw, g_game_t, wr * s);
         float spin = mo ? mo->spin : 0, steer = mo ? mo->steer : 0;
         if (en && en->flip) spin = -spin;
         for (uint32_t k = 0; k < m->nwheels; k++) {
@@ -676,11 +752,17 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
             /* GTA III turns the left wheels half a turn to face out; turning right is clockwise from above (-z) */
             wheel_local(m->wheels[k].pos, (front ? -steer : 0) + (left ? PI_F : 0), left ? spin : -spin, m->wheel_scale, wg->centre, w);
             mul(mat, w, wm);
-            draw_model(e, dev, g->wheel, wm, col, shade, -1, dist, dent, charred);
+            draw_model(e, dev, g->wheel, wm, col, shade, -1, dist, dent, charred, NULL, 0);
         }
     }
     g_n_model++;
     return 1;
+}
+
+int gta2_view3d_cars_pose(uint32_t car, v3d_car_pose_t *out) {
+    for (int i = 0; car && i < g_npose; i++)
+        if (g_pose[i].car == car) { *out = g_pose[i].pose; return 1; }
+    return 0;
 }
 
 static int far_first(const void *a, const void *b) {

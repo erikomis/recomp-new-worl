@@ -39,6 +39,28 @@ typedef struct {
     uint32_t driver;         /* car+0x54 (sub_004221D0 writes it); 0 none or unread */
 } v3d_car_t;
 
+/* A GTA III door's full swing (degrees) at GTA2's door frame 4 (the spec's decision 4; tuned by eye in Task 7). */
+#define V3D_DOOR_MAX_DEG 70.0f
+
+/* A car as gta2_view3d_cars_draw drew it this frame, for its people (gta2_view3d_peds.m):
+ *  - m: the model-to-world matrix as drawn (column-major 4x4, m[col * 4 + row], the fit scale in it);
+ *  - scale: the car key's stable scale (g3pc_key_scale: the first frame's fit scale of the key, kept while the cache
+ *    is open; this frame's for a key past the drawing's key table);
+ *  - scale_frame: this frame's g3c_fit scale, the one in m;
+ *  - model: the GTA III model drawn;
+ *  - door_frac: by the model's G3C_DOOR_*, the shown opening 0..1 its door is drawn at; 0 for a door that does not
+ *    swing (none mapped, no hinge, or not both "3D cars" and "3D people" at GTA III). A table entry with flip turns
+ *    the model half a turn, so there the car's front-left door is the model's G3C_DOOR_RR (3 - g). */
+typedef struct {
+    float m[16];
+    float scale, scale_frame;
+    const g3c_model_t *model;
+    float door_frac[G3C_DOORS];
+} v3d_car_pose_t;
+/* 1 and *out when car was drawn as a model this frame (after gta2_view3d_cars_frame, on the drawing thread); 0 not
+ * (a box, not drawn yet, or more cars than the pose table keeps, said once). */
+int gta2_view3d_cars_pose(uint32_t car, v3d_car_pose_t *out);
+
 void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D cars", "3D effects" or "3D water"
                                            says gta3 */
 void gta2_view3d_cars_exit(void);       /* gta2_main.c's exit (any thread): everything freed on the drawing thread, else (or before

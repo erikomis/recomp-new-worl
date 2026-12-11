@@ -65,9 +65,10 @@ float v3d_car_yaw(const float fwd[2]);
 /* Each car's motion, keyed by the car (the guest pointer): speed along its
  * forward (blocks/s, negative backwards) and yaw rate (rad/s, heading per
  * second: clockwise from above > 0), eased, and its wheels' spin and steer
- * (g3c_wheels). Measured when the game time moves on; a car not seen for
+ * (g3c_wheels), and its doors' shown openings (the drawing's, eased by
+ * g3pc_door_ease). Measured when the game time moves on; a car not seen for
  * V3D_MOTION_AGE frames, or that jumped more than 2 blocks in a step (a slot
- * the game gave another car), starts again at rest. */
+ * the game gave another car), starts again at rest, its doors unset. */
 #define V3D_MOTION_N 256
 #define V3D_MOTION_AGE 90
 typedef struct {
@@ -75,6 +76,7 @@ typedef struct {
     float pos[2], yaw;
     double t;                        /* the game time of pos (s) */
     float speed, yaw_rate, spin, steer;
+    float door[4];                   /* by the model's G3C_DOOR_*: the shown opening 0..1; -1 unset (at every (re)start) */
 } v3d_motion_t;
 typedef struct { v3d_motion_t e[V3D_MOTION_N]; uint32_t frame; } v3d_motions_t;
 void v3d_motion_frame(v3d_motions_t *mt);                  /* a frame begins */
@@ -82,6 +84,8 @@ void v3d_motion_frame(v3d_motions_t *mt);                  /* a frame begins */
  * clockwise), game time t; radius: its wheels' (blocks, <= 0 none).
  * NULL for car 0. */
 v3d_motion_t *v3d_motion_note(v3d_motions_t *mt, uint32_t car, const float pos[2], float yaw, double t, float radius);
+/* The car's entry as it was last noted (its t the game time of that note), or NULL: not noted, or car 0. */
+v3d_motion_t *v3d_motion_find(v3d_motions_t *mt, uint32_t car);
 
 /* Which of a model's n extras a car shows (GTA III draws one): (car >> 4) % n; -1 for none. */
 int v3d_car_extra(uint32_t car, int n);

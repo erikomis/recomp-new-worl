@@ -136,7 +136,7 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  uint32_t obj; int obj_model, obj_frame;   /* a loose object's: see obj_read */
                  uint32_t ped_car154, ped_p15C, ped_w170, ped_w174; int ped_door, ped_hp, ped_w238, ped_w240, ped_pst, ped_psub;
                  int ped_frame, ped_ticks, ped_per, ped_event, ped_sub;   /* a ped's, for people stage 2: see ped_read */
-                 uint8_t car_door_frame[4]; uint32_t car_driver;          /* a car's doors and driver: see car_doors_read */
+                 uint8_t car_door_frame[4]; uint32_t car_driver, car_door_user[4];   /* a car's doors, driver and door users: see car_doors_read */
 
                  uint8_t decal;                            /* the props table lays its card flat (draw_sprites, decal_geom) */
                } v3d_sprite_t;
@@ -3388,7 +3388,8 @@ static void car_key_note(uint32_t spr) {
  *  - The ped pool [0x5E5BBC] (P2_POOL_VA): its active list at +4, the next ped at ped+0x160 (sub_00403890), walked
  *    at most P2_MAX steps.
  *  - p2_weapon: the type [w+0x1C] (p2_type_of) of the weapon GetCurrentWeapon (sub_00434D70) would give, read
- *    without calling it (it writes ped+0x170 and the flags): w238 (ped+0x238) 2, the player's: P = [ped+0x15C], the
+ *    without calling it (it writes ped+0x170 and the flags): w238 (ped+0x238) 2, the player's (the game's own test,
+ *    sub_004333A0(2): [ped+0x238] == 2, at 0x00434D72..0x00434D7D): P = [ped+0x15C], the
  *    index the word P+0x788 (-1 none), the array P+0x718 (0x004A4870); else in a car (+0x16C): -2, the car's own
  *    weapon (a pool lookup not repeated here); else flag 0x2000 ? +0x174 : flag 0x200 ? none : +0x170
  *    (0x00434E31..0x00434E4A). -1 none, -3 not readable.
@@ -3435,15 +3436,17 @@ static int p2_door_of(uint32_t car, uint32_t ped) {
 /* A car model's CARI door list, by sub_004BF210's rule (0x004BF210..0x004BF224): rec + 14 + rec[4] (the byte),
  * with rec = [[style+0x5C] + model*4] (sub_004BF1F0, car_key's lookup: taken only when its first byte names the model
  * back), the list being {u8 count; {i8 rx, i8 ry}[count]} (px: +rx the car's left, +ry its nose). Read once per model
- * a level (the style [0x670684] and g_level are the key) into a static table; at most 4 points are kept, a longer
+ * a level (the style [0x670684], a global of the image read as the rest of this file reads it, and g_level are the
+ * key) into a static table; at most 4 points are kept, a longer
  * list cut and said once. Copies the points to rx, ry and returns how many (0..4); -1: no entry, or not readable. */
 static int cari_doors(int model, int8_t rx[4], int8_t ry[4]) {
     static struct { int8_t n, rx[4], ry[4]; } doors[256];   /* n: -1 none */
     static uint8_t have[256];                        /* 1: doors[model] read this level */
     static uint32_t key_style;
     static int key_level = -2, said_cut;
-    uint32_t style = 0, tab = 0, rec = 0;
-    if (model < 0 || model > 255 || guest_read(STYLE_VA, &style, 4)) return -1;
+    uint32_t style, tab = 0, rec = 0;
+    if (model < 0 || model > 255) return -1;
+    style = MEM32(STYLE_VA);
     if (style != key_style || g_level != key_level) memset(have, 0, sizeof have), key_style = style, key_level = g_level;
     if (!have[model]) {
         uint8_t head[5], n = 0;
@@ -3465,15 +3468,21 @@ static int cari_doors(int model, int8_t rx[4], int8_t ry[4]) {
     return k;
 }
 
-/* A car's doors and driver (v3d_sprite_t's car_door_frame, car_driver), for a type 2 sprite's car: one checked read
- * of car+0x0C..+0x57. The four 16-byte Car_Doors at car+0x0C+16i (sub_0041F860; the loop at 0x00423A70 runs 4), each
- * one's byte +0x00 its open frame, 0 shut .. 4 open (sub_00421A00 counts it up, sub_00421A80 down); the driver
- * car+0x54 (sub_004221D0 writes it). All 0 when not read. */
+/* A car's doors and driver (v3d_sprite_t's car_door_frame, car_driver, car_door_user), for a type 2 sprite's car: one
+ * checked read of car+0x0C..+0x57. The four 16-byte Car_Doors at car+0x0C+16i (sub_0041F860; the loop at 0x00423A70
+ * runs 4), each one's byte +0x00 its open frame, 0 shut .. 4 open (sub_00421A00 counts it up, sub_00421A80 down), and
+ * its dword +0x08 its user (sub_00421380; p2_door_of's field, kept so the jack scan in ped_stage2 reads no car again);
+ * the driver car+0x54 (sub_004221D0 writes it). All 0 when not read. */
 static void car_doors_read(uint32_t car, v3d_sprite_t *s) {
     uint8_t d[0x58 - 0x0C];                          /* car+0x0C .. +0x57 */
     memset(s->car_door_frame, 0, sizeof s->car_door_frame), s->car_driver = 0;
+    memset(s->car_door_user, 0, sizeof s->car_door_user);
     if (!car || guest_read(car + 0x0C, d, sizeof d)) return;
-    for (int i = 0; i < 4; i++) s->car_door_frame[i] = d[16 * i];
+    for (int i = 0; i < 4; i++) {
+        const uint8_t *u = d + 16 * i + 8;
+        s->car_door_frame[i] = d[16 * i];
+        s->car_door_user[i] = (uint32_t)u[0] | (uint32_t)u[1] << 8 | (uint32_t)u[2] << 16 | (uint32_t)u[3] << 24;
+    }
     s->car_driver = (uint32_t)d[0x54 - 0x0C] | (uint32_t)d[0x55 - 0x0C] << 8 | (uint32_t)d[0x56 - 0x0C] << 16 |
                     (uint32_t)d[0x57 - 0x0C] << 24;
 }
@@ -3550,8 +3559,8 @@ static void ped_read(uint32_t spr, v3d_sprite_t *s) {
  * only for the people the renderer is handed (checked reads, nothing written):
  *  - the weapon (p2_weapon on ped_read's fields);
  *  - the car whose door the ped works and that door: +0x154 and the byte +0x24C; when +0x154 is 0 and the state is 6,
- *    7 or 9, the frame's car sprite one of whose door users is the ped, the door its index (p2_door_of: a cop's
- *    jack, which the trace showed with +0x154 0);
+ *    7 or 9, the frame's car sprite one of whose door users is the ped, the door its index (the users as
+ *    car_doors_read captured them, p2_door_of's field: a cop's jack, which the trace showed with +0x154 0);
  *  - that car's place and heading (p2_car_place), at the ped's own z (+0x1B4);
  *  - that door's CARI point (cari_doors on the car's model, the byte car+0x84: car_model_of). */
 static int car_model_of(uint32_t car);
@@ -3565,10 +3574,9 @@ static void ped_stage2(const v3d_sprite_t *s, v3d_ped_t *p) {
     p->weapon = p2_weapon((uint32_t)s->ped_w238, s->ped_p15C, s->ped_in_car, s->ped_flags, s->ped_w170, s->ped_w174);
     if (s->ped_car154) p->car = s->ped_car154, p->door = s->ped_door;
     else if (s->anim_state == 6 || s->anim_state == 7 || s->anim_state == 9)
-        for (int i = 0; i < g_nspr && !p->car; i++) {
-            int d = g_spr[i].kind == K_CAR ? p2_door_of(g_spr[i].car, s->ped) : -1;
-            if (d >= 0) p->car = g_spr[i].car, p->door = d;
-        }
+        for (int i = 0; i < g_nspr && !p->car; i++)
+            for (int d = 0; g_spr[i].kind == K_CAR && g_spr[i].car && d < 4 && !p->car; d++)
+                if (g_spr[i].car_door_user[d] == s->ped) p->car = g_spr[i].car, p->door = d;
     if (!p->car) return;
     float xy[2], h;
     if (!p2_car_place(p->car, xy, &h))
@@ -3642,6 +3650,7 @@ static int check_word(const char *w) {
         if (!strncmp(p, w, n) && (p[n] == ',' || !p[n])) return 1;
     return 0;
 }
+int gta2_view3d_check_word(const char *w) { return check_word(w); }   /* gta2_view3d.h: for the cars' and others' checks */
 static int peds_check_on(void) {
     static int on = -1;
     if (on < 0) on = check_word("peds");
