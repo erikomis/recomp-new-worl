@@ -459,13 +459,13 @@ static void test_real_table(const char *table, const char *names)
         models++;
         CHECK(e != NULL);
         if (!e) continue;
-        /* Only the ten wreck sprites (72..81) are drawn as boxes; every drivable car has a model. */
+        /* Every car has a model; the ten wrecks (72..81) have a GTA III saloon, always burnt. */
         if (e->none) {
             nones++;
-            if (key < 72 || key > 81) printf("FAIL car %d: none, but it is not a wreck\n", key), failures++;
+            printf("FAIL car %d: none\n", key), failures++;
             continue;
         }
-        if (key >= 72 && key <= 81) printf("FAIL car %d: a wreck with a model\n", key), failures++;
+        if ((key >= 72 && key <= 81) != (e->burnt != 0)) printf("FAIL car %d: burnt only for the wrecks\n", key), failures++;
         mapped++;
         for (i = 0; i < nknown; i++)
             if (!strcmp(known[i], e->name)) { found = 1; uses[i]++; }
@@ -475,7 +475,7 @@ static void test_real_table(const char *table, const char *names)
             printf("FAIL car %d: '%s' is not a road car\n", key, e->name), failures++;
     }
     CHECK(models == 83 && t.n == 83);
-    CHECK(mapped == 73 && nones == 10);
+    CHECK(mapped == 83 && nones == 0);
     /* Variety: each GTA III car at most twice (the stretch, the only limousine, three times), and
      * all 50 road cars but the borgnine (a taxi livery, and both GTA2 taxis have theirs) in use. */
     for (int i = 0; i < nknown; i++) {
