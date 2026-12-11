@@ -56,6 +56,11 @@ extern unsigned v3d_side_mirror;     /* a diagnostic, bits 1 << edge (L, R, T, B
 /* The faces of chunk (cx,cy), 0..15, all 8 levels. Returns the number of
  * faces; writes up to cap of them, so a call with cap 0 sizes the buffer. */
 size_t   v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap);
+/* The same, but a face skip(ctx, x, y, z, kind) answers non-zero for (the block's x, y, z and the face's V3D_*
+ * kind) is left out; the rest is as v3d_chunk_faces makes it (NULL skip: identical). It is how a replaced lid or a
+ * hidden pole side vanishes from the mesh. */
+size_t   v3d_chunk_faces_skip(const v3d_dmap_t *m, int cx, int cy, int (*skip)(void *ctx, int x, int y, int z, int kind),
+                              void *ctx, v3d_face_t *out, size_t cap);
 uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy);   /* 64-bit xor-multiply-fold hash, 8 bytes a step, of the chunk's column words and the blocks they reference */
 /* The change check spread over a world tick's draws (gta2_view3d.m's
  * map_update): a round of the 256 chunks starts at the first draw of each

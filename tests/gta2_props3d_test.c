@@ -1,0 +1,851 @@
+/* GTA III street props for GTA2's 3D view: the props cache loader, the table,
+ * the placement on a hand-built map's floating lids, the face skip that hides
+ * a replaced lid, and the loose objects' pose. argv[1] is a fixture folder
+ * written by `python3 -I tools/gta3_xbox_props.py fixture <dir>`; the damaged
+ * copies and the table files are made beside it (<dir>.t1, <dir>.table.txt ...).
+ * Run under ASan/UBSan by CMake. */
+#include "gta2_props3d.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "gta2_view3d_peds.h"
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+#define NEAR(a, b) (fabsf((float)(a) - (float)(b)) < 1e-4f)
+#define PI_F 3.14159265358979f
+
+static const char *fix;
+static g3o_cache_t cache;
+static const float S = V3D_PED_BLOCKS_PER_UNIT;
+
+/* ---- the fixture's copies ------------------------------------------------- */
+
+static const char *const files[] = { "index.txt", "textures.bin", "testlamp.g3o", "testcone.g3o", "testtree.g3o" };
+#define NFILES 5
+
+static long file_size(const char *dir, const char *name)
+{
+    char a[1024];
+    struct stat st;
+    snprintf(a, sizeof a, "%s/%s", dir, name);
+    return stat(a, &st) ? -1 : (long)st.st_size;
+}
+
+/* copy file name from the fixture to dir; cut >= 0 keeps only that many bytes; patch edits a byte */
+static void copy_file(const char *dir, const char *name, long cut, long patch_at, int patch_val)
+{
+    char a[1024], b[1024];
+    FILE *in, *out;
+    unsigned char *buf;
+    long n;
+    snprintf(a, sizeof a, "%s/%s", fix, name);
+    snprintf(b, sizeof b, "%s/%s", dir, name);
+    in = fopen(a, "rb");
+    out = fopen(b, "wb");
+    if (!in || !out) { printf("FAIL cannot copy %s\n", name); exit(1); }
+    fseek(in, 0, SEEK_END); n = ftell(in); fseek(in, 0, SEEK_SET);
+    buf = malloc((size_t)n + 1);
+    if (fread(buf, 1, (size_t)n, in) != (size_t)n) exit(1);
+    if (patch_at >= 0) buf[patch_at] = (unsigned char)patch_val;
+    fwrite(buf, 1, cut >= 0 && cut < n ? (size_t)cut : (size_t)n, out);
+    free(buf); fclose(in); fclose(out);
+}
+
+static void make_copy(const char *dir, const char *which, long cut, long patch_at, int patch_val)
+{
+    int i;
+    mkdir(dir, 0777);
+    for (i = 0; i < NFILES; i++) {
+        int me = which && !strcmp(which, files[i]);
+        copy_file(dir, files[i], me ? cut : -1, me ? patch_at : -1, patch_val);
+    }
+}
+
+static void write_text(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) { printf("FAIL cannot write %s\n", path); exit(1); }
+    fputs(text, f);
+    fclose(f);
+}
+
+static int is_empty(const g3o_cache_t *c)
+{
+    static const g3o_cache_t zero;
+    return !memcmp(c, &zero, sizeof zero);
+}
+
+/* ---- the loader ---------------------------------------------------------- */
+
+static void test_open_fixture(void)
+{
+    g3o_cache_t c;
+    char why[256];
+    const g3o_model_t *lamp, *cone, *tree;
+    int rc = g3o_open(&c, fix, why, sizeof why);
+    CHECK(rc == 0);
+    if (rc) { printf("  why: %s\n", why); return; }
+    CHECK(strlen(c.sha256) == 64 && c.nmodels == 3 && c.ntextures == 1);
+    CHECK(c.textures[0].w == 2 && c.textures[0].mips == 2 && c.textures[0].bytes == 20);
+    lamp = g3o_model(&c, "testlamp");
+    cone = g3o_model(&c, "testcone");
+    tree = g3o_model(&c, "testtree");
+    CHECK(lamp && cone && tree);
+    CHECK(g3o_model(&c, "testlamp.g3o") == NULL && g3o_model(&c, "nope") == NULL && g3o_model(&c, NULL) == NULL);
+    if (lamp) {
+        CHECK(NEAR(lamp->bbox_min[0], -0.5f) && NEAR(lamp->bbox_min[2], -3.0f) && NEAR(lamp->bbox_max[0], 2.5f)
+              && NEAR(lamp->bbox_max[2], 3.0f));
+        CHECK(lamp->nlights == 1);
+        CHECK(NEAR(lamp->lights[0].pos[0], 2.0f) && NEAR(lamp->lights[0].pos[1], 0.0f) && NEAR(lamp->lights[0].pos[2], 5.0f));
+        CHECK(lamp->lights[0].rgba[0] == 249 && lamp->lights[0].rgba[1] == 145 && lamp->lights[0].rgba[2] == 34
+              && lamp->lights[0].rgba[3] == 200);
+        CHECK(NEAR(lamp->lights[0].corona_size, 2.5f) && NEAR(lamp->lights[0].range, 18.0f) && lamp->lights[0].flash == 1);
+        CHECK(lamp->natomics == 1 && lamp->whole == 0 && lamp->damaged == -1);
+        CHECK(lamp->atomics[0].nverts == 4 && lamp->atomics[0].nidx == 6 && lamp->atomics[0].nsub == 1);
+        CHECK(lamp->atomics[0].subs[0].tex == 0 && lamp->atomics[0].subs[0].rgba[0] == 255);
+        CHECK(NEAR(lamp->atomics[0].verts[1].pos[0], 2.5f) && NEAR(lamp->atomics[0].verts[2].uv[1], 1.0f)
+              && lamp->atomics[0].verts[0].prelight[3] == 255 && lamp->atomics[0].idx[5] == 3);
+    }
+    if (cone) {
+        CHECK(cone->natomics == 2 && cone->whole == 0 && cone->damaged == 1 && cone->nlights == 0);
+        CHECK(cone->atomics[1].role == 1 && cone->atomics[1].subs[0].tex == G3C_NO_TEXTURE);
+        CHECK(cone->atomics[1].subs[0].rgba[0] == 200 && cone->atomics[1].subs[0].rgba[1] == 150);
+    }
+    if (tree) CHECK(tree->natomics == 1 && NEAR(tree->bbox_max[2], 4.0f));
+    g3o_close(&c);
+    CHECK(is_empty(&c));
+    g3o_close(&c);
+}
+
+static void test_open_missing(void)
+{
+    g3o_cache_t c;
+    char why[256], dir[1024];
+    int i;
+    CHECK(g3o_open(&c, "/nonexistent/gta3-props", why, sizeof why) == -1);
+    CHECK(why[0] != 0 && is_empty(&c));
+    CHECK(g3o_open(&c, "/nonexistent/gta3-props", NULL, 0) == -1);
+    CHECK(g3o_open(&c, NULL, why, sizeof why) == -1 && is_empty(&c));
+    for (i = 0; i < NFILES; i++) {                      /* each file missing in turn */
+        char path[1100];
+        snprintf(dir, sizeof dir, "%s.m%d", fix, i);
+        make_copy(dir, NULL, -1, -1, 0);
+        snprintf(path, sizeof path, "%s/%s", dir, files[i]);
+        remove(path);
+        why[0] = 0;
+        CHECK(g3o_open(&c, dir, why, sizeof why) == -1);
+        if (!strstr(why, files[i])) printf("FAIL missing %s: why '%s'\n", files[i], why), failures++;
+        CHECK(is_empty(&c));
+    }
+}
+
+static void test_open_truncated(void)
+{
+    g3o_cache_t c;
+    char why[256], dir[1024], idx[1024];
+    FILE *f;
+    unsigned char text[512];
+    size_t ntext;
+    int i, k = 0;
+    snprintf(idx, sizeof idx, "%s/index.txt", fix);
+    f = fopen(idx, "rb");
+    ntext = fread(text, 1, sizeof text, f);
+    fclose(f);
+    for (i = 0; i < NFILES; i++) {                      /* every file cut at every length short of whole */
+        long n = file_size(fix, files[i]), cut;
+        CHECK(n > 0);
+        for (cut = 0; cut < n; cut++) {
+            int rc;
+            /* index.txt has no end marker: a cut that ends a whole line (or drops the final newline) is a shorter,
+             * whole index */
+            if (i == 0 && cut > 0 && (text[cut - 1] == '\n' || text[cut] == '\n' || (size_t)cut == ntext - 1)) continue;
+            snprintf(dir, sizeof dir, "%s.t%d", fix, k++ % 4);
+            make_copy(dir, files[i], cut, -1, 0);
+            why[0] = 0;
+            rc = g3o_open(&c, dir, why, sizeof why);
+            if (rc != -1 || !why[0] || !is_empty(&c)) {
+                printf("FAIL %s cut at %ld: rc %d, why '%s'\n", files[i], cut, rc, why);
+                failures++;
+                if (!rc) g3o_close(&c);
+            }
+        }
+    }
+    snprintf(dir, sizeof dir, "%s.t9", fix);            /* a byte past the end of a model */
+    make_copy(dir, NULL, -1, -1, 0);
+    {
+        char path[1100];
+        snprintf(path, sizeof path, "%s/testlamp.g3o", dir);
+        f = fopen(path, "ab");
+        fputc(0, f);
+        fclose(f);
+    }
+    CHECK(g3o_open(&c, dir, why, sizeof why) == -1 && strstr(why, "past the end") && is_empty(&c));
+}
+
+static void test_open_bad_version(void)
+{
+    g3o_cache_t c;
+    char why[256], dir[1024];
+    size_t i;
+    static const struct { const char *file; long at; int val; const char *says; } bad[] = {
+        { "index.txt", 8, '2', "index.txt" },           /* g3props 2 */
+        { "index.txt", 0, 'p', "index.txt" },           /* a peds cache's index (g3peds) is foreign */
+        { "testlamp.g3o", 4, 2, "testlamp.g3o" },
+        { "testlamp.g3o", 0, 'X', "testlamp.g3o" },
+        { "textures.bin", 4, 2, "textures.bin" },
+        { "testlamp.g3o", 68, 5, "role" },              /* the atomic's role is 0 or 1 */
+        { "testcone.g3o", 184, 0, "two atomics" },      /* a whole one twice */
+        { "testcone.g3o", 36, 3, "atomics" },           /* natomics 3 */
+        { "testlamp.g3o", 32, 200, "lights" },          /* too many lights */
+    };
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        snprintf(dir, sizeof dir, "%s.v%zu", fix, i);
+        make_copy(dir, bad[i].file, -1, bad[i].at, bad[i].val);
+        why[0] = 0;
+        CHECK(g3o_open(&c, dir, why, sizeof why) == -1);
+        if (!strstr(why, bad[i].says)) printf("FAIL bad %zu: why '%s'\n", i, why), failures++;
+        CHECK(is_empty(&c));
+    }
+    {                                                    /* the same name twice; a folder in a file name */
+        char path[1100];
+        snprintf(dir, sizeof dir, "%s.v20", fix);
+        make_copy(dir, NULL, -1, -1, 0);
+        snprintf(path, sizeof path, "%s/index.txt", dir);
+        write_text(path, "g3props 1 3942404a0a5b1d9ce4db7fb80030ccaa59d5c25a193cb1de076e7e1058ba3e79\n"
+                         "prop a testlamp.g3o\nprop a testtree.g3o\n");
+        CHECK(g3o_open(&c, dir, why, sizeof why) == -1 && strstr(why, "twice") && is_empty(&c));
+        write_text(path, "g3props 1 3942404a0a5b1d9ce4db7fb80030ccaa59d5c25a193cb1de076e7e1058ba3e79\n"
+                         "prop a ../testlamp.g3o\n");
+        CHECK(g3o_open(&c, dir, why, sizeof why) == -1 && strstr(why, "line 2") && is_empty(&c));
+        write_text(path, "g3props 1 3942404a0a5b1d9ce4db7fb80030ccaa59d5c25a193cb1de076e7e1058ba3e79\n"
+                         "prop a testlamp.g3o\nprop b testlamp.g3o\n");      /* two names, one file: read once, shared */
+        CHECK(g3o_open(&c, dir, why, sizeof why) == 0 && c.nmodels == 2);
+        if (c.nmodels == 2) {
+            CHECK(c.models[1].shared == 1 && c.models[0].shared == 0 && c.models[1].lights == c.models[0].lights);
+        }
+        g3o_close(&c);
+    }
+}
+
+/* ---- the table ------------------------------------------------------------ */
+
+static char table_path[1100];
+
+static const char *const TABLE =
+    "# a test table\n"
+    "tile wil 203 pair testlamp lamp at 0.82 0.30 pole 0.90 0.00 below 194   # a pair\n"
+    "tile wil 737 one testlamp lamp at 0.80 0.30 pole 0.40 0.90\n"
+    "tile wil 750 one testlamp lamp at 0.80 0.30 pole 0.50 1.50 below 757,97 yaw 0\n"
+    "tile wil 856 patch testtree,testtree trunk yaw 30\n"
+    "tile ste 96 one nonesuch lamp at 0.5 0.5 pole 0.5 0.0\n"
+    "object 3 testcone whole\n"
+    "object 4 testcone damaged\n"
+    "object 53 testcone lying\n"
+    "object 155 testcone falling\n"
+    "object 170 - hide\n"
+    "object 9 missingmodel whole\n";
+
+static g3o_table_t table;
+
+static void load_table(void)
+{
+    char why[256];
+    snprintf(table_path, sizeof table_path, "%s.table.txt", fix);
+    write_text(table_path, TABLE);
+    if (g3o_table_load(&table, table_path, why, sizeof why)) { printf("FAIL the test table: %s\n", why); exit(1); }
+}
+
+static void test_table_parse(void)
+{
+    const g3o_tile_rule_t *r;
+    const g3o_obj_rule_t *o;
+    g3o_table_t t;
+    char why[256], path[1100];
+    size_t i;
+    CHECK(table.ntiles == 5 && table.nobjs == 6);
+    r = g3o_tile_rule(&table, "wil", 203);
+    CHECK(r && r->group == G3O_PAIR && r->role == G3O_LAMP && r->nmodels == 1 && !strcmp(r->models[0], "testlamp"));
+    if (r) CHECK(NEAR(r->at[0], 0.82f) && NEAR(r->at[1], 0.30f) && NEAR(r->pole[0], 0.90f) && NEAR(r->pole[1], 0.0f)
+                 && r->nbelow == 1 && r->below[0] == 194);
+    r = g3o_tile_rule(&table, "wil", 750);
+    CHECK(r && NEAR(r->pole[1], 1.5f) && r->nbelow == 2 && r->below[0] == 757 && r->below[1] == 97);
+    r = g3o_tile_rule(&table, "wil", 856);
+    CHECK(r && r->group == G3O_PATCH && r->role == G3O_TRUNK && r->nmodels == 2 && NEAR(r->yaw, 30.0f));
+    CHECK(g3o_tile_rule(&table, "ste", 203) == NULL && g3o_tile_rule(&table, "bil", 96) == NULL
+          && g3o_tile_rule(NULL, "wil", 203) == NULL && g3o_tile_rule(&table, NULL, 203) == NULL);
+    o = g3o_obj_rule(&table, 53);
+    CHECK(o && o->pose == G3O_OBJ_LYING && !strcmp(o->model, "testcone"));
+    CHECK(g3o_obj_rule(&table, 170) && g3o_obj_rule(&table, 170)->pose == G3O_OBJ_HIDE && g3o_obj_rule(&table, 99) == NULL);
+
+    CHECK(g3o_table_load(&t, "/nonexistent/props.txt", why, sizeof why) == -1 && why[0] && t.ntiles == 0 && t.tiles == NULL);
+    CHECK(g3o_table_load(&t, "/nonexistent/props.txt", NULL, 0) == -1);
+    /* a bad line reports its number; nothing is left */
+    {
+        static const struct { const char *text; const char *says; } bad[] = {
+            { "# c\n\ntile wil 203 one testlamp lamp at 0.5 0.5 pole 0.5 0.5\ntile wil 203 one testlamp lamp at 0.5 0.5 pole 0.5 0.5\n", "line 4" },
+            { "# c\n\ntile xxx 203 one testlamp lamp at 0.5 0.5 pole 0.5 0.5\n", "line 3" },
+            { "tile wil 203 one testlamp lamp at 0.5 0.5\n", "line 1" },                    /* no pole */
+            { "tile wil 203 one testlamp lamp at 1.5 0.5 pole 0 0\n", "line 1" },          /* at outside 0..1 */
+            { "tile wil 203 one testlamp lamp at 0.5 0.5 pole 2.5 0\n", "line 1" },        /* pole outside -1..2 */
+            { "tile wil 203 patch testlamp lamp at 0.5 0.5 pole 0 0\n", "line 1" },        /* a lamp is not a patch */
+            { "tile wil 203 one testlamp trunk\n", "line 1" },                             /* a trunk is a patch */
+            { "tile wil 1023 patch tree trunk\n", "line 1" },
+            { "tile wil 5 patch a,,b trunk\n", "line 1" },
+            { "tile wil 5 patch tree trunk yaw\n", "line 1" },
+            { "tile wil 5 patch tree trunk speed 3\n", "line 1" },
+            { "tile wil 5 patch tree trunk yaw 1 yaw 2\n", "line 1" },
+            { "object 3 cone whole\nobject 3 cone lying\n", "line 2" },
+            { "object 3 cone sideways\n", "line 1" },
+            { "object x cone whole\n", "line 1" },
+            { "dance 3\n", "line 1" },
+        };
+        for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            snprintf(path, sizeof path, "%s.bad%zu.txt", fix, i);
+            write_text(path, bad[i].text);
+            why[0] = 0;
+            CHECK(g3o_table_load(&t, path, why, sizeof why) == -1);
+            if (!strstr(why, bad[i].says) || !strstr(why, path)) printf("FAIL bad table %zu: why '%s'\n", i, why), failures++;
+            CHECK(t.ntiles == 0 && t.nobjs == 0 && t.tiles == NULL && t.objs == NULL);
+        }
+    }
+    snprintf(path, sizeof path, "%s.empty.txt", fix);   /* an empty table is a table with no rules */
+    write_text(path, "# nothing\n");
+    CHECK(g3o_table_load(&t, path, why, sizeof why) == 0 && t.ntiles == 0 && t.nobjs == 0);
+    g3o_table_free(&t);
+    g3o_table_free(&t);
+}
+
+/* ---- a hand-built map ---------------------------------------------------- */
+
+static uint32_t base[256 * 256], colwords[1 << 16];
+static uint8_t blocks[12 * 512];
+static uint32_t ncw;
+static int nb;
+static v3d_dmap_t map;
+
+static void map_init(void)
+{
+    memset(base, 0, sizeof base), memset(colwords, 0, sizeof colwords), memset(blocks, 0, sizeof blocks);
+    ncw = 1;                                            /* column 0: height 0, all air */
+    nb = 1;                                             /* block 0 is air */
+    map.base = base, map.colwords = colwords, map.blocks = blocks, map.nblocks = 512, map.ncol = 1 << 16, map.owned = NULL;
+}
+
+/* a block: the four side words, the lid word and the slope/ground byte; its number */
+static int blk(unsigned l, unsigned r, unsigned t, unsigned b, unsigned lid, unsigned byte)
+{
+    uint8_t *p = blocks + 12 * (size_t)nb;
+    p[0] = l & 255, p[1] = l >> 8, p[2] = r & 255, p[3] = r >> 8, p[4] = t & 255, p[5] = t >> 8, p[6] = b & 255, p[7] = b >> 8;
+    p[8] = lid & 255, p[9] = lid >> 8, p[11] = (uint8_t)byte;
+    return nb++;
+}
+
+static void column(int x, int y, int height, const int *b)
+{
+    base[y * 256 + x] = ncw;
+    colwords[ncw++] = (uint32_t)height;                  /* offset 0 */
+    for (int z = 0; z < height; z++) colwords[ncw++] = (uint32_t)b[z];
+}
+
+static int FIELD, ROAD, PAVE, ground_blk;
+
+/* a plate of field at level 0 over x0..x1, y0..y1, its top at height 1 */
+static void plate(int x0, int x1, int y0, int y1)
+{
+    int b[1] = { FIELD };
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) column(x, y, 1, b);
+}
+
+static void plate_init(void)
+{
+    map_init();
+    FIELD = blk(0, 0, 0, 0, 100, 3);
+    ROAD = blk(0, 0, 0, 0, 101, 1);
+    PAVE = blk(0, 0, 0, 0, 102, 2);
+    ground_blk = FIELD;
+    plate(5, 30, 5, 30);
+}
+
+/* a floating lid block over a field: the lamp at level z (the column: field, air, ..., the lid) */
+static int float_at(int x, int y, int z, unsigned lid_word)
+{
+    int b[8] = { ground_blk }, id = blk(0, 0, 0, 0, lid_word, 0);
+    b[z] = id;
+    column(x, y, z + 1, b);
+    return id;
+}
+
+static int FIXED_PLACE_CAP = 64;
+
+static void place_tables(g3o_place_t *p, int *n)
+{
+    CHECK(g3o_place_init(p, (uint32_t)FIXED_PLACE_CAP) == 0);
+    *n = g3o_place_map(p, &map, &table, "wil", &cache);
+}
+
+static int any_skip(const g3o_place_t *p)
+{
+    for (size_t i = 0; i < 256 * 256 * 8; i++)
+        if (p->skip[i]) return 1;
+    return 0;
+}
+
+static void apply(const float m[12], const float v[3], float o[3])
+{
+    for (int r = 0; r < 3; r++) o[r] = m[4 * r] * v[0] + m[4 * r + 1] * v[1] + m[4 * r + 2] * v[2] + m[4 * r + 3];
+}
+
+/* where the tile's point (u, v) lies on the lid of block (x, y, z), read off the lid's own face: the corners
+ * with the texel coordinates (0,0), (1,0) and (0,1) give the affine map, independent of the placement's maths. */
+static int tile_point_world(int x, int y, int z, float u, float v, float out[2])
+{
+    static v3d_face_t f[4096];
+    size_t n = v3d_chunk_faces(&map, x >> 4, y >> 4, f, 4096), i;
+    for (i = 0; i < n; i++) {
+        const v3d_face_t *q = &f[i];
+        int c00 = -1, c10 = -1, c01 = -1, k;
+        if (q->kind != V3D_LID || !NEAR(q->p[0][0], (float)x) || !NEAR(q->p[0][1], (float)y) || !NEAR(q->p[0][2], (float)z + 1)) continue;
+        for (k = 0; k < 4; k++) {
+            if (q->uv[k][0] == 0 && q->uv[k][1] == 0) c00 = k;
+            if (q->uv[k][0] == 1 && q->uv[k][1] == 0) c10 = k;
+            if (q->uv[k][0] == 0 && q->uv[k][1] == 1) c01 = k;
+        }
+        if (c00 < 0 || c10 < 0 || c01 < 0) continue;
+        for (k = 0; k < 2; k++)
+            out[k] = q->p[c00][k] + u * (q->p[c10][k] - q->p[c00][k]) + v * (q->p[c01][k] - q->p[c00][k]);
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- the face skip -------------------------------------------------------- */
+
+static int skip_one(void *ctx, int x, int y, int z, int kind)
+{
+    const int *w = ctx;
+    return x == w[0] && y == w[1] && z == w[2] && kind == w[3];
+}
+
+static void test_faces_skip_null_same(void)
+{
+    static v3d_face_t a[8192], b[8192];
+    size_t na, nb2;
+    plate_init();
+    float_at(10, 10, 1, 737);
+    float_at(11, 10, 2, 750 | 1u << 13 | 2u << 14);
+    na = v3d_chunk_faces(&map, 0, 0, a, 8192);
+    nb2 = v3d_chunk_faces_skip(&map, 0, 0, NULL, NULL, b, 8192);
+    CHECK(na > 0 && na == nb2 && !memcmp(a, b, na * sizeof a[0]));
+    CHECK(v3d_chunk_faces_skip(&map, 0, 0, NULL, NULL, NULL, 0) == na);          /* a call with cap 0 sizes the buffer */
+    CHECK(v3d_chunk_faces_skip(&map, 0, 0, skip_one, (int[]){ 10, 10, 1, V3D_LID }, NULL, 0) == na - 1);
+}
+
+static void test_faces_skip_lid(void)
+{
+    static v3d_face_t a[8192], b[8192];
+    size_t na, nb2, i, j, lids = 0;
+    int w[4] = { 10, 10, 1, V3D_LID };
+    plate_init();
+    float_at(10, 10, 1, 737);
+    float_at(11, 10, 1, 737);
+    na = v3d_chunk_faces(&map, 0, 0, a, 8192);
+    nb2 = v3d_chunk_faces_skip(&map, 0, 0, skip_one, w, b, 8192);
+    CHECK(nb2 == na - 1);
+    /* b is a with exactly the lid of block (10,10,1) removed, in order */
+    for (i = j = 0; i < na; i++) {
+        int is = a[i].kind == V3D_LID && a[i].tile == 737 && a[i].p[0][0] < 10.5f && a[i].p[0][1] < 10.5f && a[i].p[0][2] > 1.5f;
+        if (is) { lids++; continue; }
+        if (j >= nb2 || memcmp(&a[i], &b[j], sizeof a[i])) { CHECK(0); break; }
+        j++;
+    }
+    CHECK(lids == 1 && j == nb2);
+}
+
+/* ---- lamps ---------------------------------------------------------------- */
+
+static void check_lamp_fit(const g3o_inst_t *in, int x, int y, int z, unsigned word, const g3o_tile_rule_t *r, float ground)
+{
+    float A[2], P[2], lw[3], ow[3] = { 0, 0, 0 }, ow2[3], lit[3] = { 2, 0, 5 }, foot[3] = { 0, 0, -3 }, fw[3], dx, dy, ex, ey;
+    (void)word;
+    CHECK(tile_point_world(x, y, z, r->at[0], r->at[1], A) && tile_point_world(x, y, z, r->pole[0], r->pole[1], P));
+    apply(in->m, lit, lw);
+    apply(in->m, ow, ow2);
+    apply(in->m, foot, fw);
+    CHECK(NEAR(lw[0], A[0]) && NEAR(lw[1], A[1]));                          /* the light on the lamp point */
+    CHECK(NEAR(fw[2], ground));                                              /* the foot on the ground */
+    dx = lw[0] - ow2[0], dy = lw[1] - ow2[1];                                  /* (light - origin) along (at - pole) */
+    ex = A[0] - P[0], ey = A[1] - P[1];
+    CHECK(fabsf(dx * ey - dy * ex) < 1e-4f && dx * ex + dy * ey > 0);
+    CHECK(NEAR(lw[2], fw[2] + 8 * S));                                       /* the model's own height, scaled */
+}
+
+static void test_place_lamp_rotations(void)
+{
+    static const int tiles[2] = { 737, 750 };            /* a pole inside the tile; a pole half a block past its edge */
+    for (int t = 0; t < 2; t++)
+        for (int rot = 0; rot < 4; rot++)
+            for (int flip = 0; flip < 2; flip++) {
+                g3o_place_t p;
+                int n;
+                unsigned word = (unsigned)tiles[t] | (unsigned)flip << 13 | (unsigned)rot << 14;
+                const g3o_tile_rule_t *r = g3o_tile_rule(&table, "wil", tiles[t]);
+                plate_init();
+                float_at(12, 12, 1, word);
+                place_tables(&p, &n);
+                CHECK(n == 1 && p.placed == 1 && p.n == 1);
+                if (n == 1) {
+                    CHECK(p.inst[0].model == g3o_model(&cache, "testlamp") && p.inst[0].atomic == 0);
+                    check_lamp_fit(&p.inst[0], 12, 12, 1, word, r, 1.0f);
+                    CHECK(p.inst[0].chunk == 0 && p.inst[0].chunk2 == 0);
+                    CHECK(g3o_skip(&p, 12, 12, 1, V3D_LID) && !g3o_skip(&p, 12, 12, 1, V3D_LEFT) && !g3o_skip(&p, 12, 12, 0, V3D_LID));
+                }
+                g3o_place_free(&p);
+            }
+    /* a yaw turns the lamp off the line and the light still lands on the lamp point */
+    {
+        g3o_place_t p;
+        g3o_table_t t2;
+        char why[200], path[1100];
+        int n;
+        float A[2], lw[3], lit[3] = { 2, 0, 5 };
+        snprintf(path, sizeof path, "%s.yaw.txt", fix);
+        write_text(path, "tile wil 737 one testlamp lamp at 0.80 0.30 pole 0.40 0.90 yaw 90\n");
+        CHECK(g3o_table_load(&t2, path, why, sizeof why) == 0);
+        plate_init();
+        float_at(12, 12, 1, 737);
+        CHECK(g3o_place_init(&p, 4) == 0);
+        n = g3o_place_map(&p, &map, &t2, "wil", &cache);
+        CHECK(n == 1 && tile_point_world(12, 12, 1, 0.8f, 0.3f, A));
+        if (n == 1) { apply(p.inst[0].m, lit, lw); CHECK(NEAR(lw[0], A[0]) && NEAR(lw[1], A[1])); }
+        g3o_place_free(&p);
+        g3o_table_free(&t2);
+    }
+}
+
+static void test_place_refuse(void)
+{
+    g3o_place_t p;
+    int n, road[1] = { 0 }, b3[3];
+    /* road under the foot (750's pole is in the column south of the lamp) */
+    plate_init();
+    float_at(10, 10, 1, 750);
+    road[0] = ROAD;
+    column(10, 11, 1, road);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.road == 1 && p.solid == 0 && p.offmap == 0 && p.height == 0 && p.placed == 0 && !any_skip(&p));
+    g3o_place_free(&p);
+    /* a solid block between the ground and the lid at the foot */
+    plate_init();
+    float_at(10, 10, 2, 750);
+    b3[0] = FIELD, b3[1] = 0, b3[2] = FIELD;
+    column(10, 11, 3, b3);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.solid == 1 && p.road == 0 && !any_skip(&p));
+    g3o_place_free(&p);
+    /* off the map: the foot is south of row 255 */
+    plate_init();
+    float_at(10, 255, 1, 750);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.offmap == 1 && !any_skip(&p));
+    g3o_place_free(&p);
+    /* no ground under the foot at all */
+    plate_init();
+    float_at(10, 10, 1, 750);
+    column(10, 11, 0, road);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.noground == 1 && !any_skip(&p));
+    g3o_place_free(&p);
+    /* the light 1.49 blocks above the lid's surface: three levels up on a field (the lid's z + 1 is 4, the light 2.51) */
+    plate_init();
+    float_at(10, 10, 3, 737);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.height == 1 && !any_skip(&p));
+    g3o_place_free(&p);
+    /* a model the cache lacks */
+    {
+        g3o_table_t t2;
+        char why[200], path[1100];
+        snprintf(path, sizeof path, "%s.nomodel.txt", fix);
+        write_text(path, "tile wil 737 one nonesuch lamp at 0.80 0.30 pole 0.40 0.90\n");
+        CHECK(g3o_table_load(&t2, path, why, sizeof why) == 0);
+        plate_init();
+        float_at(10, 10, 1, 737);
+        CHECK(g3o_place_init(&p, 4) == 0);
+        n = g3o_place_map(&p, &map, &t2, "wil", &cache);
+        CHECK(n == 0 && p.nomodel == 1 && !any_skip(&p));
+        g3o_place_free(&p);
+        g3o_table_free(&t2);
+    }
+    /* a full pool counts full and places nothing more; nothing is skipped for the refused group */
+    plate_init();
+    float_at(10, 10, 1, 737);
+    float_at(14, 10, 1, 737);
+    CHECK(g3o_place_init(&p, 1) == 0);
+    n = g3o_place_map(&p, &map, &table, "wil", &cache);
+    CHECK(n == 1 && p.full == 1 && p.placed == 1 && g3o_skip(&p, 10, 10, 1, V3D_LID) && !g3o_skip(&p, 14, 10, 1, V3D_LID));
+    g3o_place_free(&p);
+    /* a ground of pavement stands a lamp as well as field */
+    plate_init();
+    ground_blk = PAVE;
+    float_at(12, 12, 1, 737);
+    place_tables(&p, &n);
+    CHECK(n == 1);
+    g3o_place_free(&p);
+    /* other arguments: nothing placed, nothing crashes */
+    CHECK(g3o_place_init(&p, 4) == 0);
+    CHECK(g3o_place_map(&p, &map, &table, NULL, &cache) == 0 && g3o_place_map(&p, NULL, &table, "wil", &cache) == 0
+          && g3o_place_map(&p, &map, NULL, "wil", &cache) == 0 && g3o_place_map(&p, &map, &table, "wil", NULL) == 0);
+    g3o_place_free(&p);
+    g3o_place_free(&p);
+    CHECK(g3o_skip(NULL, 1, 1, 1, 0) == 0);
+}
+
+static void test_place_below(void)
+{
+    g3o_place_t p;
+    int n, col[3], pole;
+    plate_init();
+    float_at(10, 10, 2, 750);                                /* the pole is in the column south of it (10, 11) */
+    pole = blk(757, 97, 5, 0, 0, 0);                         /* a pole: left and right sides; the top is another tile */
+    col[0] = FIELD, col[1] = pole, col[2] = 0;
+    column(10, 11, 2, col);
+    place_tables(&p, &n);
+    CHECK(n == 1);
+    CHECK(g3o_skip(&p, 10, 11, 1, V3D_LEFT) && g3o_skip(&p, 10, 11, 1, V3D_RIGHT));
+    CHECK(!g3o_skip(&p, 10, 11, 1, V3D_TOP) && !g3o_skip(&p, 10, 11, 1, V3D_BOTTOM) && !g3o_skip(&p, 10, 11, 1, V3D_LID));
+    CHECK(!g3o_skip(&p, 10, 10, 1, V3D_LEFT) && g3o_skip(&p, 10, 10, 2, V3D_LID));
+    g3o_place_free(&p);
+}
+
+static void test_pair_chain(void)
+{
+    g3o_place_t p;
+    int n;
+    float A0[2], A1[2], lw[3], lit[3] = { 2, 0, 5 };
+    plate_init();
+    float_at(10, 10, 1, 203);
+    float_at(11, 10, 1, 203 | 1u << 13);
+    float_at(12, 10, 1, 203);
+    place_tables(&p, &n);
+    CHECK(n == 2 && p.placed == 2);                          /* the first two make a pair; the third is alone */
+    if (n == 2) {
+        const g3o_tile_rule_t *r = g3o_tile_rule(&table, "wil", 203);
+        float Ae[2], Pe[2], ow[3] = { 0, 0, 0 }, ow2[3], dx, dy, ex, ey, B[2];
+        CHECK(tile_point_world(10, 10, 1, r->at[0], r->at[1], A0) && tile_point_world(11, 10, 1, r->at[0], r->at[1], A1));
+        Ae[0] = (A0[0] + A1[0]) / 2, Ae[1] = (A0[1] + A1[1]) / 2;     /* the lamp point of the pair: the mean */
+        apply(p.inst[0].m, lit, lw);
+        CHECK(NEAR(lw[0], Ae[0]) && NEAR(lw[1], Ae[1]));
+        CHECK(tile_point_world(10, 10, 1, r->pole[0], r->pole[1], Pe) && tile_point_world(11, 10, 1, r->pole[0], r->pole[1], B));
+        Pe[0] = (Pe[0] + B[0]) / 2, Pe[1] = (Pe[1] + B[1]) / 2;
+        apply(p.inst[0].m, ow, ow2);
+        dx = lw[0] - ow2[0], dy = lw[1] - ow2[1], ex = Ae[0] - Pe[0], ey = Ae[1] - Pe[1];
+        CHECK(fabsf(dx * ey - dy * ex) < 1e-4f && dx * ex + dy * ey > 0);
+        CHECK(tile_point_world(12, 10, 1, r->at[0], r->at[1], A0));  /* the lone one: its own point */
+        apply(p.inst[1].m, lit, lw);
+        CHECK(NEAR(lw[0], A0[0]) && NEAR(lw[1], A0[1]));
+    }
+    CHECK(g3o_skip(&p, 10, 10, 1, V3D_LID) && g3o_skip(&p, 11, 10, 1, V3D_LID) && g3o_skip(&p, 12, 10, 1, V3D_LID));
+    g3o_place_free(&p);
+    /* a column: the south neighbour pairs when no east one does; then the scan goes on by y */
+    plate_init();
+    float_at(10, 10, 1, 203);
+    float_at(10, 11, 1, 203);
+    place_tables(&p, &n);
+    CHECK(n == 1 && g3o_skip(&p, 10, 10, 1, V3D_LID) && g3o_skip(&p, 10, 11, 1, V3D_LID));
+    g3o_place_free(&p);
+    /* two tiles at different levels are not a pair */
+    plate_init();
+    float_at(10, 10, 1, 203);
+    float_at(11, 10, 2, 203);
+    place_tables(&p, &n);
+    CHECK(n == 2);
+    g3o_place_free(&p);
+}
+
+static void test_pair_chunk_edge(void)
+{
+    g3o_place_t p;
+    static v3d_face_t a[8192], b[8192];
+    int n;
+    size_t na, nb2;
+    plate_init();
+    float_at(15, 10, 1, 203);
+    float_at(16, 10, 1, 203);
+    place_tables(&p, &n);
+    CHECK(n == 1);
+    if (n == 1) CHECK(p.inst[0].chunk == 0 && p.inst[0].chunk2 == 1);
+    CHECK(g3o_skip(&p, 15, 10, 1, V3D_LID) && g3o_skip(&p, 16, 10, 1, V3D_LID));
+    na = v3d_chunk_faces(&map, 0, 0, a, 8192);
+    nb2 = v3d_chunk_faces_skip(&map, 0, 0, g3o_skip, &p, b, 8192);
+    CHECK(nb2 == na - 1);
+    na = v3d_chunk_faces(&map, 1, 0, a, 8192);
+    nb2 = v3d_chunk_faces_skip(&map, 1, 0, g3o_skip, &p, b, 8192);
+    CHECK(nb2 == na - 1);
+    g3o_place_free(&p);
+}
+
+/* ---- patches -------------------------------------------------------------- */
+
+static void fill_patch(int x0, int x1, int y0, int y1, int z)
+{
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) float_at(x, y, z, 856);
+}
+
+static int has_tree(const g3o_place_t *p, float cx, float cy)
+{
+    for (uint32_t i = 0; i < p->n; i++)
+        if (NEAR(p->inst[i].m[3], cx) && NEAR(p->inst[i].m[7], cy)) return 1;
+    return 0;
+}
+
+static void test_patch_grid(void)
+{
+    g3o_place_t p;
+    int n;
+    plate_init();
+    fill_patch(10, 12, 10, 12, 1);                           /* 3x3: cells (10,10) 4 tiles, (12,10) 2, (10,12) 2, (12,12) 1 */
+    place_tables(&p, &n);
+    CHECK(n == 3 && p.placed == 3 && p.patch_partial == 0);
+    CHECK(has_tree(&p, 11, 11) && has_tree(&p, 13, 11) && has_tree(&p, 11, 13) && !has_tree(&p, 13, 13));
+    if (n == 3) {
+        CHECK(p.inst[0].model == g3o_model(&cache, "testtree") && NEAR(p.inst[0].m[11], 1.0f));     /* the trunk on the ground */
+        CHECK(NEAR(p.inst[0].m[0], S * cosf(30 * PI_F / 180)) && NEAR(p.inst[0].m[1], S * sinf(30 * PI_F / 180)));  /* yaw 30 */
+    }
+    for (int y = 10; y <= 12; y++)
+        for (int x = 10; x <= 12; x++) CHECK(g3o_skip(&p, x, y, 1, V3D_LID));
+    g3o_place_free(&p);
+    /* an odd origin: the grid is at even x and y, not at the patch's corner; a lone tile gets nothing and keeps its lid */
+    plate_init();
+    fill_patch(11, 12, 10, 11, 1);
+    float_at(20, 20, 1, 856);
+    place_tables(&p, &n);
+    CHECK(n == 2 && has_tree(&p, 11, 11) && has_tree(&p, 13, 11));
+    CHECK(!g3o_skip(&p, 20, 20, 1, V3D_LID) && g3o_skip(&p, 11, 10, 1, V3D_LID));
+    g3o_place_free(&p);
+    /* the same rule on two levels is two patches */
+    plate_init();
+    for (int y = 10; y <= 11; y++)
+        for (int x = 10; x <= 11; x++) {
+            int c[3] = { FIELD, blk(0, 0, 0, 0, 856, 0), blk(0, 0, 0, 0, 856, 0) };
+            column(x, y, 3, c);
+        }
+    place_tables(&p, &n);
+    CHECK(n == 2);
+    g3o_place_free(&p);
+}
+
+static void test_patch_all_or_none(void)
+{
+    g3o_place_t p;
+    int n, rd[1];
+    plate_init();
+    fill_patch(10, 12, 10, 12, 1);
+    rd[0] = ROAD;
+    column(13, 11, 1, rd);                                   /* the trunk of the cell (12,10) would stand on a road */
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.patch_partial == 1 && p.road == 1 && p.placed == 0 && !any_skip(&p));
+    g3o_place_free(&p);
+}
+
+static void test_place_rebuild(void)
+{
+    g3o_place_t p;
+    int n, a, b;
+    plate_init();
+    a = float_at(10, 10, 1, 737);
+    b = float_at(20, 20, 1, 737);
+    place_tables(&p, &n);
+    CHECK(n == 2 && g3o_skip(&p, 10, 10, 1, V3D_LID) && g3o_skip(&p, 20, 20, 1, V3D_LID));
+    blocks[12 * a + 8] = 5, blocks[12 * a + 9] = 0;           /* the lid changed to a tile the table does not know */
+    n = g3o_place_map(&p, &map, &table, "wil", &cache);
+    CHECK(n == 1 && p.n == 1 && p.placed == 1 && !g3o_skip(&p, 10, 10, 1, V3D_LID) && g3o_skip(&p, 20, 20, 1, V3D_LID));
+    blocks[12 * b + 11] = 3;                                 /* the second block is now ground: no longer floating */
+    n = g3o_place_map(&p, &map, &table, "wil", &cache);
+    CHECK(n == 0 && !any_skip(&p));
+    blocks[12 * a + 8] = 737 & 255, blocks[12 * a + 9] = 737 >> 8;
+    n = g3o_place_map(&p, &map, &table, "wil", &cache);
+    CHECK(n == 1 && g3o_skip(&p, 10, 10, 1, V3D_LID));
+    g3o_place_free(&p);
+}
+
+/* ---- the loose objects ----------------------------------------------------- */
+
+static void test_object_pose(void)
+{
+    g3o_pose_t o;
+    const g3o_model_t *cone = g3o_model(&cache, "testcone");
+    CHECK(g3o_object_pose(&table, &cache, 3, 0.0f, &o) == 1 && o.model == cone && o.atomic == 0 && o.tilt == 0 && !o.hide);
+    CHECK(g3o_object_pose(&table, &cache, 4, 0.0f, &o) == 1 && o.model == cone && o.atomic == 1 && o.tilt == 0 && !o.hide);
+    CHECK(g3o_object_pose(&table, &cache, 53, 0.0f, &o) == 1 && o.model == cone && o.atomic == 0 && NEAR(o.tilt, PI_F / 2));
+    CHECK(g3o_object_pose(&table, &cache, 155, 0.5f, &o) == 1 && o.model == cone && o.atomic == 0 && NEAR(o.tilt, PI_F / 4));
+    CHECK(g3o_object_pose(&table, &cache, 155, 0.0f, &o) == 1 && o.tilt == 0);
+    CHECK(g3o_object_pose(&table, &cache, 155, 1.0f, &o) == 1 && NEAR(o.tilt, PI_F / 2));
+    CHECK(g3o_object_pose(&table, &cache, 155, 7.0f, &o) == 1 && NEAR(o.tilt, PI_F / 2));      /* clamped */
+    CHECK(g3o_object_pose(&table, &cache, 155, -3.0f, &o) == 1 && o.tilt == 0);
+    CHECK(g3o_object_pose(&table, &cache, 155, NAN, &o) == 1 && o.tilt == 0);
+    CHECK(g3o_object_pose(&table, &cache, 170, 0.0f, &o) == 1 && o.hide == 1 && o.model == NULL);
+    CHECK(g3o_object_pose(&table, NULL, 170, 0.0f, &o) == 1 && o.hide == 1);                   /* hide needs no model */
+    /* a damaged pose of a model with no damaged atomic is the whole one */
+    {
+        g3o_table_t t2;
+        char why[200], path[1100];
+        snprintf(path, sizeof path, "%s.obj2.txt", fix);
+        write_text(path, "object 7 testtree damaged\n");
+        CHECK(g3o_table_load(&t2, path, why, sizeof why) == 0);
+        CHECK(g3o_object_pose(&t2, &cache, 7, 0.0f, &o) == 1 && o.atomic == 0);
+        g3o_table_free(&t2);
+    }
+}
+
+static void test_object_pose_unknown(void)
+{
+    g3o_pose_t o;
+    memset(&o, 0x5a, sizeof o);
+    CHECK(g3o_object_pose(&table, &cache, 99, 0.0f, &o) == 0);                  /* no rule: the card stays */
+    CHECK(g3o_object_pose(&table, &cache, 9, 0.0f, &o) == 0);                   /* a rule whose model the cache lacks */
+    CHECK(g3o_object_pose(&table, NULL, 3, 0.0f, &o) == 0);                     /* no cache */
+    CHECK(g3o_object_pose(NULL, &cache, 3, 0.0f, &o) == 0);
+    CHECK(g3o_object_pose(&table, &cache, -1, 0.0f, &o) == 0 && g3o_object_pose(&table, &cache, 65536, 0.0f, &o) == 0);
+    CHECK(g3o_object_pose(&table, &cache, 3, 0.0f, NULL) == 0);
+}
+
+int main(int argc, char **argv)
+{
+    char why[256];
+    if (argc < 2) { printf("usage: %s <fixture dir>\n", argv[0]); return 2; }
+    fix = argv[1];
+    test_open_fixture();
+    test_open_missing();
+    test_open_truncated();
+    test_open_bad_version();
+    load_table();
+    test_table_parse();
+    if (g3o_open(&cache, fix, why, sizeof why)) {
+        printf("FAIL the fixture does not open: %s\n", why);
+        return 1;
+    }
+    test_faces_skip_null_same();
+    test_faces_skip_lid();
+    test_place_lamp_rotations();
+    test_place_refuse();
+    test_place_below();
+    test_pair_chain();
+    test_pair_chunk_edge();
+    test_patch_grid();
+    test_patch_all_or_none();
+    test_place_rebuild();
+    test_object_pose();
+    test_object_pose_unknown();
+    g3o_close(&cache);
+    g3o_table_free(&table);
+    if (failures) { printf("%d failure(s)\n", failures); return 1; }
+    printf("gta2_props3d: all tests passed\n");
+    return 0;
+}

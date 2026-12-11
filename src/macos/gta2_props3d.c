@@ -1,0 +1,1048 @@
+/* GTA III street props for GTA2's 3D view: props cache loader, table,
+ * placement and object pose. See gta2_props3d.h; the cache format is
+ * documented in tools/gta3_xbox/cache.py (g3props), whose read_prop and
+ * read_props_index this mirrors check for check (and a few more: finite
+ * floats, a whole atomic). All fields are little-endian and unpadded, so
+ * they are read with memcpy (the host is little-endian ARM64). */
+#include "gta2_props3d.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gta2_view3d_peds.h"       /* V3D_PED_BLOCKS_PER_UNIT */
+
+static void fail(char *why, size_t n, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void fail(char *why, size_t n, const char *fmt, ...)
+{
+    va_list ap;
+    if (!why || !n) return;
+    va_start(ap, fmt);
+    vsnprintf(why, n, fmt, ap);
+    va_end(ap);
+}
+
+/* ---- reading a file whole ------------------------------------------------ */
+
+typedef struct {
+    const uint8_t *d;
+    size_t len, at;
+    const char *name;
+} rd_t;
+
+static int read_whole(const char *dir, const char *file, uint8_t **buf, size_t *len, char *why, size_t wn)
+{
+    char path[4096];
+    FILE *f;
+    long sz;
+    uint8_t *b;
+    if (snprintf(path, sizeof path, "%s/%s", dir, file) >= (int)sizeof path) {
+        fail(why, wn, "%s: path too long", file);
+        return -1;
+    }
+    f = fopen(path, "rb");
+    if (!f) {
+        fail(why, wn, "%s: cannot open (%s)", file, strerror(errno));
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_END) || (sz = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
+        fail(why, wn, "%s: cannot size it", file);
+        fclose(f);
+        return -1;
+    }
+    b = malloc((size_t)sz ? (size_t)sz : 1);
+    if (!b) {
+        fail(why, wn, "%s: out of memory for %ld bytes", file, sz);
+        fclose(f);
+        return -1;
+    }
+    if (fread(b, 1, (size_t)sz, f) != (size_t)sz) {
+        fail(why, wn, "%s: read error", file);
+        free(b);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    *buf = b;
+    *len = (size_t)sz;
+    return 0;
+}
+
+/* the next n bytes of r, or -1 */
+static int take(rd_t *r, uint64_t n, const uint8_t **p, char *why, size_t wn)
+{
+    if ((uint64_t)r->at + n > r->len) {
+        fail(why, wn, "%s: truncated: %llu bytes wanted at offset %zu, %zu there", r->name,
+             (unsigned long long)n, r->at, r->len - r->at);
+        return -1;
+    }
+    *p = r->d + r->at;
+    r->at += (size_t)n;
+    return 0;
+}
+
+static uint32_t u32at(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint16_t u16at(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static float f32at(const uint8_t *p) { float v; memcpy(&v, p, 4); return v; }
+
+/* ---- <name>.g3o ----------------------------------------------------------- */
+
+#define PROP_HEAD 32
+#define LIGHT_SIZE 28
+#define VERTEX_SIZE 24
+#define SUB_SIZE 20
+
+static void free_model(g3o_model_t *m)
+{
+    uint32_t i;
+    if (!m->shared) {
+        for (i = 0; i < m->natomics; i++) {
+            free(m->atomics[i].verts);
+            free(m->atomics[i].idx);
+            free(m->atomics[i].subs);
+        }
+        free(m->lights);
+    }
+    memset(m, 0, sizeof *m);
+}
+
+static int load_atomic(g3o_atomic_t *a, rd_t *r, uint32_t ntex, char *why, size_t wn)
+{
+    const uint8_t *p;
+    uint32_t i;
+    if (take(r, 16, &p, why, wn)) return -1;
+    a->role = u32at(p);
+    a->nverts = u32at(p + 4);
+    a->nidx = u32at(p + 8);
+    a->nsub = u32at(p + 12);
+    if (a->role > 1) {
+        fail(why, wn, "%s: atomic role %u is not 0 or 1", r->name, a->role);
+        return -1;
+    }
+    if (a->nverts > 0x10000u) {
+        fail(why, wn, "%s: %u vertices, more than u16 indices reach", r->name, a->nverts);
+        return -1;
+    }
+    if (a->nidx % 3) {
+        fail(why, wn, "%s: %u indices are not whole triangles", r->name, a->nidx);
+        return -1;
+    }
+    if (take(r, (uint64_t)a->nverts * VERTEX_SIZE, &p, why, wn)) return -1;
+    a->verts = calloc(a->nverts ? a->nverts : 1, sizeof *a->verts);
+    if (!a->verts) { fail(why, wn, "%s: out of memory", r->name); return -1; }
+    for (i = 0; i < a->nverts; i++, p += VERTEX_SIZE) {
+        g3o_vertex_t *v = &a->verts[i];
+        v->pos[0] = f32at(p), v->pos[1] = f32at(p + 4), v->pos[2] = f32at(p + 8);
+        v->uv[0] = f32at(p + 12), v->uv[1] = f32at(p + 16);
+        memcpy(v->prelight, p + 20, 4);
+        if (!isfinite(v->pos[0]) || !isfinite(v->pos[1]) || !isfinite(v->pos[2]) || !isfinite(v->uv[0])
+            || !isfinite(v->uv[1])) {
+            fail(why, wn, "%s: vertex %u is not finite", r->name, i);
+            return -1;
+        }
+    }
+    if (take(r, (uint64_t)a->nidx * 2, &p, why, wn)) return -1;
+    a->idx = calloc(a->nidx ? a->nidx : 1, sizeof *a->idx);
+    if (!a->idx) { fail(why, wn, "%s: out of memory", r->name); return -1; }
+    for (i = 0; i < a->nidx; i++) {
+        a->idx[i] = u16at(p + 2 * i);
+        if (a->idx[i] >= a->nverts) {
+            fail(why, wn, "%s: index %u is past its %u vertices", r->name, a->idx[i], a->nverts);
+            return -1;
+        }
+    }
+    if (take(r, (uint64_t)a->nsub * SUB_SIZE, &p, why, wn)) return -1;
+    a->subs = calloc(a->nsub ? a->nsub : 1, sizeof *a->subs);
+    if (!a->subs) { fail(why, wn, "%s: out of memory", r->name); return -1; }
+    for (i = 0; i < a->nsub; i++, p += SUB_SIZE) {
+        g3c_sub_t *s = &a->subs[i];
+        s->first = u32at(p), s->count = u32at(p + 4), s->tex = u32at(p + 8);
+        s->paint = p[12], s->envmap = p[13];
+        memcpy(s->rgba, p + 16, 4);
+        if (s->paint || s->envmap) {
+            fail(why, wn, "%s: sub-mesh %u has paint %u, envmap %u", r->name, i, s->paint, s->envmap);
+            return -1;
+        }
+        if (s->first % 3 || s->count % 3 || (uint64_t)s->first + s->count > a->nidx) {
+            fail(why, wn, "%s: sub-mesh %u+%u is outside its %u indices", r->name, s->first, s->count, a->nidx);
+            return -1;
+        }
+        if (s->tex != G3C_NO_TEXTURE && s->tex >= ntex) {
+            fail(why, wn, "%s: sub-mesh texture %u of %u", r->name, s->tex, ntex);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int load_model(g3o_model_t *m, const char *dir, const char *file, uint32_t ntex, char *why, size_t wn)
+{
+    uint8_t *buf;
+    size_t len;
+    rd_t r;
+    const uint8_t *p;
+    uint32_t i, na;
+    memset(m, 0, sizeof *m);
+    m->whole = m->damaged = -1;
+    if (read_whole(dir, file, &buf, &len, why, wn)) return -1;
+    r.d = buf, r.len = len, r.at = 0, r.name = file;
+    if (take(&r, PROP_HEAD, &p, why, wn)) goto bad;
+    if (memcmp(p, "G3OB", 4) || u32at(p + 4) != 1) {
+        fail(why, wn, "%s: not a v1 prop model (magic %02x%02x%02x%02x, version %u)", file, p[0], p[1], p[2], p[3],
+             u32at(p + 4));
+        goto bad;
+    }
+    for (i = 0; i < 3; i++) {
+        m->bbox_min[i] = f32at(p + 8 + 4 * i);
+        m->bbox_max[i] = f32at(p + 20 + 4 * i);
+        if (!isfinite(m->bbox_min[i]) || !isfinite(m->bbox_max[i]) || m->bbox_min[i] > m->bbox_max[i]) {
+            fail(why, wn, "%s: the bounding box is not finite and ordered", file);
+            goto bad;
+        }
+    }
+    if (take(&r, 4, &p, why, wn)) goto bad;
+    m->nlights = u32at(p);
+    if (m->nlights > G3O_MAX_LIGHTS) {
+        fail(why, wn, "%s: %u lights, at most %d", file, m->nlights, G3O_MAX_LIGHTS);
+        m->nlights = 0;
+        goto bad;
+    }
+    if (take(&r, (uint64_t)m->nlights * LIGHT_SIZE, &p, why, wn)) { m->nlights = 0; goto bad; }
+    m->lights = calloc(m->nlights ? m->nlights : 1, sizeof *m->lights);
+    if (!m->lights) { fail(why, wn, "%s: out of memory", file); m->nlights = 0; goto bad; }
+    for (i = 0; i < m->nlights; i++, p += LIGHT_SIZE) {
+        g3o_light_t *l = &m->lights[i];
+        l->pos[0] = f32at(p), l->pos[1] = f32at(p + 4), l->pos[2] = f32at(p + 8);
+        memcpy(l->rgba, p + 12, 4);
+        l->corona_size = f32at(p + 16), l->range = f32at(p + 20), l->flash = u32at(p + 24);
+        if (!isfinite(l->pos[0]) || !isfinite(l->pos[1]) || !isfinite(l->pos[2])) {
+            fail(why, wn, "%s: light %u is not finite", file, i);
+            goto bad;
+        }
+    }
+    if (take(&r, 4, &p, why, wn)) goto bad;
+    na = u32at(p);
+    if (na < 1 || na > G3O_MAX_ATOMICS) {
+        fail(why, wn, "%s: %u atomics, 1 or 2 wanted", file, na);
+        goto bad;
+    }
+    for (i = 0; i < na; i++) {
+        g3o_atomic_t *a = &m->atomics[i];
+        m->natomics = i + 1;                            /* free_model frees what is allocated so far */
+        if (load_atomic(a, &r, ntex, why, wn)) goto bad;
+        if (a->role == 0 ? m->whole >= 0 : m->damaged >= 0) {
+            fail(why, wn, "%s: two atomics of role %u", file, a->role);
+            goto bad;
+        }
+        if (a->role == 0) m->whole = (int)i; else m->damaged = (int)i;
+    }
+    if (m->whole < 0) {
+        fail(why, wn, "%s: no whole atomic", file);
+        goto bad;
+    }
+    if (r.at != r.len) {
+        fail(why, wn, "%s: %zu bytes past the end of the data at offset %zu", file, r.len - r.at, r.at);
+        goto bad;
+    }
+    free(buf);
+    return 0;
+bad:
+    free_model(m);
+    free(buf);
+    return -1;
+}
+
+/* ---- index.txt, the cache ------------------------------------------------- */
+
+typedef struct {
+    char name[G3O_NAME];
+    char file[64];
+} idx_entry_t;
+
+/* split s on single spaces into at most max fields, an empty field kept; the count, max + 1 when there are more */
+static int split_spaces(char *s, char **f, int max)
+{
+    int nf = 0;
+    for (;;) {
+        char *q;
+        if (nf == max) return max + 1;
+        f[nf++] = s;
+        q = strchr(s, ' ');
+        if (!q) return nf;
+        *q = 0;
+        s = q + 1;
+    }
+}
+
+static int parse_index(const char *dir, char sha[65], idx_entry_t **out, uint32_t *n, char *why, size_t wn)
+{
+    uint8_t *buf;
+    size_t len, pos = 0, nlines = 1, i;
+    idx_entry_t *list = NULL;
+    uint32_t cnt = 0;
+    if (read_whole(dir, "index.txt", &buf, &len, why, wn)) return -1;
+    if (len > (1u << 20)) {
+        fail(why, wn, "index.txt: %zu bytes is too large", len);
+        goto bad;
+    }
+    if (memchr(buf, 0, len)) {
+        fail(why, wn, "index.txt: holds a NUL byte");
+        goto bad;
+    }
+    if (len && buf[len - 1] == '\n') len--;              /* the final newline */
+    if (!len) {
+        fail(why, wn, "index.txt: empty (not 'g3props 1 <sha256>')");
+        goto bad;
+    }
+    for (i = 0; i < len; i++) nlines += buf[i] == '\n';
+    list = calloc(nlines, sizeof *list);
+    if (!list) {
+        fail(why, wn, "index.txt: out of memory");
+        goto bad;
+    }
+    for (i = 0; i < nlines; i++) {
+        size_t end = pos, ll;
+        char tmp[512], *f[4];
+        int nf;
+        while (end < len && buf[end] != '\n') end++;
+        ll = end - pos;
+        if (ll >= sizeof tmp) {
+            fail(why, wn, "index.txt line %zu: too long", i + 1);
+            goto bad;
+        }
+        memcpy(tmp, buf + pos, ll);
+        tmp[ll] = 0;
+        pos = end + 1;
+        nf = split_spaces(tmp, f, 3);
+        if (i == 0) {
+            if (nf != 3 || strcmp(f[0], "g3props") || strcmp(f[1], "1") || strlen(f[2]) != 64) {
+                fail(why, wn, "index.txt: first line is not 'g3props 1 <sha256>' (an old, new or foreign cache?)");
+                goto bad;
+            }
+            memcpy(sha, f[2], 65);
+            continue;
+        }
+        if (nf != 3 || strcmp(f[0], "prop") || !f[1][0] || !f[2][0] || strchr(f[2], '/')
+            || strlen(f[1]) >= sizeof list->name || strlen(f[2]) >= sizeof list->file) {
+            fail(why, wn, "index.txt line %zu: not 'prop <name> <file>' (a cut cache?)", i + 1);
+            goto bad;
+        }
+        for (uint32_t j = 0; j < cnt; j++)
+            if (!strcmp(list[j].name, f[1])) {
+                fail(why, wn, "index.txt line %zu: the name %s is listed twice", i + 1, f[1]);
+                goto bad;
+            }
+        strcpy(list[cnt].name, f[1]);
+        strcpy(list[cnt].file, f[2]);
+        cnt++;
+    }
+    free(buf);
+    *out = list;
+    *n = cnt;
+    return 0;
+bad:
+    free(list);
+    free(buf);
+    return -1;
+}
+
+void g3o_close(g3o_cache_t *c)
+{
+    uint32_t i;
+    if (!c) return;
+    for (i = 0; i < c->nmodels; i++) free_model(&c->models[i]);
+    free(c->models);
+    {
+        g3t_set_t ts = { c->ntextures, c->textures, c->tex_blob };
+        g3t_free(&ts);
+    }
+    memset(c, 0, sizeof *c);
+}
+
+int g3o_open(g3o_cache_t *c, const char *dir, char *why, size_t n)
+{
+    idx_entry_t *list = NULL;
+    uint32_t count = 0, i;
+    memset(c, 0, sizeof *c);
+    if (why && n) why[0] = 0;
+    if (!dir) {
+        fail(why, n, "no props cache folder given");
+        return -1;
+    }
+    if (parse_index(dir, c->sha256, &list, &count, why, n)) goto bad;
+    {
+        g3t_set_t ts;
+        if (g3t_load(&ts, dir, why, n)) goto bad;
+        c->ntextures = ts.ntextures;
+        c->textures = ts.textures;
+        c->tex_blob = ts.blob;
+    }
+    c->models = calloc(count ? count : 1, sizeof *c->models);
+    if (!c->models) {
+        fail(why, n, "out of memory");
+        goto bad;
+    }
+    for (i = 0; i < count; i++) {
+        g3o_model_t *m = &c->models[i];
+        uint32_t j;
+        c->nmodels = i + 1;
+        for (j = 0; j < i && strcmp(list[j].file, list[i].file); j++) {}
+        if (j < i) {                                    /* a file an earlier line named: read once, its parts shared */
+            *m = c->models[j];
+            m->shared = 1;
+        } else if (load_model(m, dir, list[i].file, c->ntextures, why, n)) goto bad;
+        memcpy(m->name, list[i].name, sizeof m->name);
+    }
+    free(list);
+    return 0;
+bad:
+    free(list);
+    g3o_close(c);
+    return -1;
+}
+
+const g3o_model_t *g3o_model(const g3o_cache_t *c, const char *name)
+{
+    uint32_t i;
+    if (!c || !name) return NULL;
+    for (i = 0; i < c->nmodels; i++)
+        if (!strcmp(c->models[i].name, name)) return &c->models[i];
+    return NULL;
+}
+
+/* ---- the table ------------------------------------------------------------ */
+
+#define MAX_TOKENS 64
+
+static int parse_f(const char *s, float lo, float hi, float *out)
+{
+    char *e;
+    double v;
+    errno = 0;
+    v = strtod(s, &e);
+    if (e == s || *e || errno || !isfinite(v) || v < lo || v > hi) return -1;
+    *out = (float)v;
+    return 0;
+}
+
+static int parse_i(const char *s, int lo, int hi, int *out)
+{
+    char *e;
+    long v;
+    errno = 0;
+    v = strtol(s, &e, 10);
+    if (e == s || *e || errno || v < lo || v > hi) return -1;
+    *out = (int)v;
+    return 0;
+}
+
+/* a comma list of model names into r */
+static int parse_models(char *s, g3o_tile_rule_t *r)
+{
+    char *save = NULL, *m;
+    r->nmodels = 0;
+    if (!s[0] || s[0] == ',' || s[strlen(s) - 1] == ',' || strstr(s, ",,")) return -1;
+    for (m = strtok_r(s, ",", &save); m; m = strtok_r(NULL, ",", &save)) {
+        if (r->nmodels == G3O_MAX_MODELS || strlen(m) >= G3O_NAME) return -1;
+        strcpy(r->models[r->nmodels++], m);
+    }
+    return r->nmodels ? 0 : -1;
+}
+
+static int parse_below(char *s, g3o_tile_rule_t *r)
+{
+    char *save = NULL, *m;
+    r->nbelow = 0;
+    if (!s[0] || s[0] == ',' || s[strlen(s) - 1] == ',' || strstr(s, ",,")) return -1;
+    for (m = strtok_r(s, ",", &save); m; m = strtok_r(NULL, ",", &save)) {
+        int v;
+        if (r->nbelow == G3O_MAX_BELOW || parse_i(m, 1, 1022, &v)) return -1;
+        r->below[r->nbelow++] = (uint16_t)v;
+    }
+    return 0;
+}
+
+/* one tile line's tokens; the error text into err */
+static int parse_tile_line(char **tok, int nt, g3o_tile_rule_t *r, char *err, size_t en)
+{
+    int i, got_at = 0, got_pole = 0, got_below = 0, got_yaw = 0;
+    memset(r, 0, sizeof *r);
+    if (nt < 6) { fail(err, en, "tile: wanted '<style> <tile> <one|pair|patch> <model[,model]> <lamp|trunk> ...'"); return -1; }
+    if (strcmp(tok[1], "wil") && strcmp(tok[1], "ste") && strcmp(tok[1], "bil")) {
+        fail(err, en, "style '%s' is not wil, ste or bil", tok[1]);
+        return -1;
+    }
+    strcpy(r->style, tok[1]);
+    if (parse_i(tok[2], 1, 1022, &r->tile)) { fail(err, en, "tile '%s' is not 1..1022", tok[2]); return -1; }
+    if (!strcmp(tok[3], "one")) r->group = G3O_ONE;
+    else if (!strcmp(tok[3], "pair")) r->group = G3O_PAIR;
+    else if (!strcmp(tok[3], "patch")) r->group = G3O_PATCH;
+    else { fail(err, en, "'%s' is not one, pair or patch", tok[3]); return -1; }
+    if (parse_models(tok[4], r)) { fail(err, en, "bad model list (1..%d names of under %d characters)", G3O_MAX_MODELS, G3O_NAME); return -1; }
+    if (!strcmp(tok[5], "lamp")) r->role = G3O_LAMP;
+    else if (!strcmp(tok[5], "trunk")) r->role = G3O_TRUNK;
+    else { fail(err, en, "'%s' is not lamp or trunk", tok[5]); return -1; }
+    if ((r->role == G3O_LAMP) == (r->group == G3O_PATCH)) {
+        fail(err, en, "a lamp goes with one or pair, a trunk with patch");
+        return -1;
+    }
+    for (i = 6; i < nt;) {
+        if (!strcmp(tok[i], "at") || !strcmp(tok[i], "pole")) {
+            int isat = tok[i][0] == 'a';
+            float *dst = isat ? r->at : r->pole;
+            float lo = isat ? 0.0f : -1.0f, hi = isat ? 1.0f : 2.0f;
+            if (i + 2 >= nt) { fail(err, en, "%s wants two numbers", tok[i]); return -1; }
+            if (isat ? got_at++ : got_pole++) { fail(err, en, "%s given twice", tok[i]); return -1; }
+            if (parse_f(tok[i + 1], lo, hi, &dst[0]) || parse_f(tok[i + 2], lo, hi, &dst[1])) {
+                fail(err, en, "%s '%s %s' is not two numbers in %g..%g", tok[i], tok[i + 1], tok[i + 2], (double)lo, (double)hi);
+                return -1;
+            }
+            i += 3;
+        } else if (!strcmp(tok[i], "below") || !strcmp(tok[i], "yaw")) {
+            if (i + 1 >= nt) { fail(err, en, "%s wants a value", tok[i]); return -1; }
+            if (tok[i][0] == 'b') {
+                if (got_below++) { fail(err, en, "below given twice"); return -1; }
+                if (parse_below(tok[i + 1], r)) { fail(err, en, "bad below list '%s' (1..%d tiles)", tok[i + 1], G3O_MAX_BELOW); return -1; }
+            } else {
+                if (got_yaw++) { fail(err, en, "yaw given twice"); return -1; }
+                if (parse_f(tok[i + 1], -360.0f, 360.0f, &r->yaw)) { fail(err, en, "yaw '%s' is not -360..360", tok[i + 1]); return -1; }
+            }
+            i += 2;
+        } else {
+            fail(err, en, "unknown word '%s'", tok[i]);
+            return -1;
+        }
+    }
+    if (r->role == G3O_LAMP && !(got_at && got_pole)) { fail(err, en, "a lamp needs at and pole"); return -1; }
+    if (r->role == G3O_TRUNK && (got_at || got_pole || got_below)) { fail(err, en, "a trunk takes no at, pole or below"); return -1; }
+    return 0;
+}
+
+static int parse_obj_line(char **tok, int nt, g3o_obj_rule_t *r, char *err, size_t en)
+{
+    static const char *const poses[] = { "whole", "damaged", "falling", "lying", "hide" };
+    int i;
+    memset(r, 0, sizeof *r);
+    if (nt != 4) { fail(err, en, "object: wanted '<gta2model> <gta3model> <pose>'"); return -1; }
+    if (parse_i(tok[1], 0, 65535, &r->gta2model)) { fail(err, en, "object model '%s' is not 0..65535", tok[1]); return -1; }
+    if (!tok[2][0] || strlen(tok[2]) >= G3O_NAME) { fail(err, en, "model name '%s' is too long", tok[2]); return -1; }
+    strcpy(r->model, tok[2]);
+    for (i = 0; i < 5; i++)
+        if (!strcmp(tok[3], poses[i])) { r->pose = i; return 0; }
+    fail(err, en, "'%s' is not whole, damaged, falling, lying or hide", tok[3]);
+    return -1;
+}
+
+void g3o_table_free(g3o_table_t *t)
+{
+    if (!t) return;
+    free(t->tiles);
+    free(t->objs);
+    memset(t, 0, sizeof *t);
+}
+
+const g3o_tile_rule_t *g3o_tile_rule(const g3o_table_t *t, const char *style, int tile)
+{
+    uint32_t i;
+    if (!t || !style) return NULL;
+    for (i = 0; i < t->ntiles; i++)
+        if (t->tiles[i].tile == tile && !strcmp(t->tiles[i].style, style)) return &t->tiles[i];
+    return NULL;
+}
+
+const g3o_obj_rule_t *g3o_obj_rule(const g3o_table_t *t, int gta2model)
+{
+    uint32_t i;
+    if (!t) return NULL;
+    for (i = 0; i < t->nobjs; i++)
+        if (t->objs[i].gta2model == gta2model) return &t->objs[i];
+    return NULL;
+}
+
+int g3o_table_load(g3o_table_t *t, const char *path, char *why, size_t wn)
+{
+    FILE *f;
+    char buf[4096], err[256];
+    uint32_t captiles = 0, capobjs = 0;
+    int line = 0;
+    memset(t, 0, sizeof *t);
+    if (why && wn) why[0] = 0;
+    if (!path) { fail(why, wn, "no props table path given"); return -1; }
+    f = fopen(path, "r");
+    if (!f) { fail(why, wn, "%s: cannot open (%s)", path, strerror(errno)); return -1; }
+    while (fgets(buf, sizeof buf, f)) {
+        char *tok[MAX_TOKENS + 1], *h, *s, *save = NULL;
+        int nt = 0;
+        line++;
+        if (!strchr(buf, '\n') && !feof(f)) { fail(why, wn, "%s line %d: too long", path, line); goto bad; }
+        if ((h = strchr(buf, '#'))) *h = 0;
+        for (s = strtok_r(buf, " \t\r\n", &save); s; s = strtok_r(NULL, " \t\r\n", &save)) {
+            if (nt == MAX_TOKENS) { nt = MAX_TOKENS + 1; break; }
+            tok[nt++] = s;
+        }
+        if (!nt) continue;
+        if (nt > MAX_TOKENS) { fail(why, wn, "%s line %d: too many words", path, line); goto bad; }
+        if (!strcmp(tok[0], "tile")) {
+            g3o_tile_rule_t r;
+            if (parse_tile_line(tok, nt, &r, err, sizeof err)) { fail(why, wn, "%s line %d: %s", path, line, err); goto bad; }
+            if (g3o_tile_rule(t, r.style, r.tile)) {
+                fail(why, wn, "%s line %d: tile %s %d is listed twice", path, line, r.style, r.tile);
+                goto bad;
+            }
+            if (t->ntiles == captiles) {
+                void *n2 = realloc(t->tiles, (captiles ? captiles * 2 : 16) * sizeof *t->tiles);
+                if (!n2) { fail(why, wn, "%s line %d: out of memory", path, line); goto bad; }
+                t->tiles = n2;
+                captiles = captiles ? captiles * 2 : 16;
+            }
+            t->tiles[t->ntiles++] = r;
+        } else if (!strcmp(tok[0], "object")) {
+            g3o_obj_rule_t r;
+            if (parse_obj_line(tok, nt, &r, err, sizeof err)) { fail(why, wn, "%s line %d: %s", path, line, err); goto bad; }
+            if (g3o_obj_rule(t, r.gta2model)) {
+                fail(why, wn, "%s line %d: object %d is listed twice", path, line, r.gta2model);
+                goto bad;
+            }
+            if (t->nobjs == capobjs) {
+                void *n2 = realloc(t->objs, (capobjs ? capobjs * 2 : 16) * sizeof *t->objs);
+                if (!n2) { fail(why, wn, "%s line %d: out of memory", path, line); goto bad; }
+                t->objs = n2;
+                capobjs = capobjs ? capobjs * 2 : 16;
+            }
+            t->objs[t->nobjs++] = r;
+        } else {
+            fail(why, wn, "%s line %d: '%s' is not tile or object", path, line, tok[0]);
+            goto bad;
+        }
+    }
+    if (ferror(f)) { fail(why, wn, "%s: read error", path); goto bad; }
+    fclose(f);
+    return 0;
+bad:
+    fclose(f);
+    g3o_table_free(t);
+    return -1;
+}
+
+/* ---- the loose objects ---------------------------------------------------- */
+
+int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, float fall, g3o_pose_t *out)
+{
+    const g3o_obj_rule_t *r = g3o_obj_rule(t, gta2model);
+    const g3o_model_t *m;
+    static const float QUARTER = 1.57079632679f;
+    if (!r || !out) return 0;
+    memset(out, 0, sizeof *out);
+    if (r->pose == G3O_OBJ_HIDE) {
+        out->hide = 1;
+        return 1;
+    }
+    m = g3o_model(c, r->model);
+    if (!m) return 0;
+    out->model = m;
+    out->atomic = m->whole;
+    switch (r->pose) {
+    case G3O_OBJ_DAMAGED:
+        if (m->damaged >= 0) out->atomic = m->damaged;
+        break;
+    case G3O_OBJ_LYING:
+        out->tilt = QUARTER;
+        break;
+    case G3O_OBJ_FALLING:
+        if (!(fall > 0.0f)) fall = 0.0f;                /* also a NaN */
+        if (fall > 1.0f) fall = 1.0f;
+        out->tilt = QUARTER * fall;
+        break;
+    default:
+        break;
+    }
+    return 1;
+}
+
+/* ---- placement ------------------------------------------------------------ */
+
+#define NCELL (256 * 256 * 8)
+#define EPS 1e-4f
+
+enum { R_OK, R_ROAD, R_SOLID, R_OFFMAP, R_NOGROUND, R_HEIGHT, R_NOMODEL };
+
+static uint32_t cell_id(int x, int y, int z) { return ((uint32_t)y * 256 + (uint32_t)x) * 8 + (uint32_t)z; }
+
+int g3o_place_init(g3o_place_t *p, uint32_t max_instances)
+{
+    memset(p, 0, sizeof *p);
+    p->inst = calloc(max_instances ? max_instances : 1, sizeof *p->inst);
+    p->skip = calloc(NCELL, 1);
+    p->state = calloc(NCELL, 1);
+    p->queue = calloc(NCELL, sizeof *p->queue);
+    if (!p->inst || !p->skip || !p->state || !p->queue) {
+        g3o_place_free(p);
+        return -1;
+    }
+    p->cap = max_instances;
+    return 0;
+}
+
+void g3o_place_free(g3o_place_t *p)
+{
+    if (!p) return;
+    free(p->inst);
+    free(p->skip);
+    free(p->state);
+    free(p->queue);
+    memset(p, 0, sizeof *p);
+}
+
+int g3o_skip(void *pp, int x, int y, int z, int kind)
+{
+    const g3o_place_t *p = pp;
+    if (!p || !p->skip || (unsigned)x > 255 || (unsigned)y > 255 || (unsigned)z > 7 || (unsigned)kind > 4) return 0;
+    return p->skip[cell_id(x, y, z)] >> kind & 1;
+}
+
+static void hide(g3o_place_t *p, int x, int y, int z, int kind)
+{
+    if ((unsigned)x < 256 && (unsigned)y < 256 && (unsigned)z < 8) p->skip[cell_id(x, y, z)] |= (uint8_t)(1u << kind);
+}
+
+/* A lid's height of a slope block at fx, fy: the same formula as slope_at in gta2_view3d_map.c. */
+static float slope_h(int code, float fx, float fy)
+{
+    float lo, hi;
+    int dir = v3d_slope(code, &lo, &hi);
+    float t = dir == 0 ? 1 - fy : dir == 1 ? fy : dir == 2 ? 1 - fx : fx;
+    return lo + (hi - lo) * t;
+}
+
+/* The lid word of a floating lid's block (its tile 1..1022), else -1: four sides of tile 0, slope 0, ground type 0.
+ * Whether the column has ground under it is floating_ok. */
+static int floating_word(const v3d_dmap_t *m, int x, int y, int z)
+{
+    const uint8_t *b = v3d_block(m, x, y, z);
+    unsigned lid;
+    int e;
+    if (!b || b[11]) return -1;
+    for (e = 0; e < 4; e++)
+        if (u16at(b + 2 * e) & 0x3FF) return -1;
+    lid = u16at(b + 8);
+    if ((lid & 0x3FF) == 0 || (lid & 0x3FF) == 1023) return -1;
+    return (int)lid;
+}
+
+/* Above the column's ground: the ground is the first block from the bottom with a lid and a ground type of 1..3
+ * (the rule of the census in gta2_view3d.m's props check, which counted wil 2465, ste 5700, bil 4205). */
+static int floating_ok(const v3d_dmap_t *m, int x, int y, int z)
+{
+    int lv;
+    for (lv = 0; lv < z; lv++) {
+        const uint8_t *b = v3d_block(m, x, y, lv);
+        if (b && (u16at(b + 8) & 0x3FF) && (b[11] & 3)) return 1;
+    }
+    return 0;
+}
+
+/* The word at a floating lid with ground under it, else -1. */
+static int floating_lid(const v3d_dmap_t *m, int x, int y, int z)
+{
+    int w = floating_word(m, x, y, z);
+    return w >= 0 && floating_ok(m, x, y, z) ? w : -1;
+}
+
+/* where the tile's point (u, v) (before the face's flip and rotation, as xform in gta2_view3d_map.c applies them
+ * to the lid's corners: mirror u first, then turn r times by (u, v) -> (v, 1 - u)) lies on the block's lid, in
+ * blocks from the block's NW corner: the inverse, undoing the turns and then the mirror. */
+static void tile_to_block(unsigned word, const float uv[2], float out[2])
+{
+    float u = uv[0], v = uv[1];
+    int k, r = (int)(word >> 14 & 3);
+    for (k = 0; k < r; k++) { float t = u; u = 1.0f - v; v = t; }
+    if (word & 0x2000) u = 1.0f - u;
+    out[0] = u, out[1] = v;
+}
+
+static unsigned cell_hash(int x, int y, int z)
+{
+    uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u;
+    h ^= h >> 15;
+    h *= 0x2c1b3c6du;
+    h ^= h >> 12;
+    return h;
+}
+
+/* world = M (model point): model +Y is north (world -y), turned by theta in the world's (x, y) numbers, scaled,
+ * and moved by t. */
+static void make_matrix(float m[12], float theta, float s, const float t[3])
+{
+    float c = cosf(theta), sn = sinf(theta);
+    m[0] = s * c,  m[1] = s * sn, m[2] = 0,  m[3] = t[0];
+    m[4] = s * sn, m[5] = -s * c, m[6] = 0,  m[7] = t[1];
+    m[8] = 0,      m[9] = 0,      m[10] = s, m[11] = t[2];
+}
+
+static void turn(float theta, const float v[2], float o[2])
+{
+    float c = cosf(theta), sn = sinf(theta);
+    o[0] = c * v[0] - sn * v[1];
+    o[1] = sn * v[0] + c * v[1];
+}
+
+/* The ground at (px, py) for a prop at level zl: its height, and the reason it cannot stand there (R_OK when it
+ * can): outside the map, no ground, a road, or a solid block between the ground and the level zl in that column.
+ * v3d_ground_z looks two levels down only, so it is asked level after level (the first ground from zl + 0.5
+ * down); the block it found is then looked up for its ground type. Pavement and field only. */
+static int ground_foot(const v3d_dmap_t *m, float px, float py, int zl, float *g, int *fxo, int *fyo, int *glvl)
+{
+    int lv, L, fx, fy, found = -1, type = 0;
+    if (!(px >= 0 && py >= 0 && px < 256 && py < 256)) return R_OFFMAP;
+    fx = (int)px, fy = (int)py;
+    *fxo = fx, *fyo = fy;
+    for (lv = zl; lv >= 0; lv--)
+        if (v3d_ground_z(m, px, py, (float)lv, g) == 0) break;
+    if (lv < 0) return R_NOGROUND;
+    {
+        float fxr = px - floorf(px), fyr = py - floorf(py);
+        int top = (int)floorf(*g + EPS);
+        if (top > 7) top = 7;
+        for (L = top; L >= 0 && L >= (int)floorf(*g) - 1; L--) {
+            const uint8_t *b = v3d_block(m, fx, fy, L);
+            int code;
+            float h;
+            if (!b || !(b[11] & 3)) continue;
+            code = b[11] >> 2;
+            h = (float)L + (code >= 1 && code <= 44 ? slope_h(code, fxr, fyr) : 1.0f);
+            if (fabsf(h - *g) < EPS) { found = L; type = b[11] & 3; break; }
+        }
+    }
+    if (found < 0) return R_NOGROUND;
+    *glvl = found;
+    if (type == 1) return R_ROAD;                       /* ground types: 0 air, 1 road, 2 pavement, 3 field */
+    for (L = found + 1; L <= zl && L < 8; L++) {
+        const uint8_t *b = v3d_block(m, fx, fy, L);
+        if (b && (b[11] & 3)) return R_SOLID;
+    }
+    return R_OK;
+}
+
+typedef struct {
+    int n;                          /* 1 or 2 tiles */
+    int x[2], y[2], z;
+    unsigned word[2];
+} grp_t;
+
+static const g3o_model_t *pick_model(const g3o_tile_rule_t *r, const g3o_cache_t *c, int x, int y, int z)
+{
+    return g3o_model(c, r->models[cell_hash(x, y, z) % (unsigned)r->nmodels]);
+}
+
+/* The lamp's fit. R_OK with the instance's matrix and the foot, else the reason. */
+static int fit_lamp(const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_model_t *md, const grp_t *g, float mat[12],
+                    int *fx, int *fy, int *glvl)
+{
+    const float s = V3D_PED_BLOCKS_PER_UNIT;
+    float at[2][2], pole[2][2], A[2] = { 0, 0 }, P[2] = { 0, 0 }, dir[2], L[3] = { 0, 0, 0 }, lw[2], theta, t[3], rl[2];
+    float ground, lightz;
+    int k, rc;
+    for (k = 0; k < g->n; k++) {
+        float q[2];
+        tile_to_block(g->word[k], r->at, q);
+        at[k][0] = (float)g->x[k] + q[0], at[k][1] = (float)g->y[k] + q[1];
+        tile_to_block(g->word[k], r->pole, q);
+        pole[k][0] = (float)g->x[k] + q[0], pole[k][1] = (float)g->y[k] + q[1];
+        A[0] += at[k][0] / (float)g->n, A[1] += at[k][1] / (float)g->n;
+        P[0] += pole[k][0] / (float)g->n, P[1] += pole[k][1] / (float)g->n;
+    }
+    dir[0] = A[0] - P[0], dir[1] = A[1] - P[1];
+    for (k = 0; k < (int)md->nlights; k++)              /* the light the lamp point is for: the mean of the model's */
+        for (int j = 0; j < 3; j++) L[j] += md->lights[k].pos[j] / (float)md->nlights;
+    lw[0] = L[0] * s, lw[1] = -L[1] * s;                /* the light's offset from the model's origin in the world's xy, before the turn */
+    theta = hypotf(dir[0], dir[1]) < 1e-6f || hypotf(lw[0], lw[1]) < 1e-6f ? 0.0f : atan2f(dir[1], dir[0]) - atan2f(lw[1], lw[0]);
+    if (md->nlights == 2 && g->n == 2) {                /* two lights on two points: the lights' line along the points' */
+        const g3o_light_t *a = &md->lights[0], *b = &md->lights[1];
+        float ls[2] = { (b->pos[0] - a->pos[0]) * s, -(b->pos[1] - a->pos[1]) * s };
+        float ps[2] = { at[1][0] - at[0][0], at[1][1] - at[0][1] };
+        if (hypotf(ls[0], ls[1]) > EPS && hypotf(ps[0], ps[1]) > EPS) {
+            float t0 = atan2f(ps[1], ps[0]) - atan2f(ls[1], ls[0]), t1 = t0 + 3.14159265358979f, v0[2], v1[2];
+            turn(t0, lw, v0);
+            turn(t1, lw, v1);
+            theta = v0[0] * dir[0] + v0[1] * dir[1] >= v1[0] * dir[0] + v1[1] * dir[1] ? t0 : t1;
+        }
+    }
+    theta += r->yaw * 3.14159265358979f / 180.0f;
+    turn(theta, lw, rl);
+    rc = ground_foot(m, P[0], P[1], g->z, &ground, fx, fy, glvl);
+    if (rc != R_OK) return rc;
+    t[0] = A[0] - rl[0], t[1] = A[1] - rl[1], t[2] = ground - s * md->bbox_min[2];
+    lightz = t[2] + s * L[2];
+    if (fabsf(lightz - (float)(g->z + 1)) > 1.0f + EPS) return R_HEIGHT;   /* the lid's surface is z + 1 */
+    make_matrix(mat, theta, s, t);
+    return R_OK;
+}
+
+static void count_reason(g3o_place_t *p, int rc)
+{
+    switch (rc) {
+    case R_ROAD: p->road++; break;
+    case R_SOLID: p->solid++; break;
+    case R_OFFMAP: p->offmap++; break;
+    case R_NOGROUND: p->noground++; break;
+    case R_HEIGHT: p->height++; break;
+    case R_NOMODEL: p->nomodel++; break;
+    default: break;
+    }
+}
+
+static uint16_t chunk_of(int x, int y) { return (uint16_t)((y >> 4) * 16 + (x >> 4)); }
+
+static void place_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, const grp_t *g)
+{
+    const g3o_model_t *md = pick_model(r, c, g->x[0], g->y[0], g->z);
+    float mat[12];
+    int fx = 0, fy = 0, glvl = 0, rc, k, e, j;
+    if (!md || !md->nlights) { p->nomodel++; return; }
+    if (p->n >= p->cap) { p->full++; return; }
+    rc = fit_lamp(m, r, md, g, mat, &fx, &fy, &glvl);
+    if (rc != R_OK) { count_reason(p, rc); return; }
+    {
+        g3o_inst_t *in = &p->inst[p->n++];
+        in->model = md;
+        in->atomic = md->whole;
+        memcpy(in->m, mat, sizeof mat);
+        in->chunk = chunk_of(g->x[0], g->y[0]);
+        in->chunk2 = chunk_of(g->x[g->n - 1], g->y[g->n - 1]);
+        p->placed = p->n;
+    }
+    for (k = 0; k < g->n; k++) hide(p, g->x[k], g->y[k], g->z, V3D_LID);
+    for (j = glvl + 1; j <= g->z; j++) {                /* the pole: its column's sides of the listed tiles, ground to the lid's level */
+        const uint8_t *b = v3d_block(m, fx, fy, j);
+        if (!b) continue;
+        for (e = 0; e < 4; e++) {
+            unsigned tile = u16at(b + 2 * e) & 0x3FF;
+            for (k = 0; k < r->nbelow; k++)
+                if (r->below[k] == tile) { hide(p, fx, fy, j, V3D_LEFT + e); break; }
+        }
+    }
+}
+
+/* One tree of a patch: the cell (even ox, oy) and the level z. R_OK, and with commit the instance is added. */
+static int place_tree(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, int ox, int oy,
+                      int z, int commit)
+{
+    const float s = V3D_PED_BLOCKS_PER_UNIT;
+    const g3o_model_t *md = pick_model(r, c, ox, oy, z);
+    float g, t[3], mat[12];
+    int fx, fy, glvl, rc;
+    if (!md) return R_NOMODEL;
+    rc = ground_foot(m, (float)(ox + 1), (float)(oy + 1), z, &g, &fx, &fy, &glvl);
+    if (rc != R_OK) return rc;
+    if (commit) {
+        g3o_inst_t *in = &p->inst[p->n++];
+        t[0] = (float)(ox + 1), t[1] = (float)(oy + 1), t[2] = g - s * md->bbox_min[2];
+        make_matrix(mat, r->yaw * 3.14159265358979f / 180.0f, s, t);
+        in->model = md;
+        in->atomic = md->whole;
+        memcpy(in->m, mat, sizeof mat);
+        in->chunk = in->chunk2 = chunk_of(ox + 1, oy + 1);
+        p->placed = p->n;
+    }
+    return R_OK;
+}
+
+/* The patch in p->queue[0..n): each tree is the first member (in cell order) of a 2x2 cell with at least two
+ * members; pass 1 only checks, pass 2 places. Two patches of different rules in one cell would each put a tree
+ * there: not guarded (tiles of two rules alternating on a diagonal do not occur in the real maps' canopies). */
+static int patch_trees(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, uint32_t n,
+                       int commit, uint32_t *ntrees)
+{
+    uint32_t i, refused = 0;
+    *ntrees = 0;
+    for (i = 0; i < n; i++) {
+        uint32_t id = p->queue[i];
+        int z = (int)(id & 7), x = (int)((id >> 3) & 255), y = (int)(id >> 11), ox = x & ~1, oy = y & ~1, k, cnt = 0, first = -1;
+        for (k = 0; k < 4; k++) {
+            int tx = ox + (k & 1), ty = oy + (k >> 1);
+            if (p->state[cell_id(tx, ty, z)] == 2) { cnt++; if (first < 0) first = k; }
+        }
+        if (cnt < 2 || ox + (first & 1) != x || oy + (first >> 1) != y) continue;
+        (*ntrees)++;
+        if (commit) place_tree(p, m, r, c, ox, oy, z, 1);
+        else {
+            int rc = place_tree(p, m, r, c, ox, oy, z, 0);
+            if (rc != R_OK) { count_reason(p, rc); refused++; }
+        }
+    }
+    return (int)refused;
+}
+
+static void place_patch(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, uint32_t n)
+{
+    uint32_t ntrees, i;
+    int refused = patch_trees(p, m, r, c, n, 0, &ntrees);
+    if (!ntrees) return;
+    if (refused) { p->patch_partial++; return; }
+    if (p->n + ntrees > p->cap) { p->full++; return; }
+    patch_trees(p, m, r, c, n, 1, &ntrees);
+    for (i = 0; i < n; i++) {
+        uint32_t id = p->queue[i];
+        hide(p, (int)((id >> 3) & 255), (int)(id >> 11), (int)(id & 7), V3D_LID);
+    }
+}
+
+int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, const char *style, const g3o_cache_t *c)
+{
+    int x, y, z;
+    if (!p || !p->skip) return 0;
+    memset(p->skip, 0, NCELL);
+    memset(p->state, 0, NCELL);
+    p->n = p->placed = p->road = p->solid = p->offmap = p->noground = p->height = p->nomodel = p->patch_partial = p->full = 0;
+    if (!m || !t || !style || !c) return 0;
+    for (y = 0; y < 256; y++)
+        for (x = 0; x < 256; x++)
+            for (z = 0; z < 8; z++) {
+                int w = floating_word(m, x, y, z);
+                const g3o_tile_rule_t *r;
+                grp_t g;
+                if (w < 0 || p->state[cell_id(x, y, z)]) continue;
+                r = g3o_tile_rule(t, style, w & 0x3FF);
+                if (!r || !floating_ok(m, x, y, z)) continue;
+                if (r->group == G3O_PATCH) {
+                    uint32_t head = 0, tail = 0;
+                    p->queue[tail++] = cell_id(x, y, z);
+                    p->state[cell_id(x, y, z)] = 2;
+                    while (head < tail) {                   /* 4-connected, one level, the same rule */
+                        uint32_t id = p->queue[head++];
+                        int cx = (int)((id >> 3) & 255), cy = (int)(id >> 11), k;
+                        static const int DX[4] = { 1, -1, 0, 0 }, DY[4] = { 0, 0, 1, -1 };
+                        for (k = 0; k < 4; k++) {
+                            int nx = cx + DX[k], ny = cy + DY[k], nw;
+                            if ((unsigned)nx > 255 || (unsigned)ny > 255 || p->state[cell_id(nx, ny, z)]) continue;
+                            nw = floating_lid(m, nx, ny, z);
+                            if (nw < 0 || g3o_tile_rule(t, style, nw & 0x3FF) != r) continue;
+                            p->state[cell_id(nx, ny, z)] = 2;
+                            p->queue[tail++] = cell_id(nx, ny, z);
+                        }
+                    }
+                    place_patch(p, m, r, c, tail);
+                    for (uint32_t i = 0; i < tail; i++) p->state[p->queue[i]] = 3;
+                    continue;
+                }
+                g.n = 1, g.x[0] = x, g.y[0] = y, g.z = z, g.word[0] = (unsigned)w;
+                p->state[cell_id(x, y, z)] = 1;
+                if (r->group == G3O_PAIR) {                 /* the east neighbour of the same tile, else the south one */
+                    static const int PX[2] = { 1, 0 }, PY[2] = { 0, 1 };
+                    for (int k = 0; k < 2; k++) {
+                        int nx = x + PX[k], ny = y + PY[k], nw;
+                        if (nx > 255 || ny > 255 || p->state[cell_id(nx, ny, z)]) continue;
+                        nw = floating_lid(m, nx, ny, z);
+                        if (nw < 0 || (nw & 0x3FF) != (w & 0x3FF)) continue;
+                        p->state[cell_id(nx, ny, z)] = 1;
+                        g.n = 2, g.x[1] = nx, g.y[1] = ny, g.word[1] = (unsigned)nw;
+                        break;
+                    }
+                }
+                place_lamp(p, m, r, c, &g);
+            }
+    return (int)p->n;
+}

@@ -1,0 +1,189 @@
+/* GTA III street props for GTA2's 3D view (mode B): the loader of the props
+ * cache (format v1, written by tools/gta3_xbox_props.py from the user's own
+ * GTA III Xbox disc; the byte layout is in tools/gta3_xbox/cache.py, the
+ * g3props part), the table config/gta2-gta3-props.txt, the placement of the
+ * props on the map's floating lids, and the pose of a loose object's model.
+ * Pure C: no game data here, no drawing (the later tasks draw what this
+ * places).
+ *
+ * The reader checks every count and size against the file and never reads
+ * past it; any error frees all it allocated and returns -1 with a reason that
+ * names the file or the table line. Placement allocates only in
+ * g3o_place_init: g3o_place_map allocates nothing and can be run again on the
+ * same pool whenever the map changes.
+ *
+ * Matrices are 3 rows x 4, row-major, column vectors (the translation is
+ * m[3], m[7], m[11]), as in gta2_cars3d.h. A placed matrix takes a model
+ * point (+X right, +Y forward, +Z up, GTA III units) to the world (blocks;
+ * x east, y south, z up): it scales by V3D_PED_BLOCKS_PER_UNIT and turns
+ * about the vertical, and model +Y is north (world -y), as the cars' matrix
+ * has it, so its determinant is negative (the drawing task sets the winding).
+ *
+ * The map's furniture. A "floating lid" is a block above its column's
+ * ground (the first block from the bottom with a lid and ground type 1..3)
+ * whose four sides are tile 0, with a lid, slope 0 and ground type 0:
+ * the tile is drawn on the lid, at the block level z, its surface at z + 1.
+ * The table names the tiles that are a lamp head or a canopy; placement
+ * replaces those lids by models.
+ *
+ * The table. "tile <style> <tile> <one|pair|patch> <model>[,<model>...]
+ * <lamp|trunk> [at <u> <v>] [pole <u> <v>] [below <tile>[,<tile>...]]
+ * [yaw <deg>]", "object <gta2model> <gta3model> <whole|damaged|falling|
+ * lying|hide>", '#' starts a comment. at and pole are points of the tile
+ * (u right, v down, 0..1 for at; -1..2 for pole: the real pole stands up to
+ * half a block past the lamp tile's edge), before the face's flip and
+ * rotation. A lamp tile needs both, a trunk neither. A list of models is
+ * picked by a hash of the group's first cell (a patch: each tree's cell).
+ */
+#ifndef GTA2_PROPS3D_H
+#define GTA2_PROPS3D_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "gta2_cars3d.h"            /* g3c_texture_t, g3c_sub_t: the same textures.bin and sub-mesh */
+#include "gta2_view3d_map.h"
+
+#define G3O_NAME 24                 /* a model's name, with its NUL */
+#define G3O_MAX_LIGHTS 64
+#define G3O_MAX_ATOMICS 2
+
+/* ---- <name>.g3o ----------------------------------------------------------- */
+
+typedef struct {
+    float pos[3];                   /* model space */
+    uint8_t rgba[4];
+    float corona_size, range;
+    uint32_t flash;
+} g3o_light_t;                      /* 28 bytes, as in the file */
+
+typedef struct {
+    float pos[3], uv[2];
+    uint8_t prelight[4];            /* rgba */
+} g3o_vertex_t;                     /* 24 bytes, as in the file */
+
+typedef struct {
+    uint32_t role;                  /* 0 whole, 1 damaged */
+    uint32_t nverts, nidx, nsub;
+    g3o_vertex_t *verts;
+    uint16_t *idx;                  /* triangle list */
+    g3c_sub_t *subs;
+} g3o_atomic_t;
+
+typedef struct {
+    char name[G3O_NAME];
+    float bbox_min[3], bbox_max[3]; /* the whole atomic's, model space */
+    uint32_t nlights;
+    g3o_light_t *lights;            /* IDE order */
+    uint32_t natomics;              /* 1 or 2 */
+    g3o_atomic_t atomics[G3O_MAX_ATOMICS];
+    int whole, damaged;             /* the atomics' indices by role; damaged -1 when there is none */
+    int shared;                     /* the arrays belong to an earlier model that named the same file */
+} g3o_model_t;
+
+typedef struct {
+    char sha256[65];                /* the disc image's, from index.txt */
+    uint32_t nmodels;               /* in index order */
+    g3o_model_t *models;
+    uint32_t ntextures;
+    g3c_texture_t *textures;
+    uint8_t *tex_blob;              /* textures.bin as read; textures[].data points in */
+} g3o_cache_t;
+
+/* 0 ok, -1 with the reason in why (why may be NULL or n 0). On -1 *c is empty
+ * and nothing is left allocated. */
+int g3o_open(g3o_cache_t *c, const char *dir, char *why, size_t n);
+void g3o_close(g3o_cache_t *c);                     /* frees everything; safe twice */
+const g3o_model_t *g3o_model(const g3o_cache_t *c, const char *name);  /* by index name; NULL if absent */
+
+/* ---- the table ------------------------------------------------------------ */
+
+#define G3O_MAX_MODELS 8            /* models in one rule's list */
+#define G3O_MAX_BELOW 8             /* tiles in one rule's below list */
+
+enum { G3O_ONE, G3O_PAIR, G3O_PATCH };
+enum { G3O_LAMP, G3O_TRUNK };
+
+typedef struct {
+    char style[4];                  /* "wil", "ste", "bil" */
+    int tile;                       /* 0..1022 */
+    int group;                      /* G3O_ONE, G3O_PAIR, G3O_PATCH */
+    int role;                       /* G3O_LAMP, G3O_TRUNK */
+    int nmodels;
+    char models[G3O_MAX_MODELS][G3O_NAME];
+    float at[2], pole[2];           /* lamp only */
+    int nbelow;
+    uint16_t below[G3O_MAX_BELOW];  /* side tiles hidden in the pole's column, lamp only */
+    float yaw;                      /* degrees, added to the fit */
+} g3o_tile_rule_t;
+
+enum { G3O_OBJ_WHOLE, G3O_OBJ_DAMAGED, G3O_OBJ_FALLING, G3O_OBJ_LYING, G3O_OBJ_HIDE };
+
+typedef struct {
+    int gta2model;                  /* the object's GTA2 model id */
+    char model[G3O_NAME];
+    int pose;                       /* G3O_OBJ_* */
+} g3o_obj_rule_t;
+
+typedef struct {
+    uint32_t ntiles, nobjs;
+    g3o_tile_rule_t *tiles;
+    g3o_obj_rule_t *objs;
+} g3o_table_t;
+
+/* 0 ok, -1 with "<path> line N: <what>" in why. On -1 *t is empty. */
+int g3o_table_load(g3o_table_t *t, const char *path, char *why, size_t n);
+void g3o_table_free(g3o_table_t *t);                /* safe twice */
+const g3o_tile_rule_t *g3o_tile_rule(const g3o_table_t *t, const char *style, int tile);   /* NULL if none */
+const g3o_obj_rule_t *g3o_obj_rule(const g3o_table_t *t, int gta2model);                   /* NULL if none */
+
+/* ---- placement ------------------------------------------------------------ */
+
+typedef struct {
+    const g3o_model_t *model;
+    int atomic;                     /* the whole atomic's index */
+    float m[12];                    /* model to world, 3 x 4 row-major */
+    uint16_t chunk, chunk2;         /* the 16x16 chunks (cy * 16 + cx) of the first and the second tile of the group; equal when alone */
+} g3o_inst_t;
+
+typedef struct {
+    g3o_inst_t *inst;
+    uint32_t cap, n;                /* the pool and its fill; n is what g3o_place_map returns */
+    /* why groups were not placed (a group counted once, its first reason; a patch counted as patch_partial when it
+     * has any refused tree, and each refused tree counted by its reason too) */
+    uint32_t placed, road, solid, offmap, noground, height, nomodel, patch_partial, full;
+    uint8_t *skip;                  /* [256*256*8]: bit V3D_* kind of the block (x, y, z) is hidden */
+    uint8_t *state;                 /* scratch of g3o_place_map */
+    uint32_t *queue;                /* scratch of g3o_place_map */
+} g3o_place_t;
+
+/* The pool and its scratch, all allocated here: 0 ok, -1 out of memory (nothing kept). */
+int g3o_place_init(g3o_place_t *p, uint32_t max_instances);
+void g3o_place_free(g3o_place_t *p);                /* safe twice */
+/* Places the table's props on the map's floating lids, from scratch: the
+ * instances, the skips and the counts are rebuilt, so it is run again after
+ * the map changes. Returns the instance count (also p->n). style is the
+ * map's style name ("wil", "ste", "bil"); NULL, or any argument NULL, places
+ * nothing. A full pool counts p->full and places nothing more. */
+int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, const char *style, const g3o_cache_t *c);
+/* The callback of v3d_chunk_faces_skip: p is the g3o_place_t. */
+int g3o_skip(void *p, int x, int y, int z, int kind);
+
+/* ---- a loose object's model ------------------------------------------------ */
+
+typedef struct {
+    const g3o_model_t *model;       /* NULL when hide */
+    int atomic;                     /* the atomic to draw */
+    float tilt;                     /* radians about the axis perpendicular to the sprite's heading (horizontal),
+                                     * the model's top falling toward the heading; 0 upright */
+    int hide;                       /* draw nothing, and skip the card too */
+} g3o_pose_t;
+
+/* 1 with *out set; 0 when the table has no rule for gta2model, or its model
+ * is not in the cache (hide needs no model): the card stays. whole and damaged
+ * give that atomic (the whole one when there is no damaged one), tilt 0;
+ * lying is the whole atomic tilted 90 degrees; falling 90 degrees * fall
+ * (clamped to 0..1). */
+int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, float fall, g3o_pose_t *out);
+
+#endif

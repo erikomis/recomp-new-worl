@@ -115,11 +115,16 @@ int v3d_ground_z(const v3d_dmap_t *m, float x, float y, float z, float *out) {
 
 enum { L, R, T, B };                                    /* a block's side words, in the file's order; kind = 1 + this */
 
-typedef struct { v3d_face_t *out; size_t cap, n; } fctx;
+typedef struct {
+    v3d_face_t *out; size_t cap, n;
+    int (*skip)(void *ctx, int x, int y, int z, int kind); void *sctx;   /* a face the callback refuses is not emitted */
+    int bx, by, bz;                                     /* the block being made */
+} fctx;
 
 static int has_tile(unsigned w) { unsigned t = w & 0x3FF; return t != 0 && t != 1023; }  /* 0 none, 1023 the dummy */
 
 static void emit(fctx *c, const float p[4][3], const float uv[4][2], unsigned word, int kind) {
+    if (c->skip && c->skip(c->sctx, c->bx, c->by, c->bz, kind)) return;
     if (c->n < c->cap) {
         v3d_face_t *f = &c->out[c->n];
         memcpy(f->p, p, sizeof f->p);
@@ -270,6 +275,7 @@ static void orient(float p[4][3], float uv[4][2], float tx, float ty) {
 
 /* The block's own faces. */
 static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
+    c->bx = x, c->by = y, c->bz = z;
     unsigned s[4] = { rd16(blk), rd16(blk + 2), rd16(blk + 4), rd16(blk + 6) };
     unsigned lid = rd16(blk + 8);
     int code = blk[11] >> 2;                            /* slope_type bits 2-7 */
@@ -402,8 +408,9 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
     box_sides(c, s, fx, fy, fz, x0, x1, y0, y1);
 }
 
-size_t v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap) {
-    fctx c = { out, out ? cap : 0, 0 };
+size_t v3d_chunk_faces_skip(const v3d_dmap_t *m, int cx, int cy, int (*skip)(void *ctx, int x, int y, int z, int kind),
+                            void *sctx, v3d_face_t *out, size_t cap) {
+    fctx c = { .out = out, .cap = out ? cap : 0, .skip = skip, .sctx = sctx };
     if (!m || (unsigned)cx > 15 || (unsigned)cy > 15) return 0;
     for (int y = cy * V3D_CHUNK; y < (cy + 1) * V3D_CHUNK; y++)
         for (int x = cx * V3D_CHUNK; x < (cx + 1) * V3D_CHUNK; x++)
@@ -412,6 +419,10 @@ size_t v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, siz
                 if (b) block_faces(&c, x, y, z, b);
             }
     return c.n;
+}
+
+size_t v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap) {
+    return v3d_chunk_faces_skip(m, cx, cy, NULL, NULL, out, cap);
 }
 
 /* ---- the chunk's hash, and the camera's collision ---- */

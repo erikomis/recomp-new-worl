@@ -165,6 +165,7 @@ if(APPLE)
             src/macos/gta2_cars3d.c
             src/macos/gta2_g3tex.c
             src/macos/gta2_peds3d.c
+            src/macos/gta2_props3d.c
             src/macos/gta2_fx3d.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
@@ -323,6 +324,20 @@ if(APPLE)
                 "${CMAKE_SOURCE_DIR}/tools/gta3_xbox/pednames.txt")
             set_tests_properties(gta2_peds3d_fixture_write PROPERTIES FIXTURES_SETUP peds3d_fixture)
             set_tests_properties(gta2_peds3d PROPERTIES FIXTURES_REQUIRED peds3d_fixture
+                ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
+            # GTA III street props for GTA2's 3D view: the props cache loader, the table, the placement on the map's floating lids
+            # and the loose objects' pose. Pure C, under ASan/UBSan; the fixture cache is written into the build dir first.
+            add_executable(gta2_props3d_test tests/gta2_props3d_test.c src/macos/gta2_props3d.c src/macos/gta2_g3tex.c
+                src/macos/gta2_view3d_map.c)
+            target_include_directories(gta2_props3d_test PRIVATE src/macos)
+            target_compile_options(gta2_props3d_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_props3d_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_props3d_test PRIVATE m)
+            add_test(NAME gta2_props3d_fixture_write COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_props.py" fixture "${CMAKE_BINARY_DIR}/props3d-fixture")
+            add_test(NAME gta2_props3d COMMAND gta2_props3d_test "${CMAKE_BINARY_DIR}/props3d-fixture")
+            set_tests_properties(gta2_props3d_fixture_write PROPERTIES FIXTURES_SETUP props3d_fixture)
+            set_tests_properties(gta2_props3d PROPERTIES FIXTURES_REQUIRED props3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # GTA III cars in GTA2's 3D view: the per-car maths and the map's slope and ground helpers. Pure C, under ASan/UBSan.
             add_executable(gta2_view3d_carfit_test tests/gta2_view3d_carfit_test.c src/macos/gta2_view3d_carfit.c
