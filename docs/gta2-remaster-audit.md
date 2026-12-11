@@ -3952,7 +3952,21 @@ carro desde as caixas do modo A. **A pasta de carros precisa ser convertida
 de novo:** `tools/gta3_xbox_cars.py convert` agora grava também `shad_car` e
 `shad_ped` (de `models/particle.txd`, pelo nome; o formato não muda). Uma
 pasta antiga não tem as duas: o jogo escreve uma vez `[3d] cars: convert
-again for GTA III shadows` e o retângulo de hoje fica.
+again for GTA III shadows` e o retângulo de hoje fica. O resumo do conversor
+diz `shadows: shad_car, shad_ped from particle.txd`, ou qual das duas falta no
+`particle.txd` do disco; nesse caso converter de novo não adianta, e a linha
+do jogo avisa isso.
+
+**No chão.** O retângulo da sombra é cortado nas linhas dos blocos do mapa, e
+cada pedaço fica no chão do seu próprio bloco (`v3d_ground_z`) mais 0,01. O
+chão de um bloco é um plano (plano ou rampa dos códigos 1 a 44), então a
+sombra inteira fica no chão, não só os cantos: no alto e no pé de uma rampa
+ela dobra junto com o chão, sem afundar nem flutuar, e num degrau entre dois
+níveis ela também faz o degrau. Um pedaço sobre um bloco sem chão até dois
+níveis abaixo fica de fora sozinho; o resto da sombra fica. O meio-fio do
+GTA 2 é desenho de tile, não altura: não há o que seguir ali. (Antes, uma
+sombra só, um plano pelos quatro cantos, afundava cerca de 0,25 bloco no alto
+de uma rampa de 45 graus e flutuava o mesmo no pé.)
 
 **Como foi medido.**
 - A margem do carro: em `shad_car` (32x32) o alfa é pelo menos metade do pico
@@ -3978,30 +3992,76 @@ again for GTA III shadows` e o retângulo de hoje fica.
 - "3D effects" desligado e ligado no meio do jogo: com `sprites` só o
   retângulo (e nenhuma sombra de pessoa), com `gta3` só a mancha; nunca as
   duas juntas (capturas em `work/s1/toggle/`).
-- Taxa, `--fps 120`, média (janela mais baixa de 5 s), três execuções por
-  opção alternando a ordem, primeira janela descartada (`work/s1/fps.sh`):
+- Conferido de novo no build final (sombra cortada nas linhas dos blocos):
+  caminhada 1037, direção 1483 e fogo 1661 ticks, 0 diferentes, nas duas
+  opções; `leaks` 419 / 20048 nele e no programa instalado sem sombras;
+  "3D effects" desligado e ligado com a van na rampa: só o retângulo, depois
+  só a mancha (`work/s1/fix/toggle/`); a pasta antiga na mesma rampa: o
+  retângulo e a linha uma vez (`work/s1/fix/old-cache/`).
+- Rampa: uma van subindo a rampa de 2 blocos de wil em (177-178, 137-138),
+  do pé (x 177) por cima do alto (x 179) até o patamar na altura 3; a sombra
+  segue os degraus e passa inteira do alto da rampa para o patamar, sem corte
+  (`work/s1/fix/ramp/`). Testes de unidade: alto e pé de rampa de 45 graus e
+  de 2 blocos, sombras giradas sobre quatro blocos e um degrau, com cada
+  canto, meio de lado e centro de cada triângulo no chão mais 0,01. Contra o
+  comportamento antigo (um plano pelos quatro cantos) o mesmo teste falha em
+  86 verificações.
+- Taxa só das sombras, `--fps 120`, média (janela mais baixa de 5 s), um só
+  programa com `cars3d`, `peds3d` e `fx3d` em `gta3` nas duas colunas (o fogo
+  e a fumaça do GTA III nas duas): a pasta de carros com `shad_car` e
+  `shad_ped` (sombras) contra uma cópia com os dois nomes trocados (o
+  retângulo, o caminho de uma pasta antiga; o log confirmou uma vez por
+  execução). Três execuções por opção alternando a ordem, primeira janela
+  descartada (`work/s1/fix/fps-shadows.sh`):
 
-  | Cidade | Resolução | gta3 | sprites |
-  |---|---|---|---|
-  | wil, direção | 1080p | 94,8 (69,8) / 87,2 (76,6) / 90,7 (82,6) | 104,4 (80,2) / 93,4 (79,6) / 108,9 (89,8) |
-  | wil, direção | 4K | 78,6 (62,8) / 83,2 (64,6) / 93,6 (85,8) | 86,2 (64,8) / 101,5 (88,2) / 94,9 (88,4) |
-  | ste | 1080p | 109,7 (106,6) / 112,9 (93,6) / 116,5 (106,8) | 102,8 (78,2) / 113,1 (94,8) / 103,2 (80,6) |
-  | ste | 4K | 93,0 (73,2) / 103,0 (80,8) / 90,8 (66,8) | 82,6 (72,2) / 117,8 (116,4) / 77,0 (73,4) |
+  | Cidade | Resolução | sombras | retângulo | GPU ms por flip, médias |
+  |---|---|---|---|---|
+  | wil, direção | 1080p | 115,0 (107,0) / 115,0 (107,0) / 114,8 (107,4) | 115,2 (107,8) / 115,0 (107,6) / 114,8 (107,4) | 1,72 / 1,97 |
+  | wil, direção | 4K | 110,3 (104,2) / 113,0 (104,4) / 113,3 (104,8) | 102,6 (64,4) / 110,7 (104,6) / 113,2 (104,6) | 3,17 / 3,38 |
+  | ste | 1080p | 119,7 (119,0) / 119,4 (118,4) / 104,8 (94,6) | 119,6 (118,6) / 119,6 (118,6) / 119,3 (118,6) | 2,15 / 1,99 |
+  | ste | 4K | 100,0 (82,8) / 113,7 (108,2) / 100,5 (82,8) | 89,3 (73,8) / 109,5 (82,8) / 101,2 (61,4) | 2,92 / 3,17 |
 
-  **Ressalva:** as execuções foram ruidosas (máquina compartilhada, carga
-  média cerca de 3,5; a direção de wil a 1080p deu 87 a 109 onde sessões
-  anteriores deram 115). A variação entre execuções da mesma opção (até 40
-  quadros por segundo a 4K em ste) é do tamanho da diferença entre as
-  opções, e a diferença vai nos dois sentidos (ste a favor das sombras, wil
-  a favor do retângulo em 4 a 14 nas médias). Não dá para afirmar nem
-  descartar um custo; o trabalho de GPU são 30 a 60 quadrados com textura
-  por quadro. Não medido com a máquina ociosa, a 60 fps nem a 1440p.
+  Sete dos doze pares ficam a 0,7 quadro por segundo um do outro, quatro dão
+  mais com as sombras (2,3 a 10,7) e um dá menos (ste 1080p, execução 3, 14,5
+  a menos, por uma janela em 94). O tempo de GPU por flip é menor com as
+  sombras em três das quatro linhas e maior em uma, tudo dentro da variação
+  das execuções. Não aparece custo das sombras nesta medição; um custo de
+  poucos quadros por segundo a 4K em ste, onde as execuções de uma mesma
+  opção variam 14 a 20, não pode ser descartado. Máquina compartilhada, mais
+  calma que na primeira tabela: carga média 2,7 a 4,5 no início das
+  execuções; o slot da máquina deixou de fora outros builds e jogos, mas
+  outros apps (um processo do sistema a cerca de 70% de um núcleo, o window
+  server, um navegador, o editor) usavam CPU; a direção de wil a 1080p deu
+  115, como em sessões anteriores. Não medido com a máquina ociosa, a 60 fps
+  nem a 1440p.
+- A primeira medição (`work/s1/fps.sh`, antes das correções, carga média
+  cerca de 3,5) comparou `fx3d=gta3` com `fx3d=sprites`. Isso liga e desliga
+  todo o "3D effects" (fumaça, fogo e explosões do GTA III também), não só as
+  sombras, então as diferenças dela não podem ser postas nas sombras:
+
+  | Cidade | Resolução | gta3 | sprites | GPU ms por flip, médias |
+  |---|---|---|---|---|
+  | wil, direção | 1080p | 94,8 (69,8) / 87,2 (76,6) / 90,7 (82,6) | 104,4 (80,2) / 93,4 (79,6) / 108,9 (89,8) | 1,85 / 1,76 |
+  | wil, direção | 4K | 78,6 (62,8) / 83,2 (64,6) / 93,6 (85,8) | 86,2 (64,8) / 101,5 (88,2) / 94,9 (88,4) | 3,35 / 3,37 |
+  | ste | 1080p | 109,7 (106,6) / 112,9 (93,6) / 116,5 (106,8) | 102,8 (78,2) / 113,1 (94,8) / 103,2 (80,6) | 1,98 / 2,06 |
+  | ste | 4K | 93,0 (73,2) / 103,0 (80,8) / 90,8 (66,8) | 82,6 (72,2) / 117,8 (116,4) / 77,0 (73,4) | 3,14 / 3,28 |
+
+  Em wil os sprites deram mais nos seis pares (1,3 a 18,3 a mais), 11,3
+  quadros por segundo a mais nas médias a 1080p (90,9 contra 102,2) e 9,1 a
+  4K (85,1 contra 94,2), e toda janela mais baixa a 1080p foi menor com
+  `gta3`; em ste `gta3` deu mais em quatro dos seis pares. O tempo de GPU por
+  flip foi igual dentro do ruído, então a diferença de wil, se não for ruído,
+  foi de CPU ou de ritmo dos quadros. A tabela só das sombras, acima, não
+  mostra essa diferença.
 
 **Limites, como escritos em docs/macos.md:** sem sombra de prédios; sem
 deslocamento por sol (a sombra fica reta embaixo, o GTA 2 não tem sol e a do
 GTA III inclina para longe do dele); força fixa do meio-dia (sem noite nem
 tempo, o GTA 2 não tem relógio); nada para objetos de rua, postes ou peças
-voando; uma pessoa jogada ou caindo só tem sombra enquanto é modelo; carro
-em rampa ou em salto só coberto por teste de unidade, sem captura (nenhum foi
-alcançado); margem e tamanho da pessoa ajustados a olho contra as capturas.
-(`work/s1/`, evidência local, não versionada.)
+voando; uma pessoa jogada ou caindo só tem sombra enquanto é modelo; a
+sombra de uma pessoa é fraca no asfalto escuro (pico de alfa 196 de
+`shad_ped` vezes 150/255, cerca de 0,45 no meio, num quadrado de 0,2 bloco:
+a força do meio-dia do GTA III); carro em salto só coberto por teste de
+unidade, sem captura (nenhum foi alcançado); margem e tamanho da pessoa
+ajustados a olho contra as capturas. (`work/s1/` e `work/s1/fix/`, evidência
+local, não versionada.)

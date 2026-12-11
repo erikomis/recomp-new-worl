@@ -1463,59 +1463,107 @@ hard black rectangle the 3D view drew under every car since mode A's boxes.
   convert` now also stores `shad_car` and `shad_ped` (from
   `models/particle.txd`, by name; the cache's format does not change). A cache
   made before has neither: the game logs `[3d] cars: convert again for GTA III
-  shadows` once and keeps today's rectangle, nothing is lost.
+  shadows` once and keeps today's rectangle, nothing is lost. The converter's
+  summary says `shadows: shad_car, shad_ped from particle.txd`, or which of
+  them the disc's `particle.txd` lacks; then converting again cannot help, and
+  the game's line says so.
 - **Where they lie.** A car's quad is its model's box (bounding box times the
   fit scale) plus `V3D_SHADOW_CAR_MARGIN` (0.07 block: shad_car is at least
   half opaque across 0.89 of its quad, so the quad is the body over 0.89 plus
   0.04 block of the soft rim), turned with the car. A person's is a square
   of `V3D_SHADOW_PED` (0.20 block: the 79 ped models are 0.73 GTA III units
   wide at the median, 0.138 block, over the 0.7 of shad_ped that is at least
-  half opaque). Each corner is put on the map's ground at its own x, y
-  (`v3d_ground_z`) plus 0.01, so the quad follows a ramp and a kerb; it is
-  drawn depth tested and not written, after the opaque models, with the
-  texture's alpha times 150/255 times the sprite's fade times the city's fog.
-- **A car in the air** keeps its shadow on the ground under it; with no ground
-  within two levels below there is none (and no rectangle: a model car never
-  has both).
+  half opaque). The rectangle is cut along the map's block lines and each
+  piece is laid on its own block's ground (`v3d_ground_z`) plus 0.01. A
+  block's ground is one plane (flat, or a slope of codes 1-44), so the whole
+  shadow lies on the ground, not only its corners: across a ramp's crest or
+  foot it bends with the ground instead of sinking into it or floating over
+  it, and at a step between two levels it steps. Unit tests pin a 45-degree
+  crest and foot, a 2-block slope's crest and foot, turned shadows over four
+  blocks and a step (every triangle's corners, side middles and centre at the
+  ground plus 0.01). A capture shows a van driving up wil's 2-block ramp at
+  (177-178, 137-138), from the foot over the crest. GTA2's kerbs are tile art,
+  not height, so there is nothing there to follow. It is drawn depth tested
+  and not written, after the opaque models, with the texture's alpha times
+  150/255 times the sprite's fade times the city's fog.
+- **A car in the air** keeps its shadow on the ground under it. The parts over
+  a block with no ground within two levels below have none, and the rest
+  stays: a car along a pavement's edge over water keeps the part over the
+  pavement. With no ground under any of it there is no shadow (and no
+  rectangle: a model car never has both).
 - **Unchanged:** `fx3d=sprites`, a car drawn as a box (`cars3d=boxes`), a
   person who is a sprite, a missing map or a cache without the textures keep
   today's drawing; toggling "3D effects" mid-game switches between the two
   (checked with captures, never both together). The logic is untouched: walk
   (1037 ticks), drive (1483) and fire (1661 and 1712) differ in 0 ticks from
   the 3D-off runs for `gta3` and `sprites`; `leaks` 419 blocks / 20048 bytes,
-  the same as the build without them.
-- **The rate.** `--fps 120`, frames a second, mean (lowest 5 s window), `fx3d=gta3`
-  (shadows) against `sprites` (rectangle), both with `cars3d=gta3` and
-  `peds3d=gta3`, three runs each alternating the order, the first window left
-  out (`work/s1/fps.sh`, local evidence, not committed; wil is
-  `classic-driving`'s drive, ste `city-ste`'s walk):
+  the same as the build without them. Both checked again on the final build
+  (the shadow cut along the block lines): walk 1037, drive 1483 and fire 1661
+  ticks, 0 differ, both options; `leaks` 419 / 20048 for it and for the
+  installed build without shadows; "3D effects" off and on again with the
+  van on the ramp showed only the rectangle, then only the blob, and an old
+  cache on the same ramp the rectangle and its line once.
+- **The rate, the shadows alone.** `--fps 120`, frames a second, mean
+  (lowest 5 s window), one binary with `cars3d=gta3`, `peds3d=gta3` and
+  `fx3d=gta3` in both columns, so GTA III's fire and smoke are drawn in both:
+  the cars' cache with `shad_car` and `shad_ped` (shadows) against a copy of
+  it with the two texture names changed (the rectangle: the path an old cache
+  takes, which the log confirmed once per run). Three runs each, alternating
+  the order, the first window left out (`work/s1/fix/fps-shadows.sh`, local
+  evidence, not committed; wil is `classic-driving`'s drive, ste `city-ste`'s
+  walk). Measured on the fix wave's build, after the shadow was cut along the
+  block lines:
 
-  | City | Res | gta3, runs 1 / 2 / 3 | sprites, runs 1 / 2 / 3 |
-  |---|---|---|---|
-  | wil drive | 1080p | 94.8 (69.8) / 87.2 (76.6) / 90.7 (82.6) | 104.4 (80.2) / 93.4 (79.6) / 108.9 (89.8) |
-  | wil drive | 4K | 78.6 (62.8) / 83.2 (64.6) / 93.6 (85.8) | 86.2 (64.8) / 101.5 (88.2) / 94.9 (88.4) |
-  | ste | 1080p | 109.7 (106.6) / 112.9 (93.6) / 116.5 (106.8) | 102.8 (78.2) / 113.1 (94.8) / 103.2 (80.6) |
-  | ste | 4K | 93.0 (73.2) / 103.0 (80.8) / 90.8 (66.8) | 82.6 (72.2) / 117.8 (116.4) / 77.0 (73.4) |
+  | City | Res | shadows, runs 1 / 2 / 3 | rectangle, runs 1 / 2 / 3 | GPU ms a flip, means |
+  |---|---|---|---|---|
+  | wil drive | 1080p | 115.0 (107.0) / 115.0 (107.0) / 114.8 (107.4) | 115.2 (107.8) / 115.0 (107.6) / 114.8 (107.4) | 1.72 / 1.97 |
+  | wil drive | 4K | 110.3 (104.2) / 113.0 (104.4) / 113.3 (104.8) | 102.6 (64.4) / 110.7 (104.6) / 113.2 (104.6) | 3.17 / 3.38 |
+  | ste | 1080p | 119.7 (119.0) / 119.4 (118.4) / 104.8 (94.6) | 119.6 (118.6) / 119.6 (118.6) / 119.3 (118.6) | 2.15 / 1.99 |
+  | ste | 4K | 100.0 (82.8) / 113.7 (108.2) / 100.5 (82.8) | 89.3 (73.8) / 109.5 (82.8) / 101.2 (61.4) | 2.92 / 3.17 |
 
-  These runs were noisy: the machine was shared (load average about 3.5) and
-  wil's 1080p drive read 87-109 where earlier sessions read 115, so the table
-  is not comparable to the older ones. Within it the spread between runs of
-  one option (up to 40 frames a second at 4K in ste) is as large as the gap
-  between options and the gap goes both ways (ste favours the shadows, wil
-  the rectangle by 4 to 14 on the means), so no cost of the shadows can be
-  claimed or ruled out from these runs: their GPU work is 30 to 60 small
-  textured quads a frame. Not measured with an idle machine, at 60 fps or at
-  1440p.
+  Seven of the twelve pairs are within 0.7 frames a second of each other,
+  four read higher with the shadows (by 2.3 to 10.7) and one lower (ste
+  1080p run 3, by 14.5, from one window at 94). The GPU time a flip is lower
+  with the shadows in three of the four rows and higher in one, all within
+  the runs' spread. So no cost of the shadows shows at this resolution of
+  measurement; a cost of a few frames a second at 4K in ste, where runs of
+  one option spread by 14 to 20, cannot be ruled out. The machine was shared
+  but quieter than for the first table: load average 2.7 to 4.5 at the runs'
+  starts; the machine slot kept other builds and game runs out, while other
+  apps (a system process at about 70% of one core, the window server, a
+  browser, the editor) used the CPU; wil's 1080p drive read 115 as in earlier
+  sessions. Not measured on an idle machine, at 60 fps or at 1440p.
+- **The first measurement, "3D effects" on against off.** The first table
+  (`work/s1/fps.sh`, before the fix wave, load average about 3.5) compared
+  `fx3d=gta3` with `fx3d=sprites`. That switches all of "3D effects" (GTA
+  III's smoke, fire and explosions and their per-frame work too), not the
+  shadows alone, so its gaps cannot be put on the shadows:
+
+  | City | Res | gta3, runs 1 / 2 / 3 | sprites, runs 1 / 2 / 3 | GPU ms a flip, means |
+  |---|---|---|---|---|
+  | wil drive | 1080p | 94.8 (69.8) / 87.2 (76.6) / 90.7 (82.6) | 104.4 (80.2) / 93.4 (79.6) / 108.9 (89.8) | 1.85 / 1.76 |
+  | wil drive | 4K | 78.6 (62.8) / 83.2 (64.6) / 93.6 (85.8) | 86.2 (64.8) / 101.5 (88.2) / 94.9 (88.4) | 3.35 / 3.37 |
+  | ste | 1080p | 109.7 (106.6) / 112.9 (93.6) / 116.5 (106.8) | 102.8 (78.2) / 113.1 (94.8) / 103.2 (80.6) | 1.98 / 2.06 |
+  | ste | 4K | 93.0 (73.2) / 103.0 (80.8) / 90.8 (66.8) | 82.6 (72.2) / 117.8 (116.4) / 77.0 (73.4) | 3.14 / 3.28 |
+
+  In wil the sprites read higher in all six pairs (by 1.3 to 18.3), by 11.3
+  frames a second on the means at 1080p (90.9 against 102.2) and 9.1 at 4K
+  (85.1 against 94.2), and every 1080p lowest window was lower with `gta3`;
+  in ste `gta3` read higher in four of the six pairs. The GPU time a flip was
+  the same within noise, so wil's gap, if not noise, was CPU or frame pacing.
+  The shadows-alone table above does not show that gap.
 - **Limits.** No shadows of buildings (nothing falls on the streets), no sun
   offset (a car's and a person's shadow lie straight under them: GTA2 has no
   sun, and GTA III's ped shadow leans away from its sun), a fixed strength
   (GTA III's midday 150/255: no night or weather change, GTA2 has no clock),
   no shadows for street objects, lamp posts or flying parts, a person thrown
   or falling has one only while drawn as a model (the thrown states are
-  sprites), and a car on a slope or in a jump was covered by unit tests but
-  not captured (none was reached). The margin and the person's size were fitted by eye
-  against captures (a van's rim showed 1-2 pixels past the body), with no
-  GTA III picture beside them.
+  sprites), a person's shadow is faint on dark asphalt (shad_ped's peak alpha
+  196 times 150/255, about 0.45 at its middle on a 0.2-block square: GTA III's
+  midday strength), and a car in a jump was covered by unit tests but not
+  captured (none was reached). The margin and the person's size were fitted
+  by eye against captures (a van's rim showed 1-2 pixels past the body), with
+  no GTA III picture beside them.
 
 **Known limits.**
 - People stand upright as flat cards showing their top-down art (a walking
