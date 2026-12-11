@@ -198,16 +198,17 @@ def weapons_dff():
     frames = [frame("Group01", -1), frame("testgun", 0, pos=(5, 0, 0)),
               frame("testgun_l0", 1, pos=(0.01, 0, 0)), frame("testgun_l1", 1)]
     gun = geometry([(0, 0, 0), (0, 0.5, 0), (0, 0, 0.25)], [(0, 1, 2, 0)],
-                   [rwt.material((255, 255, 255, 255), "gentex")])
+                   [rwt.material((255, 255, 255, 255), "misctex")])      # only models/misc.txd holds it
     low = geometry([(0, -9, -9), (0, 9, -9), (0, 0, 9)], [(0, 1, 2, 0)], [rwt.material((255, 255, 255, 255))])
     return rwt.clump(frames, [gun, low], [(2, 0), (3, 1)])
 
 
 def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", "coronastar", "shad_car", "shad_ped"),
-                   weapons=True):
+                   weapons=True, misc=True):
     """The hand-built disc. extra_cars: more ide car lines; damaged: a model
     whose .dff in the archive overruns its clump; particle: the textures of
-    models/particle.txd (None: no such file); weapons: models/Generic/weapons.dff."""
+    models/particle.txd (None: no such file); weapons: models/Generic/weapons.dff;
+    misc: models/misc.txd, the weapons' textures."""
     entries = [("testcar.dff", disct.xbox_entry(testcar_dff())),
                ("testcar.txd", tex_dict([("bodytex", "bc1"), ("unused", "bc1")])),
                ("wheels.txd", tex_dict([("wheeltex", "bc1")]))]
@@ -221,6 +222,8 @@ def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", 
     files = {} if particle is None else {"models/particle.txd": tex_dict([(n, "bc1") for n in particle])}
     if weapons:
         files["models/Generic/weapons.dff"] = weapons_dff()
+    if misc:
+        files["models/misc.txd"] = tex_dict([("misctex", "bc1"), ("unusedmisc", "bc1")])
     build_disc(path, {
         **files,
         "data/default.ide": DEFAULT_IDE.replace("{extra}", extra).encode(),
@@ -500,7 +503,7 @@ class Convert(unittest.TestCase):
         r = run_tool("convert", iso, out)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
-        self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 6 textures; skipped: testboat (boat), "
+        self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 7 textures; skipped: testboat (boat), "
                                    "ghostcar (no ghostcar.dff in gta3.img)\n"
                                    "env map: Reflection01 from particle.txd\n"
                                    "fx textures: smoke 0, fire 0, explosion 0, flame 0; not in particle.txd: "
@@ -518,8 +521,9 @@ class Convert(unittest.TestCase):
         self.assertEqual((c.cars, c.wheels), ([("testcar", "testcar.g3m")], [("wheel_test", "wheel_test.g3m")]))
         self.assertEqual(c.weapons, [("testgun", "weapon_testgun.g3m")])
         names = [t.name for t in c.textures]
-        # "unused" is not stored; of particle.txd only the env map and the two blob shadows.
-        self.assertEqual(sorted(names), ["Reflection01", "bodytex", "gentex", "shad_car", "shad_ped", "wheeltex"])
+        # "unused" and misc.txd's "unusedmisc" are not stored; of particle.txd only the env map and the two blob shadows.
+        self.assertEqual(sorted(names), ["Reflection01", "bodytex", "gentex", "misctex", "shad_car", "shad_ped",
+                                       "wheeltex"])
         tex = {t.name: t for t in c.textures}
         self.assertEqual((tex["bodytex"].format, tex["bodytex"].w, tex["bodytex"].mips),
                          (cache.FORMATS["BC1"], 4, [bytes([7]) * 8]))
@@ -574,12 +578,12 @@ class Convert(unittest.TestCase):
         self.assertEqual(w.parts[0].subs, [cache.SubMesh(0, 3, names.index("wheeltex"), 0, 1, (255, 255, 255, 255))])
         self.assertEqual((w.wheel_name, w.wheel_points, w.colpairs), ("", [], []))
 
-        # The weapon: its _l0 atomic alone, at the identity (its frames' offsets dropped), with generic.txd's texture.
+        # The weapon: its _l0 atomic alone, at the identity (its frames' offsets dropped), with its texture from models/misc.txd (after generic.txd).
         g = c.models["weapon_testgun.g3m"]
         self.assertEqual([p.name for p in g.parts], ["testgun_l0"])
         self.assertEqual(g.parts[0].matrix, (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0))
         self.assertEqual((g.bbox_min, g.bbox_max), ((0, 0, 0), (0, 0.5, 0.25)))
-        self.assertEqual(g.parts[0].subs, [cache.SubMesh(0, 3, names.index("gentex"), 0, 0, (255, 255, 255, 255))])
+        self.assertEqual(g.parts[0].subs, [cache.SubMesh(0, 3, names.index("misctex"), 0, 0, (255, 255, 255, 255))])
         self.assertEqual((g.wheel_name, g.wheel_points, g.fx_points, g.people_points, g.colpairs),
                          ("", [], [], [], []))
 
@@ -618,6 +622,26 @@ class Convert(unittest.TestCase):
         self.assertEqual(cache.read(out).weapons, [])
         self.assertFalse(any(p.name.startswith("weapon_") for p in out.iterdir()))
 
+    def test_weapon_textures_need_misc_txd(self):
+        # The weapons' own textures are in models/misc.txd: found there, and said so when it is absent.
+        for misc in (True, False):
+            iso = self.dir / "m.iso"
+            synthetic_disc(iso, misc=misc)
+            out = self.dir / "cars-misc"
+            r = run_tool("convert", iso, out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            c = cache.read(out)
+            gun = c.models["weapon_testgun.g3m"].parts[0].subs[0]
+            names = [t.name for t in c.textures]
+            if misc:
+                self.assertEqual(names[gun.tex], "misctex")
+                self.assertNotIn("unusedmisc", names)
+                self.assertNotIn("testgun: misctex", r.stdout)
+            else:
+                self.assertEqual(gun.tex, NONE)
+                self.assertNotIn("misctex", names)
+                self.assertIn("textures not found (drawn untextured): testcar: missingtex; testgun: misctex\n", r.stdout)
+
     def test_synthetic_fx(self):
         iso = self.dir / "f.iso"
         synthetic_disc(iso, particle=("Reflection01", "smokeII_2", "smokeII_1", "flame1", "explo01", "flame01",
@@ -645,7 +669,7 @@ class Convert(unittest.TestCase):
             self.assertIn("\nshadows: none%s; the 3D view keeps the dark rectangle\n"
                           % (" (no models/particle.txd)" if particle is None else "; not in particle.txd: shad_car, shad_ped"),
                           r.stdout)
-            self.assertIn("converted 1 cars, 1 wheels, 3 textures;", r.stdout)
+            self.assertIn("converted 1 cars, 1 wheels, 4 textures;", r.stdout)
             self.assertNotIn("Reflection01", [t.name for t in cache.read(out).textures])
 
     def test_shadows_absent(self):
