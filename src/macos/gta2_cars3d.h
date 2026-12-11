@@ -169,4 +169,10 @@ int g3c_pick_colour(const g3c_model_t *m, const uint8_t rgb[3], uint8_t prim[3],
 void g3c_wheels(float *spin, float *steer, float speed_blocks_s, float yaw_rate_rad_s,
                 float wheel_radius, float dt);
 
+/* One .g3m v1 on its own (the marks cache uses the cars' model format): 0 ok, -1 with the
+ * reason in why; on -1 *m is empty and nothing is left allocated. ntextures is the
+ * count of the textures.bin its sub-meshes index. g3c_model_free is safe on an empty model. */
+int g3c_model_load(g3c_model_t *m, const char *dir, const char *file, uint32_t ntextures, char *why, size_t n);
+void g3c_model_free(g3c_model_t *m);
+
 #endif

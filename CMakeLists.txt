@@ -382,6 +382,20 @@ if(APPLE)
             set_tests_properties(gta2_props3d_fixture_write PROPERTIES FIXTURES_SETUP props3d_fixture)
             set_tests_properties(gta2_props3d PROPERTIES FIXTURES_REQUIRED props3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
+            # GTA III mission marks and radar textures for GTA2's 3D view: the marks cache loader. Pure C, under ASan/UBSan;
+            # the fixture cache is written into the build dir first.
+            add_executable(gta2_marks3d_test tests/gta2_marks3d_test.c src/macos/gta2_marks3d.c src/macos/gta2_cars3d.c
+                src/macos/gta2_g3tex.c)
+            target_include_directories(gta2_marks3d_test PRIVATE src/macos)
+            target_compile_options(gta2_marks3d_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_marks3d_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_marks3d_test PRIVATE m)
+            add_test(NAME gta2_marks3d_fixture_write COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_marks.py" fixture "${CMAKE_BINARY_DIR}/marks3d-fixture")
+            add_test(NAME gta2_marks3d COMMAND gta2_marks3d_test "${CMAKE_BINARY_DIR}/marks3d-fixture")
+            set_tests_properties(gta2_marks3d_fixture_write PROPERTIES FIXTURES_SETUP marks3d_fixture)
+            set_tests_properties(gta2_marks3d PROPERTIES FIXTURES_REQUIRED marks3d_fixture
+                ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # GTA III cars in GTA2's 3D view: the per-car maths and the map's slope and ground helpers. Pure C, under ASan/UBSan.
             add_executable(gta2_view3d_carfit_test tests/gta2_view3d_carfit_test.c src/macos/gta2_view3d_carfit.c
                 src/macos/gta2_view3d_map.c src/macos/gta2_cars3d.c src/macos/gta2_g3tex.c)

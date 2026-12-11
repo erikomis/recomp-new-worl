@@ -765,3 +765,20 @@ void g3c_wheels(float *spin, float *steer, float speed, float yaw_rate, float ra
         *steer = s > 0.6f ? 0.6f : s < -0.6f ? -0.6f : s;
     }
 }
+
+/* ---- one model, for the other GTA III caches that reuse the cars' .g3m v1 --- */
+
+int g3c_model_load(g3c_model_t *m, const char *dir, const char *file, uint32_t ntextures, char *why, size_t n)
+{
+    memset(m, 0, sizeof *m);
+    if (load_model(m, dir, file, ntextures, 1, why, n)) {
+        free_model(m);
+        return -1;
+    }
+    return 0;
+}
+
+void g3c_model_free(g3c_model_t *m)
+{
+    if (m) free_model(m);
+}
