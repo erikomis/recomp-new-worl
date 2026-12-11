@@ -2075,40 +2075,65 @@ static void mat_quat(const float m[12], float q[4])
     for (int k = 0; k < 4; k++) q[k] /= n;
 }
 
-/* every bind local of every real ped is rigid: an orthonormal 3x3 that a quaternion gives back (the locals path keeps
- * a bone's bind as a quaternion and a translation) */
+/* a bind local's distance from rigid: |R^T R - I| and a quaternion round trip, the larger */
+static float bind_off_rigid(const float l[12])
+{
+    float q[4], r[12], e = 0.0f;
+    int x, y, k;
+    for (x = 0; x < 3; x++)
+        for (y = 0; y < 3; y++) {
+            float d = l[x] * l[y] + l[4 + x] * l[4 + y] + l[8 + x] * l[8 + y] - (x == y ? 1.0f : 0.0f);
+            if (fabsf(d) > e) e = fabsf(d);
+        }
+    mat_quat(l, q);
+    quat_mat(q, (const float[3]){ l[3], l[7], l[11] }, r);
+    for (k = 0; k < 12; k++) if (fabsf(r[k] - l[k]) > e) e = fabsf(r[k] - l[k]);
+    return e;
+}
+
+/* Ruling A9: the locals path keeps a bone's bind as a quaternion and a translation only where a clip has no track for
+ * it, so a bind local must be rigid wherever a base clip leaves its bone untracked. The real disc's binds are sheared
+ * in many peds (columns of length 1, up to ~0.18 off square), on bones every base clip tracks: allowed, and counted.
+ * A base clip is any clip that keys a bone outside Smid's subtree; one keying only that subtree (FIGHTppunch,
+ * WEAPON_hgun_body, bomber) is an upper layer, mixed over a base through its mask, and its untracked bones come from
+ * the base. */
 static void test_real_bind_rigid(const char *dir)
 {
     g3p_cache_t c;
     char why[256], probe[1100];
     struct stat st;
-    uint32_t i, b, nb = 0;
+    uint32_t i, b, k, nbase = 0, nlayer = 0, sheared = 0, untracked = 0;
     int bad = 0;
-    float worst = 0.0f;
     snprintf(probe, sizeof probe, "%s/index.txt", dir);
     if (stat(probe, &st)) { printf("gta2_peds3d: no real cache at %s, rigid binds skipped\n", dir); return; }
     if (g3p_open(&c, dir, why, sizeof why)) { printf("FAIL real cache: %s\n", why); failures++; return; }
     for (i = 0; i < c.nmodels; i++) {
         const g3p_model_t *m = &c.models[i];
+        uint32_t all = m->nbones >= 32 ? 0xFFFFFFFFu : (1u << m->nbones) - 1u, upper = g3p_subtree_mask(m, "Smid"), rigid = 0;
         for (b = 0; b < m->nbones; b++) {
-            const float *l = m->bones[b].local;
-            float q[4], r[12], e = 0.0f;
-            int x, y, k;
-            for (x = 0; x < 3; x++)
-                for (y = 0; y < 3; y++) {
-                    float d = l[x] * l[y] + l[4 + x] * l[4 + y] + l[8 + x] * l[8 + y] - (x == y ? 1.0f : 0.0f);
-                    if (fabsf(d) > e) e = fabsf(d);
-                }
-            mat_quat(l, q);
-            quat_mat(q, (const float[3]){ l[3], l[7], l[11] }, r);
-            for (k = 0; k < 12; k++) if (fabsf(r[k] - l[k]) > e) e = fabsf(r[k] - l[k]);
-            if (e > worst) worst = e;
-            if (!(e < 1e-4f)) { if (bad++ < 8) printf("FAIL %s bone %u (%s): bind local off rigid by %g\n", m->name, b, m->bones[b].name, (double)e); }
-            nb++;
+            if (bind_off_rigid(m->bones[b].local) < 1e-4f) rigid |= 1u << b;
+            else sheared++;
+        }
+        for (k = 0; k < c.nanims; k++) {
+            const g3p_anim_t *a = &c.anims[k];
+            uint32_t keyed = g3p_anim_mask(m, a), miss = all & ~keyed;
+            if (!(keyed & ~upper)) {                    /* an upper-body layer clip */
+                if (i == 0) nlayer++;
+                continue;
+            }
+            if (i == 0) nbase++;
+            for (b = 0; b < m->nbones; b++) {
+                if (!(miss >> b & 1u)) continue;
+                untracked++;
+                if (!(rigid >> b & 1u) && bad++ < 8)
+                    printf("FAIL %s: base clip %s leaves bone %u (%s) untracked, and its bind is off rigid by %g\n",
+                           m->name, a->name, b, m->bones[b].name, (double)bind_off_rigid(m->bones[b].local));
+            }
         }
     }
-    printf("gta2_peds3d: real cache: %u bind locals rigid, worst %.2g\n", nb - (uint32_t)bad, (double)worst);
-    CHECK(bad == 0 && nb > 0);
+    printf("gta2_peds3d: real cache: %u base clips, %u upper layers; %u untracked base bones all rigid; %u sheared binds "
+           "(tracked by every base clip)\n", nbase, nlayer, untracked - (uint32_t)bad, sheared);
+    CHECK(bad == 0 && nbase > 0);
     g3p_close(&c);
 }
 

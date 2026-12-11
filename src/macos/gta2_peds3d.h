@@ -301,7 +301,10 @@ enum { G3P_ROOT_KEEP = 0, G3P_ROOT_DROP_XY = 1 };   /* stage 1's drop_root_xy va
 
 /* Samples a at t in mode (G3P_LOOP or G3P_HOLD; a NaN t samples 0). a NULL: the bind pose. A bone with no track (or
  * a track with no keys) keeps its bind local; the root (bone 0) takes its track's translation, the others keep
- * their bind translation, as in g3p_pose_blend. Bones past nbones: the identity rotation, no translation. */
+ * their bind translation, as in g3p_pose_blend. Bones past nbones: the identity rotation, no translation.
+ * The bind's rotation is taken as a quaternion, so it is exact only for a rigid bind local; the real disc's binds can be
+ * sheared (many peds, on bones every base clip tracks), and a bind is used only for a bone the clip leaves untracked
+ * (an upper-body layer clip's legs, which its mask takes from the base). */
 void g3p_locals(const g3p_model_t *m, const g3p_anim_t *a, float t, int mode, g3p_locals_t *out);
 /* For each bone i < nbones with bit i in mask: dst's rotation slerped toward src's by w (the short way), its
  * translation lerped. w is clamped to 0..1; at w <= 0 (or NaN) dst is unchanged. */
