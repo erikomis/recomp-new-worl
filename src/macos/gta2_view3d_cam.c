@@ -19,6 +19,14 @@
 #define PIVOT_UP 1.0f            /* head height: the collision ray starts here, and the eye stays at least this high */
 #define NEAR_Z 0.05f
 #define FAR_Z 200.0f
+#define CAM3_PIVOT_FOOT 0.4f
+#define CAM3_PIVOT_CAR PIVOT_UP
+#define CAM3_PITCH0 (15.0f * PI_F / 180.0f)
+#define CAM3_PITCH_MAX (60.0f * PI_F / 180.0f)
+#define CAM3_HOLD 1.5f           /* seconds of no turn input before the car's view springs back */
+#define CAM3_BACK 0.5f           /* seconds the spring-back takes */
+static const float CAM3_FOOT[3] = { 1.2f, 2.0f, 4.0f };
+static const float CAM3_CAR[3] = { 3.0f, -1.0f, 9.0f };   /* -1: today's 5..7 by speed */
 
 /* The place the camera settles at for yaw, before collision. */
 static void settled(const v3d_target_t *t, float yaw, float eye[3], float look[3]) {
@@ -36,8 +44,8 @@ static void settled(const v3d_target_t *t, float yaw, float eye[3], float look[3
 
 /* The pivot the boom turns on: at head height over the target, or the
  * target itself where that is inside the map (a low ceiling). */
-static void pivot_of(const v3d_target_t *t, v3d_solid_fn solid, void *ctx, float p[3]) {
-    p[0] = t->x; p[1] = t->y; p[2] = t->z + PIVOT_UP;
+static void pivot_of(const v3d_target_t *t, v3d_solid_fn solid, void *ctx, float up, float p[3]) {
+    p[0] = t->x; p[1] = t->y; p[2] = t->z + up;
     if (solid && solid(ctx, p[0], p[1], p[2])) p[2] = t->z;
 }
 
@@ -77,7 +85,7 @@ int v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_f
          * where it is, easing or not; only the collision runs, should the map
          * have closed in. A jump (a respawn) still snaps, above. */
         float piv[3];
-        pivot_of(t, solid, ctx, piv);
+        pivot_of(t, solid, ctx, PIVOT_UP, piv);
         collide(piv, c->eye, solid, ctx);
         c->tgt[0] = t->x; c->tgt[1] = t->y; c->tgt[2] = t->z;
         return 0;
@@ -89,7 +97,7 @@ int v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_f
         yaw = c->yaw + d * (float)(1.0 - exp(-dt_s / TAU_YAW));
     }
     float piv[3];
-    pivot_of(t, solid, ctx, piv);
+    pivot_of(t, solid, ctx, PIVOT_UP, piv);
     settled(t, yaw, eye, look);
     /* A shortened boom looks down at the target rather than ahead of it: at
      * the pivot itself the eye is over the target, looking at its feet. */
@@ -107,6 +115,95 @@ int v3d_cam_update(v3d_cam_t *c, const v3d_target_t *t, double dt_s, v3d_solid_f
     }
     collide(piv, c->eye, solid, ctx);   /* the ray from the pivot to the shown eye stays clear */
     c->yaw = yaw;
+    c->tgt[0] = t->x; c->tgt[1] = t->y; c->tgt[2] = t->z;
+    c->have = 1;
+    return snap;
+}
+
+/* GTA III's camera. */
+static float car_back(const v3d_target_t *t) {
+    float k = t->speed / CAR_MAX_SPEED;
+    k = k < 0 ? 0 : k > 1 ? 1 : k;
+    return CAR_BACK0 + (CAR_BACK1 - CAR_BACK0) * k;
+}
+
+int v3d_cam_update_gta3(v3d_cam_t *c, const v3d_target_t *t, const v3d_cam_in_t *in, double dt_s, v3d_solid_fn solid, void *ctx) {
+    float dx = t->x - c->tgt[0], dy = t->y - c->tgt[1], dz = t->z - c->tgt[2];
+    int snap = !c->have || sqrtf(dx * dx + dy * dy + dz * dz) >= SNAP_DIST;
+    int idx = in->dist < 0 ? 0 : in->dist > 2 ? 2 : in->dist;
+    int look = in->look;
+    if (!t->in_car && look != V3D_LOOK_BEHIND) look = V3D_LOOK_NONE;
+    if (!c->gta3) {
+        c->base = c->yaw; c->tether[0] = c->eye[0]; c->tether[1] = c->eye[1];
+        c->pitch = CAM3_PITCH0; c->orbit = c->orbit0 = c->idle = 0;
+        c->lookmode = look; c->gta3 = 1;
+    }
+    float piv[3];
+    pivot_of(t, solid, ctx, t->in_car ? CAM3_PIVOT_CAR : CAM3_PIVOT_FOOT, piv);
+    if (!snap && !(dt_s > 0)) {
+        collide(piv, c->eye, solid, ctx);
+        c->tgt[0] = t->x; c->tgt[1] = t->y; c->tgt[2] = t->z;
+        return 0;
+    }
+    int place = snap || look != c->lookmode;
+    c->pitch += in->d_pitch;
+    c->pitch = c->pitch < 0 ? 0 : c->pitch > CAM3_PITCH_MAX ? CAM3_PITCH_MAX : c->pitch;
+    float rise = tanf(c->pitch), vy, eye[3], lk[3];
+    if (!t->in_car) {
+        float D = CAM3_FOOT[idx], h;
+        float ex = t->x - c->tether[0], ey = t->y - c->tether[1];
+        if (snap) h = t->heading;
+        else if (sqrtf(ex * ex + ey * ey) < 1e-4f) h = c->base;
+        else h = atan2f(ex, -ey);
+        if (in->set_yaw) { h = in->yaw; place = 1; }
+        if (in->centre) { h = t->heading; place = 1; }
+        if (!snap) h += in->d_yaw;
+        c->base = h;
+        c->tether[0] = t->x - sinf(h) * D; c->tether[1] = t->y + cosf(h) * D;
+        float sgn = look == V3D_LOOK_BEHIND ? -1.0f : 1.0f;
+        eye[0] = t->x - sgn * sinf(h) * D; eye[1] = t->y + sgn * cosf(h) * D; eye[2] = piv[2] + D * rise;
+        vy = look == V3D_LOOK_BEHIND ? h + PI_F : h;
+        memcpy(lk, piv, sizeof lk);
+    } else {
+        float D = CAM3_CAR[idx] < 0 ? car_back(t) : CAM3_CAR[idx];
+        if (snap) c->base = t->heading;
+        else c->base += remainderf(t->heading - c->base, 2 * PI_F) * (float)(1.0 - exp(-dt_s / TAU_YAW));
+        if (snap) c->orbit = c->orbit0 = c->idle = 0;
+        else {
+            float prev = c->idle;
+            if (in->d_yaw != 0) { c->orbit += in->d_yaw; c->idle = 0; }
+            else c->idle += (float)dt_s;
+            if (c->idle > CAM3_HOLD) {
+                if (prev <= CAM3_HOLD) c->orbit0 = c->orbit;
+                float f = 1 - (c->idle - CAM3_HOLD) / CAM3_BACK;
+                c->orbit = c->orbit0 * (f < 0 ? 0 : f);
+            }
+        }
+        if (in->centre) { c->orbit = c->orbit0 = 0; place = 1; }
+        static const float off[4] = { 0, -PI_F / 2, PI_F / 2, PI_F };
+        vy = c->base + c->orbit + off[look & 3];
+        float fx = sinf(vy), fy = -cosf(vy);
+        eye[0] = t->x - fx * D; eye[1] = t->y - fy * D; eye[2] = piv[2] + D * rise;
+        lk[0] = t->x + fx * LOOK_AHEAD; lk[1] = t->y + fy * LOOK_AHEAD; lk[2] = t->z;
+        c->tether[0] = eye[0]; c->tether[1] = eye[1];   /* the rope's eye, should the player step out */
+    }
+    float k = collide(piv, eye, solid, ctx);
+    if (t->in_car) {
+        const float tp[3] = { t->x, t->y, t->z };
+        for (int i = 0; i < 3; i++) lk[i] = tp[i] + (lk[i] - tp[i]) * k;
+    } else {
+        lk[2] = t->z + (piv[2] - t->z) * k;   /* a shortened boom looks down at the target, as today's */
+    }
+    if (place) {
+        memcpy(c->eye, eye, sizeof eye); memcpy(c->look, lk, sizeof lk);
+    } else {
+        float a = (float)(1.0 - exp(-dt_s / TAU_POS));
+        for (int i = 0; i < 3; i++) { c->eye[i] += (eye[i] - c->eye[i]) * a; c->look[i] += (lk[i] - c->look[i]) * a; }
+    }
+    collide(piv, c->eye, solid, ctx);
+    float hx = c->look[0] - c->eye[0], hy = c->look[1] - c->eye[1];
+    c->yaw = hx * hx + hy * hy > 1e-6f ? atan2f(hx, -hy) : vy;
+    c->lookmode = look;
     c->tgt[0] = t->x; c->tgt[1] = t->y; c->tgt[2] = t->z;
     c->have = 1;
     return snap;
@@ -148,4 +245,10 @@ void v3d_cam_matrices(const v3d_cam_t *c, float aspect, float fovy_deg, float vi
  * a turn to the right (Ang16 down) turns h up, clockwise. */
 float v3d_heading_of_ang16(uint16_t a) {
     return (float)((720 + 1440 - a % 1440) % 1440) * (2.0f * PI_F / 1440.0f);
+}
+
+uint16_t v3d_ang16_of_heading(float h) {
+    long r = lround((double)h * 1440.0 / (2.0 * 3.14159265358979323846));
+    long a = (720 - r) % 1440;
+    return (uint16_t)(a < 0 ? a + 1440 : a);
 }

@@ -285,10 +285,273 @@ static void test_no_mirror(void) {
     }
 }
 
+/* ---- GTA III's camera ---- */
+static const float UNIT = 2 * 3.14159265358979f / 1440;   /* one Ang16 step */
+static const float PITCH15 = 15.0f * 3.14159265358979f / 180;
+
+static void gsettle(v3d_cam_t *c, const v3d_target_t *t, const v3d_cam_in_t *in, v3d_solid_fn s, void *ctx) {
+    memset(c, 0, sizeof *c);
+    v3d_cam_in_t hold = *in;   /* the second update keeps the distance and the look, and no one-shot input */
+    hold.d_yaw = hold.d_pitch = 0; hold.centre = hold.set_yaw = 0;
+    v3d_cam_update_gta3(c, t, in, 10.0, s, ctx);
+    v3d_cam_update_gta3(c, t, &hold, 10.0, s, ctx);
+}
+
+static void test_ang16_inverse(void) {
+    for (int a = 0; a < 1440; a++) {
+        float h = v3d_heading_of_ang16((uint16_t)a);
+        CHECK(v3d_ang16_of_heading(h) == a, "Ang16 %d: back %d", a, v3d_ang16_of_heading(h));
+        CHECK(v3d_ang16_of_heading(h + 2 * PI) == a && v3d_ang16_of_heading(h - 2 * PI) == a && v3d_ang16_of_heading(h + 6 * PI) == a,
+              "Ang16 %d: not periodic", a);
+        CHECK(v3d_ang16_of_heading(h + 0.25f * UNIT) == a && v3d_ang16_of_heading(h - 0.25f * UNIT) == a, "Ang16 %d: a quarter off", a);
+        CHECK(v3d_ang16_of_heading(h + 0.75f * UNIT) == (a + 1439) % 1440 && v3d_ang16_of_heading(h - 0.75f * UNIT) == (a + 1) % 1440,
+              "Ang16 %d: three quarters off", a);
+    }
+}
+
+static void test_gta3_tether_distance(void) {
+    static const float want[3] = { 1.2f, 2, 4 };
+    for (int d = 0; d < 3; d++) {
+        v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+        v3d_cam_in_t in = { 0 }; in.dist = d;
+        gsettle(&c, &t, &in, NULL, NULL);
+        CHECK(near_(c.eye[0], 10, 1e-3f) && near_(c.eye[1], 10 + want[d], 1e-3f), "dist %d: eye %g %g", d, c.eye[0], c.eye[1]);
+        t.y = 7.5f;   /* 2.5 blocks away from the eye's side: the rope pulls it along the line */
+        v3d_cam_update_gta3(&c, &t, &in, 10.0, NULL, NULL);
+        CHECK(near_(c.eye[0], 10, 1e-3f) && near_(c.eye[1], 7.5f + want[d], 1e-3f), "dist %d, away: eye %g %g", d, c.eye[0], c.eye[1]);
+        t.y = 8.5f;   /* 1 block toward the eye: it backs off to D */
+        v3d_cam_update_gta3(&c, &t, &in, 10.0, NULL, NULL);
+        CHECK(near_(hypotf(c.eye[0] - t.x, c.eye[1] - t.y), want[d], 1e-3f) && near_(c.eye[1], 8.5f + want[d], 1e-3f),
+              "dist %d, toward: eye %g %g", d, c.eye[0], c.eye[1]);
+    }
+}
+
+static void test_gta3_tether_no_chase(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    v3d_cam_in_t in = { 0 }; in.dist = 1;
+    gsettle(&c, &t, &in, NULL, NULL);
+    float y0 = c.yaw;
+    t.heading = PI;   /* turns round in place */
+    for (int i = 0; i < 120; i++) v3d_cam_update_gta3(&c, &t, &in, 1.0 / 60, NULL, NULL);
+    CHECK(near_(c.yaw, y0, 1e-4f), "yaw %g, was %g", c.yaw, y0);
+}
+
+static void test_gta3_orbit_and_pitch(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    v3d_cam_in_t in = { 0 }, none = { 0 }; in.dist = none.dist = 1;
+    gsettle(&c, &t, &none, NULL, NULL);
+    in.d_yaw = PI / 2;
+    v3d_cam_update_gta3(&c, &t, &in, 10.0, NULL, NULL);
+    CHECK(near_(c.yaw, PI / 2, 1e-4f), "yaw %g after a quarter turn right", c.yaw);
+    CHECK(c.eye[0] < t.x - 1.9f && near_(c.eye[1], t.y, 1e-3f), "eye %g %g: not west of the target, looking east", c.eye[0], c.eye[1]);
+    float pivz = t.z + 0.4f;
+    in = none; in.d_pitch = 0.1f;
+    for (int i = 0; i < 3; i++) v3d_cam_update_gta3(&c, &t, &in, 10.0, NULL, NULL);
+    CHECK(near_(c.pitch, PITCH15 + 0.3f, 1e-5f), "pitch %g", c.pitch);
+    in.d_pitch = 5;
+    v3d_cam_update_gta3(&c, &t, &in, 10.0, NULL, NULL);
+    CHECK(near_(c.pitch, PI / 3, 1e-5f) && near_(c.eye[2], pivz + 2 * tanf(PI / 3), 1e-3f), "pitch %g, eye z %g", c.pitch, c.eye[2]);
+    in.d_pitch = -5;
+    v3d_cam_update_gta3(&c, &t, &in, 10.0, NULL, NULL);
+    CHECK(c.pitch == 0 && near_(c.eye[2], pivz, 1e-4f) && c.eye[2] >= pivz - 1e-5f, "pitch %g, eye z %g (pivot %g)", c.pitch, c.eye[2], pivz);
+}
+
+static void test_gta3_car_spring_back(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 1 };
+    v3d_cam_in_t in = { 0 }, none = { 0 }; in.dist = none.dist = 1;
+    gsettle(&c, &t, &none, NULL, NULL);
+    in.d_yaw = 0.5f;
+    v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);
+    CHECK(near_(c.orbit, 0.5f, 1e-6f) && c.idle == 0, "orbit %g idle %g", c.orbit, c.idle);
+    for (int i = 0; i < 180; i++) v3d_cam_update_gta3(&c, &t, &none, 1.0 / 120, NULL, NULL);
+    CHECK(near_(c.orbit, 0.5f, 2e-3f), "idle 1.5 s: orbit %g", c.orbit);
+    for (int i = 0; i < 30; i++) v3d_cam_update_gta3(&c, &t, &none, 1.0 / 120, NULL, NULL);
+    CHECK(near_(c.orbit, 0.25f, 2e-3f), "idle 1.75 s: orbit %g", c.orbit);
+    for (int i = 0; i < 30; i++) v3d_cam_update_gta3(&c, &t, &none, 1.0 / 120, NULL, NULL);
+    CHECK(near_(c.orbit, 0, 2e-3f), "idle 2.0 s: orbit %g", c.orbit);
+    /* a turn at 1.6 s: holding again */
+    gsettle(&c, &t, &none, NULL, NULL);
+    in.d_yaw = 0.5f;
+    v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);
+    for (int i = 0; i < 192; i++) v3d_cam_update_gta3(&c, &t, &none, 1.0 / 120, NULL, NULL);
+    float o = c.orbit;
+    CHECK(o < 0.5f && o > 0.3f, "falling at 1.6 s: orbit %g", o);
+    in.d_yaw = 0.1f;
+    v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);
+    CHECK(near_(c.orbit, o + 0.1f, 1e-5f) && c.idle == 0, "orbit %g, want %g", c.orbit, o + 0.1f);
+    for (int i = 0; i < 100; i++) v3d_cam_update_gta3(&c, &t, &none, 1.0 / 120, NULL, NULL);
+    CHECK(near_(c.orbit, o + 0.1f, 1e-5f), "not holding: orbit %g, want %g", c.orbit, o + 0.1f);
+}
+
+static void test_gta3_car_look(void) {
+    static const float want[4][2] = { { 0, -1 }, { -1, 0 }, { 1, 0 }, { 0, 1 } };   /* none, left, right, behind */
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 1 };
+    v3d_cam_in_t in = { 0 }; in.dist = 1;
+    gsettle(&c, &t, &in, NULL, NULL);
+    for (int pass = 0; pass < 2; pass++)
+        for (int k = pass ? 3 : 1; pass ? k >= 0 : k < 4; k += pass ? -1 : 1) {
+            in.look = k;
+            v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);
+            CHECK(near_(c.look[0] - t.x, want[k][0], 1e-4f) && near_(c.look[1] - t.y, want[k][1], 1e-4f),
+                  "look %d: forward %g %g", k, c.look[0] - t.x, c.look[1] - t.y);
+        }
+    CHECK(near_(c.look[1] - t.y, -1, 1e-4f), "released: not north again");
+}
+
+static void test_gta3_distance_steps(void) {
+    static const float sp[4] = { 0, 10, 0, 10 }, want[4] = { 3, 3, 9, 9 };
+    for (int d = 0; d < 3; d += 2)
+        for (int i = 0; i < 2; i++) {
+            v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, sp[i], 1 };
+            v3d_cam_in_t in = { 0 }; in.dist = d;
+            gsettle(&c, &t, &in, NULL, NULL);
+            float h = hypotf(c.eye[0] - t.x, c.eye[1] - t.y);
+            CHECK(near_(h, want[d == 0 ? 0 : 2], 1e-3f), "dist %d speed %g: %g", d, sp[i], h);
+        }
+    static const float mid[2] = { 5, 7 };
+    for (int i = 0; i < 2; i++) {
+        v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, i ? 10.0f : 0.0f, 1 };
+        v3d_cam_in_t in = { 0 }; in.dist = 1;
+        gsettle(&c, &t, &in, NULL, NULL);
+        CHECK(near_(hypotf(c.eye[0] - t.x, c.eye[1] - t.y), mid[i], 1e-3f), "middle, speed %d: %g", i, hypotf(c.eye[0] - t.x, c.eye[1] - t.y));
+    }
+}
+
+static void test_gta3_centre_and_set_yaw(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    v3d_cam_in_t in = { 0 }; in.dist = 1;
+    gsettle(&c, &t, &in, NULL, NULL);
+    t.heading = PI / 2;   /* east */
+    in.centre = 1;
+    v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);
+    CHECK(near_(c.eye[0], 8, 1e-3f) && near_(c.eye[1], 10, 1e-3f), "centre: eye %g %g", c.eye[0], c.eye[1]);
+    in.centre = 0; in.set_yaw = 1; in.yaw = 1.0f;
+    v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);
+    CHECK(near_(c.yaw, 1.0f, 1e-4f), "set_yaw: yaw %g", c.yaw);
+    CHECK(near_(c.eye[0], 10 - 2 * sinf(1.0f), 1e-3f) && near_(c.eye[1], 10 + 2 * cosf(1.0f), 1e-3f), "set_yaw: eye %g %g", c.eye[0], c.eye[1]);
+}
+
+static void test_gta3_snap_resets(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 1 };
+    v3d_cam_in_t in = { 0 }; in.dist = 1;
+    gsettle(&c, &t, &in, NULL, NULL);
+    in.d_yaw = 1.0f;
+    v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);
+    CHECK(near_(c.orbit, 1.0f, 1e-6f), "orbit %g", c.orbit);
+    in.d_yaw = 0; t.x = 15;
+    CHECK(v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL) == 1, "a 5-block jump not a snap");
+    CHECK(c.orbit == 0, "orbit %g after the snap", c.orbit);
+    CHECK(near_(c.eye[0], 15, 1e-3f) && near_(c.eye[1], 15, 1e-3f), "eye %g %g, not behind the heading", c.eye[0], c.eye[1]);
+}
+
+static void test_gta3_dt0_holds(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    v3d_cam_in_t in = { 0 }; in.dist = 1;
+    gsettle(&c, &t, &in, NULL, NULL);
+    in.d_yaw = 1; in.d_pitch = 0.3f; in.centre = 1; in.set_yaw = 1; in.yaw = 2;
+    v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);   /* easing, not at rest */
+    v3d_cam_t was = c;
+    CHECK(v3d_cam_update_gta3(&c, &t, &in, 0.0, NULL, NULL) == 0, "dt 0 snapped");
+    CHECK(!memcmp(&c, &was, sizeof c), "dt 0 changed the camera");
+    CHECK(v3d_cam_update_gta3(&c, &t, &in, -0.01, NULL, NULL) == 0 && !memcmp(&c, &was, sizeof c), "dt < 0 changed the camera");
+}
+
+static void test_gta3_switch_back(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0.8f, 0, 1 };
+    v3d_cam_in_t in = { 0 }; in.dist = 1;
+    gsettle(&c, &t, &in, NULL, NULL);
+    in.d_yaw = 1.0f;
+    v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);
+    in.d_yaw = 0;
+    CHECK(c.orbit > 0.9f, "orbit %g", c.orbit);
+    c.gta3 = 0;   /* the caller uses today's update */
+    CHECK(v3d_cam_update(&c, &t, 1.0 / 120, NULL, NULL) == 0, "today's update snapped");
+    float y0 = c.yaw;
+    CHECK(v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL) == 0, "back to GTA III snapped");
+    CHECK(c.orbit == 0 && c.gta3 == 1, "orbit %g gta3 %d", c.orbit, c.gta3);
+    CHECK(fabsf(c.base - y0) <= fabsf(t.heading - y0) * 0.05f + 1e-5f, "base %g, today's yaw %g", c.base, y0);
+}
+
+static int alley(void *ctx, float x, float y, float z) { (void)ctx; (void)z; return x <= 9.5f || x >= 10.5f || y >= 11.2f; }
+
+static void test_gta3_alley(void) {
+    static const float pit[3] = { 0, 15.0f * 3.14159265358979f / 180, 60.0f * 3.14159265358979f / 180 };
+    for (int car = 0; car < 2; car++)
+        for (int d = 0; d < 3; d++)
+            for (int p = 0; p < 3; p++) {
+                v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, car };
+                v3d_cam_in_t in = { 0 }; in.dist = d; in.d_pitch = pit[p] - PITCH15;
+                gsettle(&c, &t, &in, alley, NULL);
+                float pz = t.z + (car ? 1.0f : 0.4f);
+                CHECK(c.eye[0] > 9.5f && c.eye[0] < 10.5f && c.eye[1] < 11.2f && c.eye[2] >= pz - 1e-4f,
+                      "car %d dist %d pitch %d: eye %g %g %g", car, d, p, c.eye[0], c.eye[1], c.eye[2]);
+            }
+}
+
+static int ceiling(void *ctx, float x, float y, float z) { (void)ctx; (void)x; (void)y; return z > 2.3f; }
+
+static void test_gta3_low_ceiling(void) {
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    v3d_cam_in_t in = { 0 }; in.dist = 1;
+    gsettle(&c, &t, &in, ceiling, NULL);
+    CHECK(c.eye[2] <= 2.3f && c.eye[2] >= 2.0f - 1e-4f, "on foot: eye z %g inside the ceiling", c.eye[2]);
+    in.d_pitch = -5;
+    gsettle(&c, &t, &in, ceiling, NULL);
+    CHECK(near_(c.eye[2], 2.0f, 1e-3f), "pitch 0: eye z %g, the pivot should have dropped to the target (2.0)", c.eye[2]);
+    t.in_car = 1;
+    gsettle(&c, &t, &in, ceiling, NULL);
+    CHECK(c.eye[2] <= 2.3f && c.eye[2] >= 2.0f - 1e-4f, "car: eye z %g", c.eye[2]);
+}
+
+static void test_gta3_no_mirror_orbit(void) {
+    for (int car = 0; car < 2; car++)
+        for (int k = 0; k < 8; k++) {
+            v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, car };
+            v3d_cam_in_t in = { 0 }, none = { 0 }; in.dist = none.dist = 1;
+            memset(&c, 0, sizeof c);
+            v3d_cam_update_gta3(&c, &t, &none, 10.0, NULL, NULL);   /* the snap */
+            in.d_yaw = k * PI / 4;
+            v3d_cam_update_gta3(&c, &t, &in, 1.0 / 120, NULL, NULL);
+            for (int i = 0; i < 120; i++) v3d_cam_update_gta3(&c, &t, &none, 1.0 / 120, NULL, NULL);
+            float V[16], P[16], o[3], p[3];
+            v3d_cam_matrices(&c, 1.5f, 60, V, P);
+            float fx = sinf(c.yaw), fy = -cosf(c.yaw);
+            p[0] = c.look[0] - fy; p[1] = c.look[1] + fx; p[2] = c.look[2];   /* to the view's right */
+            project(V, P, p, o);
+            CHECK(o[0] > 0, "car %d orbit %d x 45: the right-hand point at x %g", car, k, o[0]);
+            p[0] = c.look[0] + fx; p[1] = c.look[1] + fy; p[2] = c.look[2];   /* ahead */
+            project(V, P, p, o);
+            CHECK(o[1] > 0 && o[2] > 0 && o[2] < 1, "car %d orbit %d x 45: the point ahead at y %g", car, k, o[1]);
+            if (car) {
+                for (int i = 0; i < 360; i++) v3d_cam_update_gta3(&c, &t, &none, 1.0 / 120, NULL, NULL);
+                float along = c.eye[1] - t.y;   /* the car heads north: behind is +y */
+                CHECK(along > 2.9f && near_(c.eye[0], t.x, 1e-3f), "orbit %d x 45: after the spring-back the eye is %g behind, x %g", k, along, c.eye[0]);
+            }
+        }
+}
+
+static void test_gta3_framerate_independent(void) {
+    for (int car = 0; car < 2; car++) {
+        v3d_cam_t a, b; v3d_target_t t = { 10, 10, 2, 0, 0, car };
+        v3d_cam_in_t in = { 0 }; in.dist = 1;
+        gsettle(&a, &t, &in, NULL, NULL); b = a;
+        t.x = 10.5f; if (!car) t.heading = 0.4f;   /* a car's heading feeds the settled place through its own easing */
+        v3d_cam_update_gta3(&a, &t, &in, 1.0 / 30, NULL, NULL);
+        v3d_cam_update_gta3(&b, &t, &in, 1.0 / 60, NULL, NULL);
+        v3d_cam_update_gta3(&b, &t, &in, 1.0 / 60, NULL, NULL);
+        for (int i = 0; i < 3; i++)
+            CHECK(near_(a.eye[i], b.eye[i], 1e-4f) && near_(a.look[i], b.look[i], 1e-4f), "car %d axis %d: %g vs %g", car, i, a.eye[i], b.eye[i]);
+        CHECK(near_(a.yaw, b.yaw, 1e-4f), "car %d yaw %g vs %g", car, a.yaw, b.yaw);
+    }
+}
+
 int main(void) {
     test_behind_on_foot(); test_car_speed_distance(); test_jump_snaps(); test_smooth_small_move(); test_yaw_wrap(); test_framerate_independent(); test_wall_appears();
     test_collision(); test_ang16(); test_behind_every_ang16(); test_matrices(); test_no_mirror(); test_wall_right_behind(); test_snap_reported();
     test_dt0_holds(); test_dt0_collides();
+    test_ang16_inverse(); test_gta3_tether_distance(); test_gta3_tether_no_chase(); test_gta3_orbit_and_pitch(); test_gta3_car_spring_back();
+    test_gta3_car_look(); test_gta3_distance_steps(); test_gta3_centre_and_set_yaw(); test_gta3_snap_resets(); test_gta3_dt0_holds();
+    test_gta3_switch_back(); test_gta3_alley(); test_gta3_low_ceiling(); test_gta3_no_mirror_orbit(); test_gta3_framerate_independent();
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     puts("gta2_view3d_cam: all passed");
     return 0;
