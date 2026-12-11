@@ -3587,8 +3587,9 @@ local).
 ## Vista 3D com pessoas do GTA III: a pessoa do GTA 2, lida e registrada (11 de dezembro de 2026)
 
 **Os campos, lidos na captura.** Para um sprite de tipo 3, `gta2_view3d.m`
-(`ped_read`) guarda em `v3d_sprite_t`, cada um com a leitura conferida
-(`guest_read`), sem escrever nada:
+(`ped_read`) guarda em `v3d_sprite_t`, sem escrever nada (a Tarefa 3 tinha
+cada leitura conferida por `guest_read`; desde a Tarefa 6 só o bloco do
+ped, ver a seção de 11 de dezembro abaixo):
 - `owner = [sprite+8]` (`sub_0040FEA0`), o objeto em que o escolhedor de
   quadros `sub_00497DF0` roda a cada tick (chamado por `sub_0049C460` em
   0x0049C5D7);
@@ -3649,7 +3650,7 @@ membros de gangue, 2 o da polícia. A arma aparece nos quadros (0x25.., 0x2D..,
 **A escala.** A escala de encaixe dos carros do GTA III (a escala uniforme de
 `g3c_fit`, blocos por unidade do GTA III), uma vez por modelo, em 31 modelos
 vistos em wil, ste e bil: de 0,139 (yankee) a 0,268 (mule), média 0,190,
-mediana 0,1888 (mafia). É o `V3D_PED_BLOCKS_PER_UNIT`, que ainda não é usado.
+mediana 0,1888 (mafia). É o `V3D_PED_BLOCKS_PER_UNIT`; na Tarefa 3 ainda não era usado (hoje é: a escala do modelo, ver a seção de 11 de dezembro abaixo).
 
 **Repetição:** o trajeto armado de wil (tiros na rua, policiais, morte e
 renascimento), 1578 ticks, três vezes: 3D desligado contra 3D ligado, e
@@ -3657,6 +3658,19 @@ contra 3D ligado com `GTA2_3D_CHECK=peds`: 0 ticks diferentes nos dois
 casos. (`work/peds/`: evidência local, não versionada.)
 
 ## Vista 3D com pessoas do GTA III: medido, sustentado e escrito (11 de dezembro de 2026)
+
+**O que o código lê hoje** (corrige a seção da Tarefa 3, acima, no que ela
+diz de leituras conferidas e da escala). Em `ped_read`, só o bloco do ped
+(`ped+0x168..+0x26F`, que traz a posição, o conjunto e o remap) é lido com
+`guest_read`, uma leitura conferida por pessoa. O `owner = [sprite+8]`, o
+`ped = [owner+0x7C]` e o `anim_state = [owner+0x6C]` são `MEM32` sem
+conferência: são as leituras que o próprio jogo faz neste sprite
+(`sub_004BE060` pega o ped em `owner+0x7C`; `sub_00497DF0` lê o estado em
+`owner+0x6C` a cada tick), e o `target_note` já as fazia assim. O estado é
+limitado a 0..21 antes de ser usado e um ped que não pôde ser lido vira
+sprite, contado em "not read". A escala `V3D_PED_BLOCKS_PER_UNIT` (0,1888)
+é usada: é a escala do modelo e da passada do clipe. Nada é escrito no
+guest.
 
 **A cabeça.** A pessoa desenhada como modelo toma o rumo do próprio ângulo do
 sprite (o `s->heading` que `sub_004BE060` fixa depois de `gta2_fps_sprite`,
@@ -3692,11 +3706,40 @@ ste e bil, a caminhada do `city-*`): quadros por segundo, média (janela de
 | bil | 4K | 106,4 (89,2) | 113,6 (100,2) | 25,9 |
 
 Os ticks ficaram em 30,2-30,4 sempre. A 1080p os modelos não custam nada
-visível (de 5 a 26 por quadro). A 4K as execuções são únicas e as diferenças
-vão nos dois sentidos (a primeira janela de cada execução carrega o nível e
-em ste fica em 77 contra 59; em wil e bil os modelos ficam 6 a 7 quadros
-abaixo dos sprites): não se afirma custo nem se descarta a 4K. O custo está
-na CPU (16 matrizes de pele e 3 de peças rígidas por pessoa e quadro).
+visível (de 5 a 26 por quadro). A 4K as execuções únicas diferiram nos dois
+sentidos (a primeira janela de cada execução carrega o nível e em ste fica em
+77 contra 59; em wil e bil os modelos ficaram 6 a 7 quadros abaixo dos
+sprites). Por isso wil (direção) e bil foram repetidos a 4K, `--fps 120`,
+três execuções por opção, alternando a ordem, sem a primeira janela
+(`work/p8/fps4k.sh`; média e, entre parênteses, a janela mais baixa):
+
+| Cidade | gta3, execuções 1 / 2 / 3 | sprites, execuções 1 / 2 / 3 |
+|---|---|---|
+| wil, direção | 113,5 (105,2) / 113,7 (105,8) / 113,7 (105,6) | 113,2 (104,6) / 113,7 (105,2) / 113,6 (105,8) |
+| bil | 118,8 (118,6) / 118,8 (118,2) / 118,7 (118,0) | 118,6 (117,8) / 118,7 (118,2) / 118,6 (118,0) |
+
+As médias diferem em 0,3 quadro por segundo ou menos, os bonecos nunca abaixo dos sprites, e as
+janelas mais baixas em 1 ou menos: a diferença entre opções não passa da
+variação entre execuções da mesma opção. Os 6 a 7 quadros das execuções
+únicas não se repetiram (foram tomadas com outra sessão usando a máquina, a
+causa provável, não isolada). Então os modelos não custam nada mensurável a
+4K nesses dois casos, e a volta ao sprite das pessoas distantes (decisão 11 do
+desenho) não foi preciso aplicar. Não se tirou perfil: onde o custo cairia
+(CPU ou GPU) não se sabe. Não se mediu a 60 quadros nem a 1440p.
+
+**Correções da revisão final.** (1) A frente do boneco passou a ter teste
+como a dos carros: a matriz do modelo para o mundo saiu do `.m` para
+`g3p_world_matrix` (C puro) e o `test_heading` fixa que a frente (+Y do
+modelo) cai no norte com rumo 0 e no leste com rumo pi/2, que a direita (+X)
+não troca de lado (o mesmo espelho de `v3d_car_matrix`: o mapa tem y para
+baixo) e que o desvio dos pés vai em z. (2) Um clipe que chega no meio de
+uma transição (parado, andar na primeira medida e correr dois ticks depois,
+a transição de 0,15 s) fazia a pessoa voltar de golpe para o parado por cerca
+de 0,1 s. Agora a pose na tela (clipe atual e clipe saindo, cada um com o seu
+peso) vira a pose velha e sai inteira, e o clipe novo começa com peso 0:
+`prev2_clip` guarda um segundo clipe da pose velha e `g3p_pose_slot` a mistura;
+com um quarto clipe ainda em transição cai o mais leve dos três
+(`test_third_clip_continuous`: o ângulo mostrado não muda no instante da troca).
 
 **Fôlego** (`work/p7/soak-on/`: evidência local, não versionada). 30 minutos
 a 1080p e `--fps 120`, 3D ligado, `cars3d=gta3` e `peds3d=gta3`, sem som,
@@ -3705,10 +3748,11 @@ Area), troca para bil aos 1040 s. A troca foi confirmada (`[3d] map: rebuilt
 for data\bil.gmp`; as leituras dos minutos 20 a 30 dizem bil), a câmera
 encaixou no primeiro quadro e em oito saltos do jogador (a troca incluída), e nada travou. `leaks` a
 cada 5 minutos: 418 vazamentos, 20016 bytes nas seis leituras (minutos 5,
-10, 15, 20, 25 e 30), 17 raízes (3 delas o XPC do sistema), nenhuma linha com
+10, 15, 20, 25 e 30; as repetições da Tarefa 6 leram 419: são execuções
+diferentes), 17 raízes (3 delas o XPC do sistema), nenhuma linha com
 o jogo ou a vista 3D; pegada 868, 1023, 1010, 854, 873 e 730 MB, sem
-crescer (sobe no primeiro quarto de hora de wil e desce com a troca de
-cidade). Os modelos apareceram nas duas cidades (de 1 a 26 por quadro).
+crescer: o pico foi no minuto 10 (1023 MB) e depois desceu; não foi
+investigado (o fôlego só com carros leu 836 a 882 MB). Os modelos apareceram nas duas cidades (de 1 a 26 por quadro).
 
 **Limites do primeiro estágio, como escritos em docs/macos.md:**
 - só os estados 0, 1 e 2 (parado, andando, correndo) são modelos; os outros

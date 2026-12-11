@@ -1361,7 +1361,9 @@ this repository or its builds.
   at 60 and 120; at a world tick the angle is the ped's heading), at GTA
   III's scale in the city (0.1888 block a unit, the median of the cars' fit).
   The clip follows the speed over the ground: standing, walking, running,
-  with a cross-fade and a hysteresis so a ped on the threshold does not
+  with a cross-fade (a clip that changes mid-fade fades out the pose on
+  screen whole, so a standing ped breaking into a run does not pop) and a
+  hysteresis so a ped on the threshold does not
   flicker; the clip's rate follows the speed, up to twice. The light is the
   sprite's own, and the ped fades out at the widened rectangle's edge like
   the sprite.
@@ -1370,7 +1372,8 @@ this repository or its builds.
   (1483) differ in 0 ticks from the 3D-off runs, for `gta3` and for
   `sprites` (checked again after the people took their heading from the
   sprite). `leaks` counted 419 with the people on and
-  off. Details in
+  off (these replay runs; the 30-minute soak below counted 418, a different
+  run). Details in
   [the audit](gta2-remaster-audit.md#vista-3d-com-pessoas-do-gta-iii-medido-sustentado-e-escrito-11-de-dezembro-de-2026).
 - **The rate.** `--fps 120`, 1080p and 4K, frames a second, mean (lowest 5 s
   window), `peds3d=gta3` against `sprites`, both with `cars3d=gta3`
@@ -1390,12 +1393,28 @@ this repository or its builds.
   | bil | 1080p | 120.0 (120.0) | 120.0 (120.0) | 25.8 |
   | bil | 4K | 106.4 (89.2) | 113.6 (100.2) | 25.9 |
 
-  At 1080p the models cost nothing visible (a window or two apart, with 13
-  to 26 models a frame). At 4K the runs are single and their differences go
-  both ways (ste's lowest window is the level's load, 77 against 59; wil's
-  drive and bil are 6 to 7 frames a second under the sprites), so no cost
-  is claimed or ruled out at 4K. The cost is on the CPU: each model's 16
-  skin matrices and 3 rigid parts are posed per ped and frame.
+  At 1080p the models cost nothing visible (a window or two apart, with 5
+  to 26 models a frame). At 4K the single runs above differed both ways
+  (ste's lowest window is the level's load, 77 against 59; wil's drive and
+  bil were 6 to 7 frames a second under the sprites), so wil's drive and bil
+  were repeated: 4K, `--fps 120`, three runs for each option, alternating
+  the order, the first window of each run (the level's load) left out
+  (`work/p8/fps4k.sh`, local evidence). Frames a second, mean (lowest
+  window) per run:
+
+  | City | gta3, runs 1 / 2 / 3 | sprites, runs 1 / 2 / 3 |
+  |---|---|---|
+  | wil drive | 113.5 (105.2) / 113.7 (105.8) / 113.7 (105.6) | 113.2 (104.6) / 113.7 (105.2) / 113.6 (105.8) |
+  | bil | 118.8 (118.6) / 118.8 (118.2) / 118.7 (118.0) | 118.6 (117.8) / 118.7 (118.2) / 118.6 (118.0) |
+
+  The means differ by 0.3 frames a second or less, the models never below the sprites, and
+  the lowest windows by 1 or less; the spread between runs of one option is
+  as large as the gap between options. The 6 to 7 frames of the single runs
+  were not repeatable (they were taken while another session shared the
+  machine, which is the likely cause but was not isolated), so the models
+  cost nothing measurable at 4K in these two cases, and the sprite fallback for
+  distant people was not needed. No profile was taken, so where a model's
+  cost would fall (CPU or GPU) is not known. Not measured at 60 fps or 1440p.
 - **Soak.** 30 minutes at 1080p and `--fps 120` with 3D on, `cars3d=gta3`
   and `peds3d=gta3`, silent, scripted play (walking and short drives), wil
   first and the city changed through the menu (quit, main menu, Start Play in
@@ -1404,8 +1423,9 @@ this repository or its builds.
   more times, and nothing crashed. `leaks` every 5 minutes: 418 leaks, 20016
   bytes at all six readings, 17 roots (3 of them the system's XPC), no line
   naming the game or the 3D view (`work/p7/soak-on/`, local evidence, not
-  committed). Footprint 868, 1023, 1010, 854, 873 and 730 MB: no growth (it
-  rises in wil's first quarter hour and falls after the city change).
+  committed). Footprint 868, 1023, 1010, 854, 873 and 730 MB: it peaked at
+  minute 10 (1023 MB) and fell; the peak was not investigated (the cars-only
+  soak read 836-882 MB).
 
 **Limits of the people (stage 1).**
 - Only the people standing, walking and running are models (animation
