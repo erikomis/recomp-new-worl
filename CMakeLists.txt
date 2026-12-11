@@ -359,6 +359,9 @@ if(APPLE)
             # GTA III people: the peds cache (v1) written, read back and converted; the real conversion runs when GTA3_XBOX_ISO is set.
             add_test(NAME gta3_xbox_peds_cache COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_SOURCE_DIR}/tests/gta3_xbox_peds_cache_test.py")
+            # GTA III street props: the props cache (v1), the IDE reader and the converter; the real conversion runs when GTA3_XBOX_ISO is set.
+            add_test(NAME gta3_xbox_props COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tests/gta3_xbox_props_test.py")
             add_test(NAME gta2_replay_compare COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_replay_compare.py")
             # F10's GTA1 picture items, chosen, saved and read back (the host stubbed).

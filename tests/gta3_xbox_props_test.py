@@ -1,0 +1,146 @@
+"""The GTA III props cache (format v1, tools/gta3_xbox/cache.py's g3props
+part), the IDE reader and the converter tools/gta3_xbox_props.py: the
+synthetic fixture written and read back, the atomic rename, a 2dfx line, the
+damaged-atomic rule, and (only when GTA3_XBOX_ISO names the user's own GTA III
+Xbox disc image) a real conversion. No game data is held here."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+from gta3_xbox import cache, ide  # noqa: E402
+import gta3_xbox_props as props  # noqa: E402
+
+TOOL = ROOT / "tools" / "gta3_xbox_props.py"
+NAMES = ROOT / "tools" / "gta3_xbox" / "propnames.txt"
+
+
+def run_tool(*args):
+    return subprocess.run([sys.executable, "-I", str(TOOL)] + [str(a) for a in args],
+                          capture_output=True, text=True)
+
+
+class Synthetic(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_fixture_roundtrip(self):
+        c = cache.props_fixture()
+        out = self.dir / "cache"
+        os.makedirs(out)
+        cache.props_write(str(out), c)
+        self.assertEqual(cache.props_read_cache(str(out)), c)
+        back = cache.read_props(str(out))
+        self.assertEqual(sorted(back), ["testcone", "testlamp", "testtree"])
+        lamp = back["testlamp"]
+        self.assertEqual(len(lamp.atomics), 1)
+        self.assertEqual([l.pos for l in lamp.lights], [(2.0, 0.0, 5.0)])
+        self.assertEqual((lamp.bbox_min[2], lamp.bbox_max[2]), (-3.0, 3.0))
+        self.assertEqual([a.role for a in back["testcone"].atomics], [0, 1])
+        self.assertEqual(len(back["testtree"].atomics), 1)
+        self.assertEqual(len(cache.read_textures(str(out / "textures.bin"))), 1)
+        r = run_tool("fixture", self.dir / "fx")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(cache.props_read_cache(str(self.dir / "fx")), c)
+        self.assertTrue((self.dir / "fx" / "index.txt").read_text().startswith("g3props 1 "))
+
+    def test_atomic_rename(self):
+        out = self.dir / "cache"
+        props.write_atomically(str(out), lambda f: cache.props_write(f, cache.props_fixture()))
+        self.assertTrue((out / "index.txt").is_file())
+        self.assertFalse(os.path.exists(str(out) + ".tmp"))
+
+        def boom(folder):
+            Path(folder, "index.txt").write_text("partial")
+            raise ValueError("boom")
+        with self.assertRaises(ValueError):
+            props.write_atomically(str(out), boom)
+        self.assertFalse(os.path.exists(str(out) + ".tmp"))
+        self.assertEqual(cache.props_read_cache(str(out)), cache.props_fixture())
+        other = self.dir / "other"
+        os.makedirs(other)
+        (other / "notes.doc").write_text("x")
+        with self.assertRaises(ValueError):
+            props.write_atomically(str(other), lambda f: None)
+        self.assertTrue((other / "notes.doc").exists())
+
+    def test_reader_refuses_damage(self):
+        out = self.dir / "cache"
+        os.makedirs(out)
+        cache.props_write(str(out), cache.props_fixture())
+        p = out / "testlamp.g3o"
+        p.write_bytes(p.read_bytes()[:-5])
+        with self.assertRaisesRegex(ValueError, "testlamp.g3o"):
+            cache.read_props(str(out))
+
+    def test_ide_2dfx_synthetic(self):
+        text = ("objs\n1393, lamppost1, dynsigns, 2, 59, 58, 0\nend\n"
+                "2dfx\n"
+                '1393, -0.436, 0.045, 3.202, 249, 145, 34, 200, 0, "coronastar", "shad_exp", 100, 18, 2.5, 8, 0, 1, 0, 0, 0\n'
+                '1393, 0, 0, 1, 0, 0, 0, 0, 1, "x"\n'
+                "end\n")
+        objs, lights = ide.parse_ide(text)
+        self.assertEqual(objs[1393].dists, [59.0, 58.0])
+        (l,) = lights[1393]
+        self.assertEqual(l.pos, (-0.436, 0.045, 3.202))
+        self.assertEqual(l.rgba, (249, 145, 34, 200))
+        self.assertEqual((l.corona_size, l.range, l.flash), (2.5, 18.0, 1))
+        with self.assertRaisesRegex(ValueError, "line 2"):
+            ide.parse_ide("2dfx\n1, 0, 0, 0, 1, 2, 3, 200, 0, 1\nend\n")
+
+    def test_damaged_rule(self):
+        roles = lambda d: tuple(r for _, r in ide.atomic_roles(d))
+        self.assertEqual(roles((59, 58)), (0, 1))
+        self.assertEqual(roles((78, 250, 60)), (0, 1))
+        self.assertEqual(ide.atomic_roles((78, 250, 60)), [(0, 0), (2, 1)])
+        self.assertEqual(roles((55,)), (0,))
+        self.assertEqual(roles((50, 60)), (0,))
+
+
+GATE = unittest.skipUnless(os.environ.get("GTA3_XBOX_ISO"),
+                           "GTA3_XBOX_ISO not set (the user's own GTA III Xbox disc image)")
+
+
+@GATE
+class Real(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.out = Path(cls.tmp.name) / "props"
+        cls.proc = run_tool("convert", os.environ["GTA3_XBOX_ISO"], cls.out)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_real_convert(self):
+        self.assertEqual(self.proc.returncode, 0, self.proc.stderr)
+        self.assertRegex(self.proc.stdout, r"^converted \d+ props, \d+ lights, \d+ textures; skipped: ")
+        lines = (self.out / "index.txt").read_text().split("\n")
+        self.assertTrue(lines[0].startswith("g3props 1 "))
+        done = {l.split()[1] for l in lines if l.startswith("prop ")}
+        summary = self.proc.stdout.split("\n")[0]
+        for n in props.read_names(NAMES.read_text()):
+            self.assertTrue(n in done or ("%s (" % n) in summary, n)
+        c = cache.read_props(str(self.out))
+        for n in ("lamppost1", "doublestreetlght1", "trafficlight1"):
+            self.assertGreaterEqual(len(c[n].lights), 1, n)
+        self.assertEqual(len(c["trafficcone"].atomics), 1)
+        self.assertEqual(len(c["lamppost1"].atomics), 2)
+        for m in c.values():
+            for a in m.atomics:
+                self.assertTrue(all(s.envmap == 0 for s in a.subs))
+        size = sum(f.stat().st_size for f in self.out.iterdir())
+        self.assertLess(size, 3 * 1024 * 1024)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -844,3 +844,217 @@ def peds_fixture():
 __all__ += ["Bone", "PedPart", "PedModel", "PedTrack", "PedAnim", "PedCache", "write_ped", "read_ped",
             "write_anims", "read_anims", "write_peds_index", "read_peds_index", "peds_read", "peds_write",
             "peds_fixture", "MAX_BONES"]
+
+
+# -- the props cache (g3props 1) ----------------------------------------------
+#
+# A third kind beside the cars and the peds, in its own folder:
+#   index.txt     "g3props 1 <sha256 of the disc image>", then one line per
+#                 prop: "prop <gta3name> <file>"
+#   textures.bin  the G3TX v1 above
+#   <name>.g3o    'G3OB', u32 version = 1, f32 bbox_min[3], bbox_max[3]: the
+#                 whole atomic's box, model space, +Z up, GTA III's units
+#                 u32 nlights, per light: f32 pos[3], u8 rgba[4], f32 corona
+#                 size, f32 range, u32 flash (the IDE 2dfx entry, raw)
+#                 u32 natomics (1 or 2), per atomic: u32 role (0 whole,
+#                 1 damaged), u32 nverts, nidx, nsub, nverts x (f32 pos[3],
+#                 f32 uv[2], u8 prelight rgba[4]) = 24 bytes, nidx x u16, and
+#                 nsub x the 20-byte sub-mesh above (paint 0, envmap 0).
+# Each atomic is in its own geometry space; the frame chain is ignored.
+
+PROPS_INDEX_MAGIC = "g3props"
+PROP_MAGIC = b"G3OB"
+_PROP_HEAD = struct.Struct("<4sI6f")             # 32 bytes
+_PROP_LIGHT = struct.Struct("<3f4B2fI")          # 32 bytes
+_PROP_ATOMIC = struct.Struct("<4I")              # role, nverts, nidx, nsub
+_PROP_VERTEX = struct.Struct("<3f2f4B")          # 24 bytes
+_U32 = struct.Struct("<I")
+
+
+@dataclass
+class PropLight:
+    pos: tuple
+    rgba: tuple
+    corona_size: float
+    range: float
+    flash: int
+
+
+@dataclass
+class PropAtomic:
+    role: int                       # 0 whole, 1 damaged
+    vertices: list                  # (x, y, z, u, v, r, g, b, a)
+    indices: list
+    subs: list
+
+
+@dataclass
+class PropModel:
+    bbox_min: tuple
+    bbox_max: tuple
+    lights: list
+    atomics: list
+
+
+@dataclass
+class PropsCache:
+    sha256: str
+    props: list                     # (gta3name, file)
+    models: dict = field(default_factory=dict)      # file -> PropModel
+    textures: list = field(default_factory=list)
+
+
+def write_prop(path, m):
+    if not 1 <= len(m.atomics) <= 2:
+        raise ValueError("%d atomics, 1 or 2 wanted" % len(m.atomics))
+    with open(path, "wb") as f:
+        f.write(_PROP_HEAD.pack(PROP_MAGIC, VERSION, *m.bbox_min, *m.bbox_max))
+        f.write(_U32.pack(len(m.lights)))
+        for li in m.lights:
+            f.write(_PROP_LIGHT.pack(*li.pos, *li.rgba, li.corona_size, li.range, li.flash))
+        f.write(_U32.pack(len(m.atomics)))
+        for a in m.atomics:
+            if a.role not in (0, 1):
+                raise ValueError("atomic role %d is not 0 or 1" % a.role)
+            if len(a.vertices) > 0x10000:
+                raise ValueError("an atomic has %d vertices, more than u16 indices reach" % len(a.vertices))
+            f.write(_PROP_ATOMIC.pack(a.role, len(a.vertices), len(a.indices), len(a.subs)))
+            f.write(b"".join(_PROP_VERTEX.pack(*v) for v in a.vertices))
+            f.write(struct.pack("<%dH" % len(a.indices), *a.indices))
+            for s in a.subs:
+                f.write(_SUB.pack(s.first, s.count, s.tex, 0, 0, 0, *s.rgba))
+
+
+def read_prop(path, n_textures=None):
+    name = os.path.basename(str(path))
+    with open(path, "rb") as f:
+        r = _Bytes(f.read(), name)
+    magic, version, *box = r.take(_PROP_HEAD)
+    if magic != PROP_MAGIC or version != VERSION:
+        raise ValueError("%s: not a v%d prop model (%r, version %d)" % (name, VERSION, magic, version))
+    (nl,) = r.take(_U32)
+    lights = []
+    for _ in range(nl):
+        v = r.take(_PROP_LIGHT)
+        lights.append(PropLight(tuple(v[:3]), tuple(v[3:7]), v[7], v[8], v[9]))
+    (na,) = r.take(_U32)
+    if not 1 <= na <= 2:
+        raise ValueError("%s: %d atomics, 1 or 2 wanted" % (name, na))
+    atomics = []
+    for k in range(na):
+        role, nv, ni, ns = r.take(_PROP_ATOMIC)
+        where = "%s: atomic %d" % (name, k)
+        if role not in (0, 1):
+            raise ValueError("%s: role %d" % (where, role))
+        vb = r.raw(_PROP_VERTEX.size * nv)
+        verts = [_PROP_VERTEX.unpack_from(vb, j * _PROP_VERTEX.size) for j in range(nv)]
+        idx = list(struct.unpack("<%dH" % ni, r.raw(2 * ni)))
+        subs = []
+        for _ in range(ns):
+            first, count, tex, paint, env, _, *rgba = r.take(_SUB)
+            if paint or env:
+                raise ValueError("%s: sub-mesh paint %d, envmap %d" % (where, paint, env))
+            subs.append(SubMesh(first, count, tex, 0, 0, tuple(rgba)))
+        if ni % 3:
+            raise ValueError("%s: %d indices are not whole triangles" % (where, ni))
+        if any(i >= nv for i in idx):
+            raise ValueError("%s: an index past its %d vertices" % (where, nv))
+        for s in subs:
+            if s.first % 3 or s.count % 3 or s.first + s.count > ni:
+                raise ValueError("%s: sub-mesh %d+%d outside its %d indices" % (where, s.first, s.count, ni))
+            if s.tex != NO_TEXTURE and n_textures is not None and s.tex >= n_textures:
+                raise ValueError("%s: texture %d of %d" % (where, s.tex, n_textures))
+        atomics.append(PropAtomic(role, verts, idx, subs))
+    r.end()
+    return PropModel(tuple(box[:3]), tuple(box[3:]), lights, atomics)
+
+
+def write_props_index(path, sha256, props):
+    for name in [sha256] + [x for t in props for x in t]:
+        if not name or not name.isprintable() or any(c.isspace() for c in name) or "/" in name:
+            raise ValueError("index.txt: name %r is empty, holds a space, a '/' or an unprintable byte" % name)
+    lines = ["%s %d %s" % (PROPS_INDEX_MAGIC, VERSION, sha256)]
+    lines += ["prop %s %s" % p for p in props]
+    with open(path, "w", encoding="latin-1", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def read_props_index(path):
+    """(sha256, [(gta3name, file)])."""
+    with open(path, encoding="latin-1", newline="") as f:
+        lines = f.read().split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    head = lines[0].split(" ") if lines else []
+    if len(head) != 3 or head[0] != PROPS_INDEX_MAGIC or head[1] != str(VERSION) or len(head[2]) != 64:
+        raise ValueError("index.txt: first line %r is not 'g3props 1 <sha256>'" % (lines[0] if lines else ""))
+    out = []
+    for k, line in enumerate(lines[1:], 2):
+        f = line.split(" ")
+        if len(f) != 3 or f[0] != "prop" or not all(f[1:]) or "/" in f[2]:
+            raise ValueError("index.txt line %d: %r" % (k, line))
+        out.append(tuple(f[1:]))
+    return head[2], out
+
+
+def props_read_cache(folder):
+    """The whole props cache folder, checked."""
+    sha, props = read_props_index(os.path.join(folder, "index.txt"))
+    c = PropsCache(sha, props)
+    c.textures = read_textures(os.path.join(folder, "textures.bin"))
+    for _, f in props:
+        if f not in c.models:
+            c.models[f] = read_prop(os.path.join(folder, f), len(c.textures))
+    return c
+
+
+def read_props(folder):
+    """{gta3 name: PropModel} of a props cache folder."""
+    c = props_read_cache(folder)
+    return {n: c.models[f] for n, f in c.props}
+
+
+def props_write(folder, c):
+    """A whole PropsCache into an existing, empty folder."""
+    tw = TextureWriter(os.path.join(folder, "textures.bin"))
+    try:
+        for t in c.textures:
+            tw.add(t)
+    finally:
+        tw.close()
+    for f, m in c.models.items():
+        write_prop(os.path.join(folder, f), m)
+    write_props_index(os.path.join(folder, "index.txt"), c.sha256, c.props)
+
+
+def props_fixture():
+    """A tiny synthetic props cache: testlamp (1 atomic, a light at
+    (2, 0, 5), a box with z from -3 to 3), testcone (a whole and a damaged
+    atomic), testtree (1 atomic) and one 2x2 BGRA8 texture. Every float is
+    exact in f32."""
+    tex = Texture("testtex", FORMATS["BGRA8"], 2, 2,
+                  [bytes([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128]),
+                   bytes([64, 64, 64, 255])], True)
+
+    def quad(x0, x1, z0, z1, shade):
+        c = (shade, shade, shade, 255)
+        return PropAtomic(0, [(x0, 0.0, z0, 0.0, 0.0) + c, (x1, 0.0, z0, 1.0, 0.0) + c,
+                              (x1, 0.0, z1, 1.0, 1.0) + c, (x0, 0.0, z1, 0.0, 1.0) + c],
+                          [0, 1, 2, 0, 2, 3], [SubMesh(0, 6, 0, 0, 0, (255, 255, 255, 255))])
+
+    lamp = PropModel((-0.5, -0.25, -3.0), (2.5, 0.25, 3.0),
+                     [PropLight((2.0, 0.0, 5.0), (249, 145, 34, 200), 2.5, 18.0, 1)],
+                     [quad(-0.5, 2.5, -3.0, 3.0, 110)])
+    whole = quad(-0.25, 0.25, 0.0, 0.5, 65)
+    bent = quad(-0.25, 0.25, 0.0, 0.25, 65)
+    bent.role = 1
+    bent.subs = [SubMesh(0, 6, NO_TEXTURE, 0, 0, (200, 150, 100, 255))]
+    cone = PropModel((-0.25, 0.0, 0.0), (0.25, 0.0, 0.5), [], [whole, bent])
+    tree = PropModel((-1.0, 0.0, 0.0), (1.0, 0.0, 4.0), [], [quad(-1.0, 1.0, 0.0, 4.0, 255)])
+    sha = hashlib.sha256(b"g3props fixture").hexdigest()
+    return PropsCache(sha, [("testlamp", "testlamp.g3o"), ("testcone", "testcone.g3o"), ("testtree", "testtree.g3o")],
+                      {"testlamp.g3o": lamp, "testcone.g3o": cone, "testtree.g3o": tree}, [tex])
+
+
+__all__ += ["PropLight", "PropAtomic", "PropModel", "PropsCache", "write_prop", "read_prop", "write_props_index",
+            "read_props_index", "props_read_cache", "read_props", "props_write", "props_fixture"]
