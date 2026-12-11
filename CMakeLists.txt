@@ -172,6 +172,7 @@ if(APPLE)
             src/macos/gta2_g3tex.c
             src/macos/gta2_peds3d.c
             src/macos/gta2_peds3d_arms.c
+            src/macos/gta2_peds3d_car.c
             src/macos/gta2_peds3d_fall.c
             src/macos/gta2_props3d.c
             src/macos/gta2_fx3d.c
@@ -360,6 +361,18 @@ if(APPLE)
             add_test(NAME gta2_peds3d_arms COMMAND gta2_peds3d_arms_test "${CMAKE_BINARY_DIR}/bin/gta3-peds"
                 "${CMAKE_BINARY_DIR}/bin/gta3-cars")
             set_tests_properties(gta2_peds3d_arms PROPERTIES ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
+            # GTA III people in cars (peds2 Part A): the doors, seats, door timelines and anchors. Pure C, under ASan/UBSan. argv[1]
+            # is the cars v3 fixture; argv[2] and [3] are the real peds and cars caches (checked when present).
+            add_executable(gta2_peds3d_car_test tests/gta2_peds3d_car_test.c src/macos/gta2_peds3d_car.c src/macos/gta2_peds3d.c
+                src/macos/gta2_cars3d.c src/macos/gta2_g3tex.c)
+            target_include_directories(gta2_peds3d_car_test PRIVATE src/macos)
+            target_compile_options(gta2_peds3d_car_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_peds3d_car_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_peds3d_car_test PRIVATE m)
+            add_test(NAME gta2_peds3d_car COMMAND gta2_peds3d_car_test "${CMAKE_BINARY_DIR}/cars3d-fixture-v3"
+                "${CMAKE_BINARY_DIR}/bin/gta3-peds" "${CMAKE_BINARY_DIR}/bin/gta3-cars")
+            set_tests_properties(gta2_peds3d_car PROPERTIES FIXTURES_REQUIRED cars3d_fixture
+                ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # The fall, death and get-up rules of GTA III people (part B): pure C, under ASan/UBSan. argv[1] is the real peds cache
             # when the user has converted one in the build dir (skipped otherwise).
             add_executable(gta2_peds3d_fall_test tests/gta2_peds3d_fall_test.c src/macos/gta2_peds3d_fall.c
