@@ -80,7 +80,35 @@ typedef struct {
     float heading;           /* radians, 0 north, clockwise (the sprite's own angle, blended by --fps; v3d_heading_of_ang16) */
     float shade[3];          /* the game's light of its sprite (the vertex colour) */
     float alpha;             /* 1, or less while it fades out at the view's edge */
+    /* Stage 2 (ped_read and ped_stage2 in gta2_view3d.m; peds2.md 1.1, 1.3, 4). All checked reads, nothing written;
+     * with ped 0 none of these is read (-1s, car 0). */
+    int frame, ticks, per;   /* the Char's bytes +0x68 (the frame in the cycle), +0x70 (the ticks into it) and +0x71 (the
+                                ticks a frame lasts), as sub_00497DF0 reads them (compared at 0x00499061); -1 unread */
+    int event, sub;          /* the Char's +0x0C and +0x10; -1 unread */
+    uint32_t car;            /* the car whose door it works: ped+0x154; when that is 0 and the state is 6, 7 or 9, the
+                                frame's car sprite whose door user car+0x14+16i is this ped (a cop's jack); 0 none */
+    int door;                /* that door's GTA2 index: the byte ped+0x24C, or the i above; -1 none */
+    int pst, psub;           /* ped+0x278 and ped+0x27C; -1 unread */
+    int hp;                  /* the word ped+0x216 (signed); -1 unread */
+    int w238, w240;          /* ped+0x238, ped+0x240; -1 unread */
+    int weapon;              /* the type [w+0x1C] of the weapon sub_00434D70 would give, read without calling it (it writes):
+                                -1 none, -2 in a car (the car's own), -3 not readable */
+    float car_pos[3];        /* car's place (blocks), from its sprite [car+0x50]+0x14 (Q14), as place_of_sprite reads it,
+                                at the ped's own z (ped+0x1B4) */
+    float car_heading;       /* ...and heading, the word [car+0x50]+0x00 through v3d_heading_of_ang16 */
+    int car_ok;              /* 1: car_pos and car_heading were read */
+    int8_t door_rx, door_ry; /* the door's point in the car's CARI list (sub_004BF210; px: +rx the car's left, +ry its nose) */
+    int door_pt_ok;          /* 1: the list has that door */
 } v3d_ped_t;
+
+/* A ped seated in a car (ped+0x16C, its Char freed), for the seated draw: the driver (car+0x54) or a passenger (a
+ * pool ped with +0x16C the car that is not its driver; seated_of_car in gta2_view3d.m). */
+typedef struct {
+    uint32_t ped, car, key;  /* key: its animation slot's, g3pc_seated_key (a shared driver keyed by the car) */
+    int remap, set, is_player;   /* as v3d_ped_t's */
+    int seat, pref_door;     /* the seat it takes (G3PC_SEAT_*), and its door byte ped+0x24C as the preference */
+    float shade[3], alpha;   /* the car's light and fade */
+} v3d_seated_t;
 
 void gta2_view3d_peds_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D people" says gta3 */
 void gta2_view3d_peds_exit(void);       /* gta2_main.c's exit (any thread), as gta2_view3d_cars_exit */

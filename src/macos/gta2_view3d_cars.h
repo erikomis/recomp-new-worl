@@ -32,6 +32,11 @@ typedef struct {
     int roof_ok;             /* ...if its texels were at hand */
     uint16_t damage;         /* car+0x74 (0x7D01 blown up), car+0x8C its stage, car+0xA9 the countdown to the wreck's */
     uint8_t stage, wreck_countdown;   /* sprite (50 at the explosion, 0 after): read this frame, all 0 if unread */
+    uint8_t door_frame[4];   /* each door's open frame, the byte car+0x0C+16i: 0 shut .. 4 open (sub_00421A00 counts up,
+                                sub_00421A80 down); all 0 if unread */
+    int ndoors;              /* the model's CARI door list (sub_004BF210: rec + 14 + rec[4], rec its car info entry), at most 4 */
+    int8_t door_rx[4], door_ry[4];   /* its points (px: +rx the car's left, +ry its nose); 0 doors if unread */
+    uint32_t driver;         /* car+0x54 (sub_004221D0 writes it); 0 none or unread */
 } v3d_car_t;
 
 void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D cars" or "3D effects" says gta3 */
