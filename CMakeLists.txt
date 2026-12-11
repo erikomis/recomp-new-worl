@@ -335,7 +335,8 @@ if(APPLE)
             target_link_libraries(gta2_props3d_test PRIVATE m)
             add_test(NAME gta2_props3d_fixture_write COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_props.py" fixture "${CMAKE_BINARY_DIR}/props3d-fixture")
-            add_test(NAME gta2_props3d COMMAND gta2_props3d_test "${CMAKE_BINARY_DIR}/props3d-fixture")
+            add_test(NAME gta2_props3d COMMAND gta2_props3d_test "${CMAKE_BINARY_DIR}/props3d-fixture"
+                "${CMAKE_SOURCE_DIR}/config/gta2-gta3-props.txt" "${CMAKE_SOURCE_DIR}/tools/gta3_xbox/propnames.txt")
             set_tests_properties(gta2_props3d_fixture_write PROPERTIES FIXTURES_SETUP props3d_fixture)
             set_tests_properties(gta2_props3d PROPERTIES FIXTURES_REQUIRED props3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")

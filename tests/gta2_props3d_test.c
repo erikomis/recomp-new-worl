@@ -3,7 +3,10 @@
  * a replaced lid, and the loose objects' pose. argv[1] is a fixture folder
  * written by `python3 -I tools/gta3_xbox_props.py fixture <dir>`; the damaged
  * copies and the table files are made beside it (<dir>.t1, <dir>.table.txt ...).
- * Run under ASan/UBSan by CMake. */
+ * argv[2] and argv[3], when given, are the shipped table
+ * (config/gta2-gta3-props.txt) and the disc's prop names
+ * (tools/gta3_xbox/propnames.txt): test_real_props_table checks the one
+ * against the other. Run under ASan/UBSan by CMake. */
 #include "gta2_props3d.h"
 
 #include <math.h>
@@ -937,6 +940,65 @@ static void test_object_pose_unknown(void)
     CHECK(g3o_object_pose(&table, &cache, 3, 0.0f, NULL) == 0);
 }
 
+/* Whether name is a line of the prop names file (lower case, '#' comments). */
+static int in_propnames(const char *names_path, const char *name)
+{
+    char line[256];
+    int found = 0;
+    FILE *f = fopen(names_path, "r");
+    if (!f) return 0;
+    while (!found && fgets(line, sizeof line, f)) {
+        char *h = strchr(line, '#');
+        size_t n;
+        if (h) *h = 0;
+        n = strcspn(line, " \t\r\n");
+        line[n] = 0;
+        found = n && strcmp(line, name) == 0;
+    }
+    fclose(f);
+    return found;
+}
+
+/* The shipped table: it parses, every model it names is one of the disc's prop names, and its lamp lines are the
+ * real lamp tiles (Task 3: ste 55, 891, 892 and bil 830, 886 are overhead wires, not lamps). */
+static void test_real_props_table(const char *table_file, const char *names_path)
+{
+    static const struct { const char *style; int tile; } wires[] = { { "ste", 55 }, { "ste", 891 }, { "ste", 892 },
+                                                                     { "bil", 830 }, { "bil", 886 } };
+    g3o_table_t t;
+    char why[256];
+    uint32_t i, lamps = 0;
+    int k;
+    if (g3o_table_load(&t, table_file, why, sizeof why)) {
+        printf("FAIL the shipped table: %s\n", why);
+        failures++;
+        return;
+    }
+    CHECK(t.ntiles > 0);
+    for (i = 0; i < t.ntiles; i++) {
+        const g3o_tile_rule_t *r = &t.tiles[i];
+        if (r->role == G3O_LAMP) lamps++;
+        for (k = 0; k < r->nmodels; k++)
+            if (!in_propnames(names_path, r->models[k])) {
+                printf("FAIL tile %s %d: model %s is not in %s\n", r->style, r->tile, r->models[k], names_path);
+                failures++;
+            }
+        for (k = 0; k < (int)(sizeof wires / sizeof wires[0]); k++)
+            if (!strcmp(r->style, wires[k].style) && r->tile == wires[k].tile) {
+                printf("FAIL tile %s %d is a wire, not a lamp\n", r->style, r->tile);
+                failures++;
+            }
+    }
+    CHECK(lamps > 0);
+    for (i = 0; i < t.nobjs; i++)
+        if (t.objs[i].pose != G3O_OBJ_HIDE && !in_propnames(names_path, t.objs[i].model)) {
+            printf("FAIL object %d: model %s is not in %s\n", t.objs[i].gta2model, t.objs[i].model, names_path);
+            failures++;
+        }
+    CHECK(in_propnames(names_path, "lamppost1") && !in_propnames(names_path, "lamppost"));   /* the lookup itself */
+    g3o_table_free(&t);
+}
+
 int main(int argc, char **argv)
 {
     char why[256];
@@ -966,6 +1028,7 @@ int main(int argc, char **argv)
     test_place_rebuild();
     test_object_pose();
     test_object_pose_unknown();
+    if (argc >= 4) test_real_props_table(argv[2], argv[3]);
     g3o_close(&cache);
     g3o_table_free(&table);
     if (failures) { printf("%d failure(s)\n", failures); return 1; }

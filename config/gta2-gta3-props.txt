@@ -1,0 +1,85 @@
+# GTA2 map furniture -> GTA III street prop, for GTA2's 3D view (mode B with the user's own GTA III Xbox props).
+# Names only, no game data. '#' starts a comment. The owner may edit this file.
+#
+# tile <style> <tile> <one|pair|patch> <model>[,<model>...] <lamp|trunk> [at <u> <v>] [pole <u> <v>]
+#      [below <tile>[,<tile>...]] [yaw <deg>]
+# object <gta2model> <gta3model> <whole|damaged|falling|lying|hide>
+#
+# <style> is the style the game loaded (wil, ste, bil); tile numbers are that style's. A tile line replaces that
+# tile where it is a floating lid (a lid over the column's ground, four empty sides) by the model. <model> is a
+# GTA III prop name as the props cache's index.txt lists it (tools/gta3_xbox_props.py convert; the candidates are
+# tools/gta3_xbox/propnames.txt).
+#
+# Lamps: the model's light (the mean of its 2dfx lights) goes on `at`, the lamp head's centre on the tile, and the
+# model is turned so its arm points from `pole` to `at`. `pole` is where the tile's arm or bracket ends: GTA2's own
+# pole or wall (u right, v down, in tile units before the face's flip and rotation; it may lie up to a tile past the
+# edge, where GTA2's pole column is). The model's base is checked where it lands: not on a road, not in a solid
+# block, not off the map, not more than a block from `pole` (reach), and its light within a block of the lid's
+# height (no stretching). A refused lamp keeps its tile, and the log counts why. `below` lists the flat sides that
+# draw GTA2's pole in the pole point's column; they are hidden when the model is placed. `pair` joins a tile with a
+# same-tile neighbour at the same level into one lamp; `one` places a lamp per tile. `yaw` turns the model about
+# its light after the fit.
+#
+# Points, poles and heights: Task 3's findings (texels measured per tile; poles found in the map). Models: chosen
+# by comparing renders of the GTA III candidates with the tile images (work/o5/ in the main checkout). Heights of
+# the candidates' lights over their base, in blocks: lamppost1 1.25, lamppost3 1.42, streetlamp2 1.02,
+# doublestreetlght1 1.91, lamppost2 2.07; their arm (light to pole) 0.23, 0.48, 0.17 apart (two globes, no arm),
+# 0.55, two arms of 0.55.
+
+# ---- wil ----------------------------------------------------------------------------------------------------------
+
+# 203: a lamp head on a bracket from a building wall (head 0.30 off the wall, 1-2 blocks over the pavement). A
+# mirrored pair is one lamp: the housing runs on over the shared edge, two brackets into the same wall. lamppost1,
+# a single head on a short curved arm: its pole stands against the wall (0.07 off it) and the head hangs where
+# GTA2's does. lamppost3's longer arm (0.48) would put its pole inside the wall; doublestreetlght1 (0.55) is refused
+# as no ground (its base lands in the building). The pole point is nudged 0.05 off the wall into the lamp's own
+# cell. No GTA2 pole to hide.
+tile wil 203 pair lamppost1 lamp at 0.82 0.30 pole 0.90 0.05
+
+# 737: a wide fixture with four bulbs in a row, hanging from a bar along a building wall (0.30 off the wall, 1-2
+# blocks up). streetlamp2, two globes on a crossbar, turned a quarter so its globes run along the wall like the
+# bulbs; its post stands under the fixture on the pavement. No GTA2 pole to hide.
+tile wil 737 one streetlamp2 lamp at 0.49 0.30 pole 0.49 0.05 yaw 90
+
+# 750: a cobra head on a straight arm from a pole column (flat side 757, on a median) half a block past the bottom
+# edge. doublestreetlght1, a straight arm to a cobra head, its pole in GTA2's pole column. Most of these hang 4
+# blocks up: refused by the height rule (accepted by the owner).
+tile wil 750 one doublestreetlght1 lamp at 0.49 0.62 pole 0.49 1.50 below 757
+
+# ---- ste ----------------------------------------------------------------------------------------------------------
+
+# 96: two heads on a crossbar, a bracket to the bottom edge. Most hang from a pole column (flat side 97) whose other
+# side carries a second 96 (one GTA2 lamp = pole + 2 tiles), the rest from sign gantries over the road. `one`: the
+# two lamps of a pole are not neighbours, and two 96 neighbours are two lamps on a gantry. doublestreetlght1: its
+# 0.55 arm puts its pole in GTA2's pole column, two of them back to back on a two-armed pole, as GTA2 draws it
+# (lamppost2, the GTA III double lamp, has its pole under the heads: on the road there). One head for two. Most
+# hang 3 blocks up (refused by the height rule, light 1.91) or from gantries over the road (refused as road).
+tile ste 96 one doublestreetlght1 lamp at 0.50 0.79 pole 0.50 1.50 below 97
+
+# 98: a cobra head on a long straight arm from a pole column (flat side 97) half a block past the left edge.
+# doublestreetlght1, the straight arm and cobra head; its arm is shorter than GTA2's (0.55 of 1.09), so its pole
+# lands in the lamp's own cell, over the road for 16 of ste's 17 98s: refused as road (the last by height).
+tile ste 98 one doublestreetlght1 lamp at 0.59 0.49 pole -0.50 0.50 below 97
+
+# ---- bil ----------------------------------------------------------------------------------------------------------
+
+# 576: the same picture as ste 96, the pole's flat side is 577. Most hang 4-5 blocks up: refused by height.
+tile bil 576 one doublestreetlght1 lamp at 0.50 0.79 pole 0.50 1.50 below 577
+
+# 578: the same picture as ste 98, pole 577. As there, the base lands in the lamp's own cell, over the road for 54
+# of the 64: refused as road.
+tile bil 578 one doublestreetlght1 lamp at 0.59 0.49 pole -0.50 0.50 below 577
+
+# 895: a lamp head on a diagonal bracket from a building wall at the left edge (head at the top left, 0.30 from the
+# bracket's end). A wall lamp like wil 203: lamppost1, its pole against the wall. The pole point is nudged 0.05
+# along the bracket off the wall. The high ones (3-5 blocks) are refused by height.
+tile bil 895 one lamppost1 lamp at 0.22 0.06 pole 0.04 0.23
+
+# ---- not tiles --------------------------------------------------------------------------------------------------
+
+# Traffic lights: not a tile in any style (Task 3). GTA2 draws them as code objects made by the junction code: kind
+# 170, the housing (sprite frame 548), and kind 255, the lamp bar (frames 549, 550, 551: red, green, amber). They
+# come in as loose objects (an `object` line, trafficlight1) with the stage 3 objects.
+#
+# Not lamps (Task 3, no line): ste 55, 891, 892 and bil 830, 886 are overhead wires; ste 54, bil 888 and wil 150
+# are wire anchors.
