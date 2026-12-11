@@ -77,7 +77,7 @@ typedef struct {
     int in_car;              /* ped+0x16C is not 0 */
     float pos[3];            /* where it is drawn (blocks): the sprite's place, which --fps blends between ticks */
     float tick_pos[3];       /* ped+0x1AC..0x1B4, the place of the last tick: its speed is measured on it */
-    float heading;           /* radians, 0 north, clockwise ([ped+0x168]+0x40, v3d_heading_of_ang16) */
+    float heading;           /* radians, 0 north, clockwise (the sprite's own angle, blended by --fps; v3d_heading_of_ang16) */
     float shade[3];          /* the game's light of its sprite (the vertex colour) */
     float alpha;             /* 1, or less while it fades out at the view's edge */
 } v3d_ped_t;

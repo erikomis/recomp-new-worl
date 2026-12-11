@@ -10,7 +10,7 @@
  *    --fps, as mode A draws the sprite), its feet there: each model's feet
  *    are measured once, posed at its idle clip's first frame (the cache's box
  *    is the bind pose, which lies along +x, not the standing ped); turned to
- *    the ped's heading ([ped+0x168]+0x40) plus the model's yaw offset
+ *    the sprite's own angle (the ped's heading [ped+0x168]+0x40 at a tick) plus the model's yaw offset
  *    (V3D_PED_YAW, measured with GTA2_3D_CHECK=peds: the heading against the
  *    way the ped moves), scaled by V3D_PED_BLOCKS_PER_UNIT;
  *  - its clip from its speed over the ground (idle, walk, run with

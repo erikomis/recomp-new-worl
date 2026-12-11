@@ -1388,14 +1388,14 @@ static int car_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s) {
     return gta2_view3d_cars_draw(e, &c);
 }
 /* A ped for gta2_view3d_peds_draw: what ped_read took, the sprite's place (blended by --fps, as its quad), its
- * light before the fade and the fade. The heading is the ped's ([ped+0x168]+0x40), else (no physics object) the
- * sprite's own angle. */
+ * light before the fade and the fade. The heading is the sprite's own angle, blended by --fps like its place (the
+ * same value as [ped+0x168]+0x40 at a tick, and one clock with the position). */
 static int ped_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s, int i, uint32_t me) {
     v3d_ped_t p;
     p.ped = s->ped, p.remap = s->remap, p.set = s->ped_set, p.is_player = s->ped && s->ped == me;
     p.state = s->anim_state, p.flags = s->ped_flags, p.in_car = s->ped_in_car;
     memcpy(p.pos, s->pos, sizeof p.pos), memcpy(p.tick_pos, s->ped_pos, sizeof p.tick_pos);
-    p.heading = s->ped_head_ok ? s->ped_heading : s->heading;
+    p.heading = s->heading;
     memcpy(p.shade, g_shade0[i], sizeof p.shade);
     p.alpha = g_fade[i];
     return gta2_view3d_peds_draw(e, &p);
@@ -2933,9 +2933,10 @@ static void car_key_note(uint32_t spr) {
  * 0x1000000 burning, 0x800 armed), +0x244 the byte of its clothes' remap
  * (0xFF none: sub_00435720 at 0x00435762, the getter sub_00433BA0), +0x26C
  * its sprite set 0, 1 or 2 (the frame base 0, 0x9E or 0x13C, 0x00497E1C..
- * 0x00497E44). The heading, a second checked read, only for a ped the 3D
- * people may draw (its state gated in, not hidden, not in a car). Nothing is
+ * 0x00497E44). The ped's own heading ([phys+0x40]), a second checked read, only
+ * under GTA2_3D_CHECK=peds (for the facing line); the drawing uses the sprite's angle. Nothing is
  * written. ped 0 and -1s: not read. */
+static int peds_check_on(void);
 static void ped_read(uint32_t spr, v3d_sprite_t *s) {
     s->anim_state = s->ped_set = s->remap = -1, s->ped = s->owner = 0;
     s->ped_flags = 0, s->ped_in_car = 0, s->ped_head_ok = 0, s->ped_heading = 0;
@@ -2956,7 +2957,7 @@ static void ped_read(uint32_t spr, v3d_sprite_t *s) {
     uint32_t phys = PED_U32(0x168);
 #undef PED_U32
     uint16_t a16 = 0;
-    if (v3d_ped_gate(s->anim_state) && !(s->ped_flags & 0x02000000u) && !s->ped_in_car && phys && !guest_read(phys + 0x40, &a16, 2))
+    if (peds_check_on() && v3d_ped_gate(s->anim_state) && !(s->ped_flags & 0x02000000u) && !s->ped_in_car && phys && !guest_read(phys + 0x40, &a16, 2))
         s->ped_heading = v3d_heading_of_ang16(a16), s->ped_head_ok = 1;
 }
 
