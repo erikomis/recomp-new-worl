@@ -1256,3 +1256,45 @@ int g3o_signal_fit(const v3d_dmap_t *map, const g3o_model_t *md, int atomic, con
     else head[0] = H[0], head[1] = H[1], head[2] = hz;
     return R_OK;
 }
+
+int g3o_signal_lamp_of_frame(int frame)
+{
+    switch (frame) {
+    case 549: return G3O_LAMP_TOP;                      /* red */
+    case 551: return G3O_LAMP_MIDDLE;                   /* amber */
+    case 550: return G3O_LAMP_BOTTOM;                   /* green */
+    default: return -1;
+    }
+}
+
+int g3o_signal_lamp(const g3o_model_t *md, const float m[12], float heading, int lamp, float out[12])
+{
+    float f[2] = { sinf(heading), -cosf(heading) }, H[2] = { 0, 0 }, w[3][3], tmp[3], r, a[2];
+    int n = 0;
+    if (!md || !md->nlights || lamp < G3O_LAMP_TOP || lamp > G3O_LAMP_BOTTOM) return 0;
+    for (uint32_t k = 0; k < md->nlights; k++) {         /* the heads' middle, as g3o_signal_fit takes it */
+        const float *q = md->lights[k].pos;
+        H[0] += (m[0] * q[0] + m[1] * q[1] + m[2] * q[2] + m[3]) / (float)md->nlights;
+        H[1] += (m[4] * q[0] + m[5] * q[1] + m[6] * q[2] + m[7]) / (float)md->nlights;
+    }
+    for (uint32_t k = 0; k < md->nlights; k++) {         /* the head facing the signal's way: its lights, top first */
+        const float *q = md->lights[k].pos;
+        float v[3] = { m[0] * q[0] + m[1] * q[1] + m[2] * q[2] + m[3], m[4] * q[0] + m[5] * q[1] + m[6] * q[2] + m[7],
+                       m[8] * q[0] + m[9] * q[1] + m[10] * q[2] + m[11] };
+        int j;
+        if ((v[0] - H[0]) * f[0] + (v[1] - H[1]) * f[1] <= 1e-4f) continue;
+        if (n == 3) return 0;
+        for (j = n++; j > 0 && w[j - 1][2] < v[2]; j--) memcpy(w[j], w[j - 1], sizeof w[j]);
+        memcpy(w[j], v, sizeof v);
+    }
+    if (n != 3) return 0;
+    for (int k = 1; k < 3; k++)                         /* one above another: a column, the lamps apart */
+        if (hypotf(w[k][0] - w[0][0], w[k][1] - w[0][1]) > 0.02f || w[k - 1][2] - w[k][2] < 1e-3f) return 0;
+    r = 0.45f * (w[0][2] - w[2][2]) / 2;
+    a[0] = -f[1], a[1] = f[0];                          /* across the facing, horizontal */
+    memcpy(tmp, w[lamp], sizeof tmp);
+    out[0] = r * a[0], out[1] = r * f[0], out[2] = 0, out[3] = tmp[0] + 0.01f * f[0];
+    out[4] = r * a[1], out[5] = r * f[1], out[6] = 0, out[7] = tmp[1] + 0.01f * f[1];
+    out[8] = 0,        out[9] = 0,        out[10] = r, out[11] = tmp[2];
+    return 1;
+}

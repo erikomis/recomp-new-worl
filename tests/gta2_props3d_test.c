@@ -1196,10 +1196,69 @@ static void test_signal_fit(void)
     CHECK(g3o_signal_fit(&map, &md, 0, pos, 0.0f, m, head) == G3O_FIT_HEIGHT);
     pos[2] = 3.0f;
     CHECK(g3o_signal_fit(&map, &md, 0, pos, PI_F / 2, m, head) == G3O_FIT_REACH);  /* facing east: the road both ways */
-    CHECK(g3o_signal_fit(NULL, &md, 0, pos, 0.0f, m, head) == G3O_FIT_NOMODEL && g3o_signal_fit(&map, NULL, 0, pos, 0.0f, m, head) != 0);
+    CHECK(g3o_signal_fit(NULL, &md, 0, pos, 0.0f, m, head) == G3O_FIT_NOMODEL &&
+          g3o_signal_fit(&map, NULL, 0, pos, 0.0f, m, head) == G3O_FIT_NOMODEL);
     md.nlights = 0;
     CHECK(g3o_signal_fit(&map, &md, 0, pos, 0.0f, m, head) == G3O_FIT_NOMODEL);
     CHECK(!strcmp(g3o_fit_reason(G3O_FIT_REACH), "reach") && !strcmp(g3o_fit_reason(99), "?"));
+}
+
+/* GTA2's lamp-bar frame to the lamp it lights: 549 red the top, 551 amber the middle, 550 green the bottom */
+static void test_signal_lamp_of_frame(void)
+{
+    CHECK(g3o_signal_lamp_of_frame(549) == G3O_LAMP_TOP);
+    CHECK(g3o_signal_lamp_of_frame(551) == G3O_LAMP_MIDDLE);
+    CHECK(g3o_signal_lamp_of_frame(550) == G3O_LAMP_BOTTOM);
+    CHECK(g3o_signal_lamp_of_frame(548) == -1 && g3o_signal_lamp_of_frame(552) == -1 && g3o_signal_lamp_of_frame(0) == -1 &&
+          g3o_signal_lamp_of_frame(-1) == -1);
+}
+
+/* trafficlight1's six lights, as the cache has them: three a head, one above another (z 3.161, 2.829, 2.483), the
+ * heads at y 0.769 (facing +Y) and -0.419 (facing -Y), listed out of order */
+static g3o_light_t sig6_lights[6];
+static void test_signal_lamp(void)
+{
+    g3o_model_t md = signal_model();
+    static const float L[6][3] = { { -3.684f, 0.769f, 2.829f }, { -3.684f, 0.769f, 2.483f }, { -3.715f, -0.419f, 3.161f },
+                                   { -3.715f, -0.419f, 2.829f }, { -3.715f, -0.419f, 2.483f }, { -3.684f, 0.769f, 3.161f } };
+    static const float Z[3] = { 3.161f, 2.829f, 2.483f };         /* top, middle, bottom */
+    const float r = 0.45f * (3.161f - 2.483f) / 2 * S;            /* the lens: 0.45 of the lamps' spacing */
+    float m[12], head[3], out[12], c[3], w[3], d[3], pos[3] = { 12.3f, 10.0f, 3.0f };
+    memset(sig6_lights, 0, sizeof sig6_lights);
+    for (int k = 0; k < 6; k++) memcpy(sig6_lights[k].pos, L[k], sizeof L[k]);
+    md.nlights = 6, md.lights = sig6_lights;
+    road_plate(4);
+    for (int south = 0; south < 2; south++) {
+        float h = south ? PI_F : 0.0f, f[2] = { sinf(h), -cosf(h) };
+        CHECK(g3o_signal_fit(&map, &md, 0, pos, h, m, head) == G3O_FIT_OK);
+        for (int lamp = 0; lamp < 3; lamp++) {
+            /* the lamp: the light at its height on the head facing the signal's way (the heads face outward: the one
+             * north of the arm faces north, the smaller world y) */
+            float q[3] = { -3.684f, 0.769f, Z[lamp] }, q2[3] = { -3.715f, -0.419f, Z[lamp] }, w2[3];
+            apply(m, q, w), apply(m, q2, w2);
+            if (south ? w2[1] > w[1] : w2[1] < w[1]) memcpy(w, w2, sizeof w);
+            CHECK(south ? w[1] > 10.0f : w[1] < 10.0f);
+            CHECK(g3o_signal_lamp(&md, m, h, lamp, out) == 1);
+            apply(out, (float[]){ 0, 0, 0 }, c);
+            CHECK(fabsf(c[0] - (w[0] + 0.01f * f[0])) < 1e-4f && fabsf(c[1] - (w[1] + 0.01f * f[1])) < 1e-4f && NEAR(c[2], w[2]));
+            apply(out, (float[]){ 1, 0, 0 }, d);                 /* across: horizontal, square to the facing, r long */
+            for (int j = 0; j < 3; j++) d[j] -= c[j];
+            CHECK(NEAR(d[2], 0) && fabsf(d[0] * f[0] + d[1] * f[1]) < 1e-5f && fabsf(hypotf(d[0], d[1]) - r) < 1e-5f);
+            apply(out, (float[]){ 0, 0, 1 }, d);                 /* up: r */
+            CHECK(NEAR(d[0], c[0]) && NEAR(d[1], c[1]) && fabsf(d[2] - c[2] - r) < 1e-5f);
+            apply(out, (float[]){ 0, 1, 0 }, d);                 /* the disc's normal: the facing */
+            for (int j = 0; j < 3; j++) d[j] -= c[j];
+            CHECK(d[0] * f[0] + d[1] * f[1] > 0 && NEAR(d[2], 0));
+        }
+        CHECK(g3o_signal_lamp(&md, m, h, 3, out) == 0 && g3o_signal_lamp(&md, m, h, -1, out) == 0);
+    }
+    /* no lamp: a head with one light (the 2-light model), or none */
+    {
+        g3o_model_t m2 = signal_model();
+        CHECK(g3o_signal_fit(&map, &m2, 0, pos, 0.0f, m, head) == G3O_FIT_OK);
+        CHECK(g3o_signal_lamp(&m2, m, 0.0f, G3O_LAMP_TOP, out) == 0);
+        CHECK(g3o_signal_lamp(NULL, m, 0.0f, G3O_LAMP_TOP, out) == 0);
+    }
 }
 
 static void test_object_pose_unknown(void)
@@ -1324,6 +1383,8 @@ int main(int argc, char **argv)
     test_object_pose_unknown();
     test_object_matrix();
     test_signal_fit();
+    test_signal_lamp_of_frame();
+    test_signal_lamp();
     if (argc >= 4) test_real_props_table(argv[2], argv[3]);
     else printf("FAIL the shipped table and the prop names were not given (argv[2], argv[3])\n"), failures++;
     g3o_close(&cache);

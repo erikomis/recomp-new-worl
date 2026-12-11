@@ -54,6 +54,16 @@ typedef struct {
  * amber) set by that code. */
 #define V3D_SIGNAL_LAMP_KIND 255
 
+/* A traffic light's lamp bar as its sprite shows it this frame. */
+typedef struct {
+    float pos[3];            /* the sprite's place (blocks) */
+    float heading;           /* the sprite's heading (radians, the view's) */
+    int frame;               /* its frame ([sprite+0x22]): 549 red, 550 green, 551 amber */
+    uint8_t rgb[3];          /* its image's commonest colour (v3d_roof_rgb, from its texels) */
+    int rgb_ok;              /* 0 when its texels were not at hand: the card stays */
+    float alpha;             /* 1, or less while it fades out at the view's edge */
+} v3d_lamp_t;
+
 #ifdef __OBJC__
 #import <Metal/Metal.h>
 /* After the city's faces, in the same encoder: the placed props within far
@@ -77,11 +87,15 @@ int gta2_view3d_props_objects_begin(const void *u, size_t ulen, const v3d_dmap_t
  * failed). The encoder's pipeline, depth state, cull mode, vertex buffers
  * 0-3, fragment buffers 0-1, texture 0 and sampler 0 are then the props'. */
 int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o);
-/* A traffic light's lamp bar (kind V3D_SIGNAL_LAMP_KIND) at pos facing
- * heading: 1 with out the place its card moves to (the middle of the lights
- * facing its way on the GTA III model this frame drew for its housing, a
- * hair in front of them), 0 when its housing kept its card (the bar stays). */
-int gta2_view3d_props_signal_lamp(const float pos[3], float heading, float out[3]);
+/* A traffic light's lamp bar (kind V3D_SIGNAL_LAMP_KIND), after its housing
+ * (gta2_view3d_props_object, the same frame): 2 drawn as GTA III's lit lamp
+ * (the caller leaves its card out): the lamp its frame lights on the head
+ * this frame drew for its housing, a lens-sized emissive disc in rgb, the
+ * frame's colour; 1 with out the place its card moves to (the heads' middle,
+ * a hair in front) when the housing was drawn but the lamp cannot be (a
+ * frame not 549-551, no colour, no three lights); 0 when its housing kept its
+ * card (the bar stays). On 2 the encoder's state is the props', as above. */
+int gta2_view3d_props_signal_lamp(id<MTLRenderCommandEncoder> e, const v3d_lamp_t *l, float out[3]);
 #endif
 
 #endif

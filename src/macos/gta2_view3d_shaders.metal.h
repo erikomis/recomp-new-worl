@@ -239,7 +239,8 @@ V3D_MSL_U
  * lists the instances drawn (instance_id indexes it). U is the city's (buffer
  * 1 of the vertex, 0 of the fragment stage); PD the material's (buffer 1 of
  * the fragment stage): its colour, light.x the ambient (the cars' factor),
- * light.y textured, light.z blended (a see-through material: its alpha kept,
+ * light.y textured (under 0: emissive, its colour as it is, unlit and
+ * untextured: a traffic light's lit lens), light.z blended (a see-through material: its alpha kept,
  * else 1), light.w the fade (1 none; under 1 a loose object fading at the
  * view's edge, cut by the cars' ordered dither). Lit as the cars are but with no sun (the models have no normals):
  * prelight + ambient, times the material and its texture, times the scene's
@@ -275,7 +276,7 @@ static const char *k_v3d_props_src __attribute__((unused)) =
 "        uint2 q = uint2(in.pos.xy) & 3u;\n"
 "        if (d.light.w * 16.0f <= bayer[q.y * 4u + q.x] + 0.5f) discard_fragment();\n"
 "    }\n"
-"    float3 rgb = c.rgb * (in.pre + d.light.x) * in.shade;\n"
+"    float3 rgb = d.light.y < 0 ? c.rgb : c.rgb * (in.pre + d.light.x) * in.shade;\n"
 "    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
 "    return float4(rgb, c.a);\n"
 "}\n";

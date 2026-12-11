@@ -248,4 +248,22 @@ const char *g3o_fit_reason(int rc);                 /* "ok", "road", "solid", "o
 int g3o_signal_fit(const v3d_dmap_t *map, const g3o_model_t *md, int atomic, const float pos[3], float heading, float m[12],
                    float head[3]);
 
+/* The lamp GTA2's lamp bar lights (kind 0xFF, its frame set by the junction
+ * code sub_004C3C70): 549 red the top lamp, 551 amber the middle, 550 green
+ * the bottom, as on GTA III's heads; -1 for any other frame (the bar keeps
+ * its card). */
+enum { G3O_LAMP_TOP, G3O_LAMP_MIDDLE, G3O_LAMP_BOTTOM };
+int g3o_signal_lamp_of_frame(int frame);
+
+/* The lens of a traffic light's lamp (G3O_LAMP_*): on the model md placed at
+ * m (g3o_signal_fit's), the head whose lights face heading (as the fit picks
+ * them), its light at that height (top the highest of its three). 1 with out
+ * the 3 x 4 taking a unit disc in model x-z (x across, z up; +y the normal,
+ * toward the facing) to the world: centred on that 2dfx light (the lens'
+ * dome) and 0.01 block in front of it, its radius 0.45 of the head's lamp
+ * spacing (the lenses sit side by side in the head). 0 (the card stays) when
+ * md is NULL, lamp is out of range, or that head has not exactly three lights
+ * one above another. */
+int g3o_signal_lamp(const g3o_model_t *md, const float m[12], float heading, int lamp, float out[12]);
+
 #endif

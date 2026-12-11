@@ -104,7 +104,9 @@ The file is `config/gta2-gta3-props.txt`, with `#` comments.
   - `<style>` is `wil`, `ste` or `bil`.
   - `at` and `pole` are the lamp point and the pole point, in the tile's own space (0..1, before the face's flip and rotation). They are required for `lamp`.
   - A list of models is picked stably by a hash of the group's first cell.
-- **Object lines:** `object <gta2model> <gta3model> <whole|damaged|falling|lying|hide>`
+- **Object lines:** `object <gta2model> <gta3model> <whole|damaged|falling|lying|hide|signal> [yaw <deg>]` (Ruling AB, added in Task 9)
+  - `yaw` turns the model about its vertical before the pose's tilt, from its +X toward its +Y, -360..360. `hide` and `signal` take no yaw. A line has 4 tokens, or 6 with `yaw <deg>`.
+  - `signal` is the traffic light's housing (kind 170). It is placed by `g3o_signal_fit` on the live map, not by `g3o_object_matrix`. Its lamp bar (kind 255) has no line: its frame lights the model's matching lamp (Ruling AA).
 
 ## Review Focus
 
@@ -404,7 +406,7 @@ Added on 2026-12-11 after the owner moved these out of "out of scope" (spec, sta
 
 **Interfaces:**
 - Consumes: `gta2_view3d_shadow_box(cx, cy, z, heading, half_len, half_wid, alpha, tex)` from `src/macos/gta2_view3d_shadow.h` (shadows plan, Task 1 and its fix wave; it lays the shadow on each block's ground, ramps included, and leaves out only the parts with no ground). Queue between `gta2_view3d_shadow_frame` and `gta2_view3d_shadow_flush` (`draw_sprites` flushes after the cars and people: the props' queueing must come before that flush); a shadow queued at any other time is not drawn. `shad_ped` lives in the cars' cache: the props' shadows need the cars' cache converted with it (`gta3_xbox_cars.py convert` now says `shadows: shad_car, shad_ped from particle.txd`), and with an older cache there are none. If the shadows branch has not landed on main yet, this task waits for it.
-- Produces: the `spin` and `decal` poses in the table grammar: `object <gta2model> <gta3model|-> <whole|damaged|falling|lying|hide|spin|decal>`; `-` is only valid with `decal`.
+- Produces: the `spin` and `decal` poses in the table grammar: `object <gta2model> <gta3model|-> <whole|damaged|falling|lying|hide|signal|spin|decal> [yaw <deg>]`; `-` is only valid with `decal`. Keep Task 9's rules (Ruling AB): 4 tokens, or 6 with `yaw <deg>`; `hide` and `signal` take no yaw (decide and test whether `decal` and `spin` take one).
 
 - [ ] **Step 1: Test the table parser** for `spin` and `decal`, and that `decal` with a model, or `spin` without one, is a parse error with the line number.
 - [ ] **Step 2: Converter and its test**, then convert to `work/props-cache` and list the new atomics.

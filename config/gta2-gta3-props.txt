@@ -138,8 +138,8 @@ object 7 bin1 whole
 object 157 bin1 whole
 
 # Cardboard boxes (4; squashed 52 keeps its card); the brown box that tumbles (14, then 57 tumbling, 58 on its side);
-# the wooden crate (12; splintering 50 and splinters 51 keep their cards). The parcels (23) have no GTA III match
-# in the cache's candidates beside these boxes: cardboardbox4, a plain closed box (43 bursting, 44 burst keep cards).
+# the wooden crate (12; splintering 50 and splinters 51 keep their cards). The parcels (23) have no exact GTA III
+# match; the nearest is cardboardbox4, a plain closed box (43 bursting, 44 burst keep cards).
 object 4 cardboardbox whole
 object 14 cardboardbox2 whole
 object 57 cardboardbox2 lying
@@ -189,9 +189,12 @@ object 180 phonebooth1 whole yaw 180
 # Traffic light: not a tile in any style (Task 3). GTA2 draws it as two code objects made by the junction code
 # (sub_004C3C70): kind 170, the housing (frame 548), hanging 2 blocks over the road at a junction's mouth, and kind
 # 255, the lamp bar (frames 549, 550, 551: red, green, amber), 0.094 block ahead of it. 170 becomes trafficlight1
-# (signal): its pole stands on the nearer pavement beside the road, across the signal's facing, and its arm reaches
-# back over the road so that its heads hang at the signal's line (refused, the card kept, when no pavement is
-# within 2.5 blocks or the heads would hang more than a block from GTA2's housing or a block off its height). 255
-# has no line: when its housing is drawn as the model, its card (GTA2's own colour, from the frame) moves to the
-# model's heads that face its way; otherwise it stays with the housing's card.
+# (signal): its pole stands on the pavement beside the road, across the signal's facing, and its arm reaches back
+# over the road so that its heads hang at the signal's line. Refused, the card kept, when no pole can stand with
+# the heads within a block of GTA2's housing (the pole then at most the arm plus a block away: about 2.27 blocks
+# for trafficlight1), or when the heads would hang more than a block off its height. 255 has no line: when its
+# housing is drawn as the model, the lamp its frame lights (549 red the top, 551 amber the middle, 550 green the
+# bottom, of the head facing its way) is drawn lit, a lens-sized disc on that lamp in the frame's own colour, and
+# its card left out (the owner's rule: nothing stays 2D). With no such lamp (another frame, the frame's texels not
+# at hand, a head without three lights) its card moves to the model's heads; with the housing's card it stays.
 object 170 trafficlight1 signal
