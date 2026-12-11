@@ -16,6 +16,7 @@ followed by its body. The chunk types read here:
     0x06 Texture         0x07 Material        0x08 Material list
     0x0E Frame list      0x0F Geometry        0x10 Clump
     0x14 Atomic          0x1A Geometry list   0x120 Material effects (MatFX)
+    0x116 Skin PLG and 0x11E HAnim PLG: kept as raw bodies (see skin.py)
     0x50E Bin mesh       0x510 Native data    0x511 Xbox vertex format
     0x253F2FE Frame (node) name
 Any other chunk is skipped by its size. A chunk whose size runs past its
@@ -99,6 +100,8 @@ ATOMIC = 0x14
 TEXTURE_NATIVE = 0x15
 TEX_DICTIONARY = 0x16
 GEOMETRY_LIST = 0x1A
+SKIN_PLG = 0x116
+HANIM_PLG = 0x11E
 MATFX = 0x120
 BIN_MESH = 0x50E
 NATIVE_DATA = 0x510
@@ -132,6 +135,7 @@ class Frame:
     name: str
     parent: int                     # -1 for a root
     matrix: tuple                   # 3 rows x 4: (right, up, at, pos) as columns; parent <- local
+    hanim: bytes = None             # the raw body of its HAnim PLG (0x11E), for skin.read_hanim
 
     @property
     def position(self):
@@ -160,6 +164,7 @@ class Geometry:
     triangles: list                 # [(a, b, c)]
     tri_materials: list             # an index into materials per triangle
     materials: list
+    skin: bytes = None              # the raw Struct body of its Skin PLG (0x116), for skin.read_skin
 
     @property
     def uvs(self):
@@ -294,6 +299,8 @@ def _frames(s, c):
         for x in s.children(e):
             if x.type == FRAME_NAME:
                 f.name = s.data[x.start:x.end].decode("latin-1")
+            elif x.type == HANIM_PLG:
+                f.hanim = s.data[x.start:x.end]
     return frames
 
 
@@ -343,6 +350,9 @@ def _geometry(s, c):
                 g.normals = list(zip(p[0::3], p[1::3], p[2::3]))
     g.materials = _materials(s, s.child(c, MATERIAL_LIST, "material list"))
     ext = {e.type: e for x in s.children(c) if x.type == EXTENSION for e in s.children(x)}
+    if SKIN_PLG in ext:
+        sk = s.struct(ext[SKIN_PLG]).c
+        g.skin = s.data[sk.start:sk.end]
     if native:
         _native(s, c, g, ext, n_verts)
     elif g.triangles and len(g.positions) != n_verts:
