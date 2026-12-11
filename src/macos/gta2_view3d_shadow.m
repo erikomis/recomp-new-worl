@@ -90,7 +90,13 @@ static int gpu_init(id<MTLDevice> dev) {
 
 int gta2_view3d_shadow_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, const v3d_dmap_t *map) {
     g_nq = 0, g_frame_ok = 0, g_tex_car = g_tex_ped = nil;
-    if (!gta_menu_gta2_fx3d() || ulen > sizeof g_u) return 0;
+    if (!gta_menu_gta2_fx3d() || !map) return 0;        /* no map (not live yet): today's drawing, the rectangle stays */
+    if (ulen > sizeof g_u) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] shadows: the frame's uniforms are %zu bytes, over the %zu kept; no GTA III shadows, "
+                                     "the cars keep the rectangle\n", ulen, sizeof g_u);
+        return 0;
+    }
     const g3c_cache_t *c = gta2_view3d_cars_cache();
     if (!c) return 0;                                  /* said by the cars: no folder, or a broken one */
     int ic = -1, ip = -1;
