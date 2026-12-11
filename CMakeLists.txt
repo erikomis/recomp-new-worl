@@ -489,6 +489,8 @@ if(APPLE)
                 "${CMAKE_SOURCE_DIR}/tests/gta3_xbox_sky_test.py")
             add_test(NAME gta2_replay_compare COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_replay_compare.py")
+            add_test(NAME gta2_actions_to_keys COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tests/gta2_actions_to_keys_test.py")
             # F10's GTA1 picture items, chosen, saved and read back (the host stubbed).
             add_executable(gta_menu_test tests/gta_menu_test.c src/macos/gta_menu.c)
             target_include_directories(gta_menu_test PRIVATE src/macos src/remaster ${HLE}
