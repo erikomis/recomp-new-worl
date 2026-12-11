@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Convert the cars of the user's own GTA III Xbox disc image into the cache
-folder GTA2's 3D view draws them from (format v1: tools/gta3_xbox/cache.py).
+folder GTA2's 3D view draws them from (format v2: tools/gta3_xbox/cache.py).
 
     python3 tools/gta3_xbox_cars.py convert <iso> <outdir>
-    python3 tools/gta3_xbox_cars.py fixture <outdir>
+    python3 tools/gta3_xbox_cars.py fixture <outdir>       (v1, for the C loader's tests)
+    python3 tools/gta3_xbox_cars.py fixture-v2 <outdir>
 
 For the user's own copy of the game only: the disc image is read, never
 changed, and the output goes to a local folder outside the repository
@@ -27,17 +28,25 @@ What is read from the disc:
                       names it, and it gets a fresh frame there, so its
                       frames' offsets are dropped (an identity transform).
 
-What is kept of a car: as GTA III's vehicle set-up does (re3's
-CVehicleModelInfo::SetAtomicRendererCB and HideDamagedAtomicCB), an atomic
-whose frame name contains "_dam" (damaged), "_lo" (removed by the game) or
-"_vlo" (the far LOD) is dropped; the rest ("*_hi*", "*_ok*", "extraN") is
-kept. Each part's transform is its frame chain up to, not including, the
+What is kept of a car: an atomic whose frame name contains "_lo"
+(removed by the game) or "_vlo" (the far LOD) is dropped; the rest ("*_hi*",
+"*_ok*", "extraN") is kept, and so are the "_dam" parts (GTA III hides them
+until the car is damaged; re3's CVehicleModelInfo::SetAtomicRendererCB and
+HideDamagedAtomicCB). A part has a dam flag and its pair: the _ok part of a
+_dam part and back, matched by the name without "_ok" or "_dam". The
+bounding box is over the parts that are not _dam. Each part's transform is its frame chain up to, not including, the
 clump's root frame (the game sets that to the vehicle's matrix). The
-bounding box is over the kept parts after their transforms. The named
+bounding box is over the parts kept (not _dam) after their transforms. The named
 dummy points (the cache's "wheel points" block) are the frames named
 wheel_*_dummy, in frame order, then GTA III's "headlights" and "taillights"
 dummies when the car has them (a reader tells them apart by name: the
-wheels start with "wheel_"); each is the frame's model-space position.
+wheels start with "wheel_"); each is the frame's model-space position. The fx points "engine" and
+"exhaust" are the model's dummies of those names when it has them, else from
+the bounding box: the engine at (0, 0.75 max.y, 0.6 max.z), the exhaust at
+(0.5 min.x, min.y, 0.2 max.z).
+
+The particle textures (the index's fx lines, FX_TEXTURES below) are taken
+from models/particle.txd by name, 2 to 6 a role, in phase order.
 
 The sub-mesh env map follows GTA III's vehicle rule (re3's
 CVehicleModelInfo::SetEnvironmentMapCB): a material with specular > 0 is
@@ -68,7 +77,12 @@ from gta3_xbox import cache, img, rw, txd, xdvdfs  # noqa: E402
 
 PROG = "gta3_xbox_cars"
 IDENTITY = ((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0))
-DROPPED_PARTS = ("_dam", "_lo", "_vlo")
+DROPPED_PARTS = ("_lo", "_vlo")
+# GTA III's particle sprites of models/particle.txd, per role, in phase order.
+FX_TEXTURES = (("smoke", ("smokeII_1", "smokeII_2", "smokeII_3", "smokeII_4")),
+               ("fire", ("flame1", "flame5")),
+               ("explosion", ("explo01", "explo04", "explo07", "explo10", "explo13")),
+               ("flame", ("flame01", "flame05", "flame09", "flame13", "flame17", "flame21")))
 LIGHT_DUMMIES = ("headlights", "taillights")
 ENV_MAP = "reflection01"            # the cars' env map, in particle.txd (lower case: the dicts' keys)
 CARCOLS_SECTIONS = ("col", "car")
@@ -255,14 +269,21 @@ def car_model(clump, car, wheel_name, colpairs, dicts, textures):
     if not kept:
         raise Skip("no parts kept")
     parts = [make_part(n, m, g, dicts, textures, car["model"]) for n, m, g in kept]
-    lo, hi = bbox([(m, g) for _, m, g in kept], car["model"])
+    for part, (dam, pair) in zip(parts, cache.pair_parts([p.name for p in parts])):
+        part.dam, part.pair = dam, pair
+    lo, hi = bbox([(m, g) for n, m, g in kept if "_dam" not in n], car["model"])
     def where(i):
         return tuple(mats[i][r][3] for r in range(3))
     points = [(f.name, where(i)) for i, f in enumerate(clump.frames)
               if f.name.startswith("wheel_") and f.name.endswith("_dummy")]
     for light in LIGHT_DUMMIES:
         points += [(f.name, where(i)) for i, f in enumerate(clump.frames) if f.name.lower() == light][:1]
-    return cache.Model(lo, hi, colpairs, wheel_name, car["wheel_scale"], points, parts)
+    fx_points = []
+    for name, guess in (("engine", (0.0, 0.75 * hi[1], 0.6 * hi[2])),
+                        ("exhaust", (0.5 * lo[0], lo[1], 0.2 * hi[2]))):
+        found = [where(i) for i, f in enumerate(clump.frames) if f.name.lower() == name]
+        fx_points.append((name, found[0] if found else guess))
+    return cache.Model(lo, hi, colpairs, wheel_name, car["wheel_scale"], points, parts, fx_points)
 
 
 def wheel_model(clump, wheel, dicts, textures):
@@ -294,14 +315,26 @@ def env_map(disc, textures):
     """GTA III's vehicle env map, "reflection01" of models/particle.txd (re3's
     CVehicleModelInfo loads it from there by name for the cars' env-mapped
     materials), stored in textures.bin under its own name like any texture.
-    Returns what the summary says of it."""
+    Also stores the particle sprites (FX_TEXTURES) of the same file.
+    Returns (what the summary says of the env map, the index's fx lines,
+    what the summary says of the sprites)."""
     if not any(p.lower() == "models/particle.txd" for p, _ in disc.list()):
-        return "none (no models/particle.txd)"
+        return "none (no models/particle.txd)", [], "none (no models/particle.txd)"
     particle = read_dict(disc.read("models/particle.txd"), "particle.txd")
+    fx, absent = [], []
+    for role, names in FX_TEXTURES:
+        for n in names:
+            if n.lower() in particle:
+                textures.index(n, (particle,), "particle")
+                fx.append((role, particle[n.lower()].name))
+            else:
+                absent.append(n)
+    counts = ", ".join("%s %d" % (role, sum(1 for r, _ in fx if r == role)) for role, _ in FX_TEXTURES)
+    fx_say = counts + ("; not in particle.txd: " + ", ".join(absent) if absent else "")
     if ENV_MAP not in particle:
-        return "none (no %s in particle.txd)" % ENV_MAP
+        return "none (no %s in particle.txd)" % ENV_MAP, fx, fx_say
     textures.index(ENV_MAP, (particle,), "env map")
-    return "%s from particle.txd" % particle[ENV_MAP].name
+    return "%s from particle.txd" % particle[ENV_MAP].name, fx, fx_say
 
 
 def convert_into(iso, folder):
@@ -342,12 +375,12 @@ def convert_into(iso, folder):
                     skipped.append("%s (%s)" % (m, s))
                     continue
                 f = m.lower() + ".g3m"
-                cache.write_model(os.path.join(folder, f), model)
+                cache.write_model(os.path.join(folder, f), model, cache.VERSION_2)
                 done.append((m, f))
                 if wheel not in wheels:
                     wheels.append(wheel)
 
-            env = env_map(disc, textures)
+            env, fx, fx_say = env_map(disc, textures)
 
             wheel_files = []
             if wheels:
@@ -355,15 +388,17 @@ def convert_into(iso, folder):
                 wdicts = (read_dict(entry("wheels.txd"), "wheels.txd") if "wheels.txd" in in_arc else {}, generic)
                 for w in wheels:
                     f = w.lower() + ".g3m"
-                    cache.write_model(os.path.join(folder, f), wheel_model(wclump, w, wdicts, textures))
+                    cache.write_model(os.path.join(folder, f), wheel_model(wclump, w, wdicts, textures),
+                                      cache.VERSION_2)
                     wheel_files.append((w, f))
         finally:
             writer.close()
-        cache.write_index(os.path.join(folder, "index.txt"), sha, done, wheel_files)
+        cache.write_index(os.path.join(folder, "index.txt"), sha, done, wheel_files, fx, cache.VERSION_2)
 
     lines = ["converted %d cars, %d wheels, %d textures; skipped: %s"
              % (len(done), len(wheel_files), writer.count, ", ".join(skipped) or "none"),
-             "env map: " + env]
+             "env map: " + env,
+             "fx textures: " + fx_say]
     if textures.missing:
         by_model = {}
         for model, name in textures.missing:
@@ -419,12 +454,16 @@ def main(argv=None):
     c.add_argument("outdir")
     f = sub.add_parser("fixture", help="write a tiny synthetic cache (no disc needed), for tests")
     f.add_argument("outdir")
+    f2 = sub.add_parser("fixture-v2", help="write a tiny synthetic v2 cache (dents, engine, fire), for tests")
+    f2.add_argument("outdir")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "convert":
             lines = write_atomically(args.outdir, lambda folder: convert_into(args.iso, folder))
         else:
-            write_atomically(args.outdir, lambda folder: cache.write(folder, cache.fixture()))
+            v2 = args.cmd == "fixture-v2"
+            write_atomically(args.outdir, lambda folder: cache.write(folder, cache.fixture_v2() if v2
+                                                                     else cache.fixture()))
             lines = ["wrote the synthetic fixture cache to %s" % args.outdir]
     except (ValueError, OSError) as e:
         msg = str(e).replace("\n", " ")

@@ -295,12 +295,91 @@ class Fixture(unittest.TestCase):
         car.write_bytes(good + b"\0")
         with self.assertRaisesRegex(ValueError, "testcar.g3m: 1 bytes past the end"):
             cache.read(out)
-        car.write_bytes(good[:4] + struct.pack("<I", 2) + good[8:])
-        with self.assertRaisesRegex(ValueError, "not a v1 model"):
+        car.write_bytes(good[:4] + struct.pack("<I", 3) + good[8:])
+        with self.assertRaisesRegex(ValueError, "not a v1 or v2 model"):
             cache.read(out)
         car.write_bytes(good)
-        (out / "index.txt").write_text("g3cars 2 " + "0" * 64 + "\n")
+        (out / "index.txt").write_text("g3cars 3 " + "0" * 64 + "\n")
         with self.assertRaisesRegex(ValueError, "first line"):
+            cache.read(out)
+
+    def fixture_v2(self):
+        out = self.dir / "fx2"
+        r = run_tool("fixture-v2", out)
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+        self.assertFalse(Path(str(out) + ".tmp").exists())
+        return out
+
+    def test_fixture_v2_roundtrip(self):
+        out = self.fixture_v2()
+        want = cache.fixture_v2()
+        got = cache.read(out)
+        self.assertEqual(got.version, 2)
+        self.assertEqual(got.fx, [("fire", "testfire")])
+        self.assertEqual(got.models, want.models)
+        self.assertEqual(got.textures, want.textures)
+        self.assertEqual([t.name for t in got.textures], ["testtex", "testfire"])
+        # The bytes: the index, and the model's v2 additions.
+        idx = (out / "index.txt").read_bytes()
+        self.assertEqual(idx, b"g3cars 2 %s\ncar testcar testcar.g3m\nwheel testwheel testwheel.g3m\nfx fire testfire\n"
+                         % hashlib.sha256(b"g3cars fixture").hexdigest().encode())
+        car = (out / "testcar.g3m").read_bytes()
+        self.assertEqual(car[:8], b"G3MD\2\0\0\0")
+        self.assertEqual(struct.unpack_from("<6f2I", car, 8), (-1, -2, 0.5, 1, 2, 1, 3, 2))
+        fx = 84 + 6 * 36
+        self.assertEqual(struct.unpack_from("<I", car, fx)[0], 2)
+        self.assertEqual(car[fx + 4:fx + 28], b"engine".ljust(24, b"\0"))
+        self.assertEqual(struct.unpack_from("<3f", car, fx + 28), (0, 1.5, 0.75))
+        self.assertEqual(car[fx + 40:fx + 64], b"exhaust".ljust(24, b"\0"))
+        self.assertEqual(struct.unpack_from("<3f", car, fx + 64), (-0.5, -2, 0.25))
+        part = fx + 76
+        self.assertEqual(car[part:part + 10], b"chassis_hi")
+        self.assertEqual(car[part + 84:part + 92], struct.pack("<B3xi", 0, -1))
+
+    def test_pairs(self):
+        c = cache.read(self.fixture_v2())
+        parts = c.models["testcar.g3m"].parts
+        names = [p.name for p in parts]
+        ok, dam = names.index("bonnet_hi_ok"), names.index("bonnet_hi_dam")
+        self.assertEqual((parts[ok].pair, parts[ok].dam), (dam, 0))
+        self.assertEqual((parts[dam].pair, parts[dam].dam), (ok, 1))
+        self.assertEqual((parts[0].pair, parts[0].dam), (-1, 0))
+        # The wheel model has no pairs.
+        self.assertEqual([(p.dam, p.pair) for p in c.models["testwheel.g3m"].parts], [(0, -1)])
+        # Matching by the name without _ok or _dam.
+        self.assertEqual(cache.pair_parts(["door_lf_dam", "chassis_hi", "door_lf_ok", "extra1", "x_dam01"]),
+                         [(1, 2), (0, -1), (0, 0), (0, -1), (1, -1)])
+
+    def test_fx_points(self):
+        c = cache.read(self.fixture_v2())
+        self.assertEqual(c.models["testcar.g3m"].fx_points,
+                         [("engine", (0.0, 1.5, 0.75)), ("exhaust", (-0.5, -2.0, 0.25))])
+        self.assertEqual(c.models["testwheel.g3m"].fx_points, [])
+
+    def test_v1_stays_v1(self):
+        out = self.dir / "fx1"
+        self.assertEqual(run_tool("fixture", out).returncode, 0)
+        c = cache.read(out)
+        self.assertEqual((c.version, c.fx), (1, []))
+        self.assertEqual([(p.dam, p.pair) for p in c.models["testcar.g3m"].parts], [(0, -1), (0, -1)])
+
+    def test_reader_refuses_v2_damage(self):
+        out = self.fixture_v2()
+        car = out / "testcar.g3m"
+        good = car.read_bytes()
+        car.write_bytes(good[:-1])
+        with self.assertRaisesRegex(ValueError, "testcar.g3m: truncated"):
+            cache.read(out)
+        car.write_bytes(good)
+        idx = (out / "index.txt").read_bytes()
+        (out / "index.txt").write_bytes(idx.replace(b"fx fire", b"fx mist"))
+        with self.assertRaisesRegex(ValueError, "fx role 'mist'"):
+            cache.read(out)
+        (out / "index.txt").write_bytes(idx.replace(b"testfire", b"nofire"))
+        with self.assertRaisesRegex(ValueError, "fx fire texture 'nofire'"):
+            cache.read(out)
+        (out / "index.txt").write_bytes(idx.replace(b"g3cars 2", b"g3cars 1"))
+        with self.assertRaisesRegex(ValueError, "line 4"):                # no fx lines in a v1 index
             cache.read(out)
 
 
@@ -322,6 +401,8 @@ class Convert(unittest.TestCase):
         self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 4 textures; skipped: testboat (boat), "
                                    "ghostcar (no ghostcar.dff in gta3.img)\n"
                                    "env map: Reflection01 from particle.txd\n"
+                                   "fx textures: smoke 0, fire 0, explosion 0, flame 0; not in particle.txd: "
+                                   + ", ".join(n for _, ns in cars.FX_TEXTURES for n in ns) + "\n"
                                    "textures not found (drawn untextured): testcar: missingtex\n")
         self.assertEqual(sorted(p.name for p in out.iterdir()),
                          ["index.txt", "testcar.g3m", "textures.bin", "wheel_test.g3m"])
@@ -341,9 +422,15 @@ class Convert(unittest.TestCase):
         self.assertEqual(tex["wheeltex"].format, cache.FORMATS["BC1"])
 
         m = c.models["testcar.g3m"]
-        # Kept: chassis_hi and bonnet_hi_ok; not _dam, _dam01, _vlo.
-        self.assertEqual([p.name for p in m.parts], ["chassis_hi", "bonnet_hi_ok"])
-        chassis, bonnet = m.parts
+        # Kept: chassis_hi, bonnet_hi_ok and the _dam parts; not _vlo.
+        self.assertEqual([p.name for p in m.parts], ["chassis_hi", "bonnet_hi_ok", "bonnet_hi_dam",
+                                                     "door_lf_hi_dam01"])
+        self.assertEqual([(p.dam, p.pair) for p in m.parts], [(0, -1), (0, 2), (1, 1), (1, -1)])
+        chassis, bonnet = m.parts[:2]
+        self.assertEqual(c.version, 2)
+        # No engine or exhaust dummy: from the bbox (-1,-2,0.5)..(1,2.5,1).
+        f32 = lambda x: struct.unpack("<f", struct.pack("<f", x))[0]
+        self.assertEqual(m.fx_points, [("engine", (0, 1.875, f32(0.6))), ("exhaust", (-0.5, -2, f32(0.2)))])
         self.assertEqual(chassis.matrix, (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.5))
         # bonnet_dummy (x -> y, at (0,1,0)) then (1,0,1): (0,2,1).
         self.assertEqual(bonnet.matrix, (0, -1, 0, 0, 1, 0, 0, 2, 0, 0, 1, 1))
@@ -399,6 +486,21 @@ class Convert(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertFalse(old.exists())
         self.assertEqual(cache.read(out).cars, [("testcar", "testcar.g3m")])
+
+    def test_synthetic_fx(self):
+        iso = self.dir / "f.iso"
+        synthetic_disc(iso, particle=("Reflection01", "smokeII_2", "smokeII_1", "flame1", "explo01", "flame01",
+                                      "coronastar"))
+        out = self.dir / "cars-fx"
+        r = run_tool("convert", iso, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("\nfx textures: smoke 2, fire 1, explosion 1, flame 1; not in particle.txd: smokeII_3, "
+                      "smokeII_4, flame5, explo04,", r.stdout)
+        c = cache.read(out)
+        # In FX_TEXTURES' (phase) order, not the file's.
+        self.assertEqual(c.fx, [("smoke", "smokeII_1"), ("smoke", "smokeII_2"), ("fire", "flame1"),
+                                ("explosion", "explo01"), ("flame", "flame01")])
+        self.assertNotIn("coronastar", [t.name for t in c.textures])
 
     def test_env_map_absent(self):
         for particle, why in ((None, "none (no models/particle.txd)"),
@@ -465,7 +567,7 @@ class RealConvert(unittest.TestCase):
             self.assertRegex(r.stdout, r"^converted \d+ cars, \d+ wheels, \d+ textures; skipped: ")
             self.assertIn("\nenv map: reflection01 from particle.txd\n", r.stdout)
             lines = (out / "index.txt").read_text().splitlines()
-            self.assertTrue(lines[0].startswith("g3cars 1 "))
+            self.assertTrue(lines[0].startswith("g3cars 2 "))
             self.assertGreaterEqual(sum(1 for x in lines if x.startswith("car ")), 40)
             self.assertTrue((out / "banshee.g3m").exists())
             banshee = cache.read_model(out / "banshee.g3m")
@@ -482,8 +584,36 @@ class RealConvert(unittest.TestCase):
                 self.assertTrue(m.parts)
                 self.assertTrue(m.wheel_name)
                 self.assertIn((m.wheel_name, m.wheel_name + ".g3m"), c.wheels)
-                self.assertFalse(any("_dam" in p.name or "_vlo" in p.name for p in m.parts))
+                self.assertFalse(any("_vlo" in p.name or "_lo" in p.name for p in m.parts))
                 self.assertLessEqual(len(m.colpairs), 8)
+                self.assertEqual([n for n, _ in m.fx_points], ["engine", "exhaust"])
+            names = {t.name for t in c.textures}
+            for role in cache.FX_ROLES:
+                lines_of_role = [t for r, t in c.fx if r == role]
+                self.assertGreaterEqual(len(lines_of_role), 1, role)
+                self.assertTrue(set(lines_of_role) <= names)
+
+    def test_real_convert_v2(self):
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "gta3-cars"
+            r = run_tool("convert", os.environ["GTA3_XBOX_ISO"], out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = (out / "index.txt").read_text().splitlines()
+            self.assertTrue(lines[0].startswith("g3cars 2 "))
+            fx = [x.split(" ") for x in lines if x.startswith("fx ")]
+            for role in cache.FX_ROLES:
+                self.assertGreaterEqual(sum(1 for x in fx if x[1] == role), 1, role)
+            banshee = cache.read_model(out / "banshee.g3m")
+            dams = [(i, p) for i, p in enumerate(banshee.parts) if p.dam]
+            self.assertGreaterEqual(len(dams), 4)
+            for i, p in dams:
+                self.assertTrue(p.name.count("_dam"), p.name)
+                self.assertGreaterEqual(p.pair, 0, p.name)
+                self.assertEqual(banshee.parts[p.pair].pair, i)
+                self.assertEqual(banshee.parts[p.pair].dam, 0)
+            size = sum(f.stat().st_size for f in out.iterdir())
+            print("\ncache v2 folder: %.2f MB, %d files" % (size / 1e6, len(list(out.iterdir()))), file=sys.stderr)
+            self.assertLess(size, 24 * 1024 * 1024)
 
 
 if __name__ == "__main__":
