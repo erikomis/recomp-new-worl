@@ -62,6 +62,9 @@ void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> enc);   /* the see-through
  * it cannot be made). Both valid until the next gta2_view3d_cars_frame. */
 const g3c_cache_t *gta2_view3d_cars_cache(void);
 id<MTLTexture> gta2_view3d_cars_texture(id<MTLDevice> dev, uint32_t i);
+/* For the shadows (gta2_view3d_shadow.m), likewise: GTA III's blob shadows of the open cache, looked up by name
+ * when it opened: idx[0] shad_car's texture, idx[1] shad_ped's, -1 each one it has not (an old cache). 0: no cache open. */
+int gta2_view3d_cars_shadow_textures(int idx[2]);
 /* A G3TX texture (the cars' or the people's cache) made on the GPU, retained (the caller releases it); nil if it
  * cannot be, said once a kind as "[3d] <who>: ...". */
 id<MTLTexture> gta2_view3d_g3_texture_make(id<MTLDevice> dev, const g3c_texture_t *t, const char *who);

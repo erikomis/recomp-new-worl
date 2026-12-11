@@ -7,13 +7,19 @@
  * sprite, fx3d=sprites or a cache without the two textures keep what they had. The cache
  * without them logs "[3d] cars: convert again for GTA III shadows" once.
  *
- * Placing (as GTA III's CShadows does for a car): the quad is the car's model box turned with
+ * Placing (as GTA III's CShadows does for a car): the shadow is the car's model box turned with
  * the car, straight under it (no sun offset), strength 150/255 times the texture's alpha (the
  * midday Shdw of GTA III's timecyc.dat; GTA2 has no clock). A person's is a square under the
- * feet, also straight down (the owner's decision). Each corner is put on the map's ground
- * at its own x, y (v3d_ground_z), so the quad follows a ramp and a kerb; with no ground within
- * two levels below the car there is no shadow (a car in the air has its shadow on the ground
- * under it, or none).
+ * feet, also straight down (the owner's decision).
+ *
+ * On the ground: the rectangle is cut along the map's block lines (x and y whole numbers), and
+ * each piece is laid on its own block's ground (v3d_ground_z) plus V3D_SHADOW_LIFT. A block's
+ * ground is one plane (flat, or a slope of codes 1-44), so every point of a piece, not only its
+ * corners, lies at the ground's height plus the lift: across a ramp's crest or foot the shadow
+ * bends with the ground instead of sinking into it or floating over it, and at a step between
+ * two levels it steps too. A piece over a block with no ground within two levels below the car
+ * is left out on its own; the rest of the shadow stays (a car in the air has its shadow on the
+ * ground under it, or, where there is none, no shadow there).
  *
  * Only what is drawn changes: the game's memory is read, never written.
  */
@@ -39,27 +45,46 @@
  * texel 4 to 26 of 32, 0.7 of the quad, so the quad is 0.138 / 0.7 = 0.197: 0.20. */
 #define V3D_SHADOW_PED 0.20f
 
-/* The four corners of a shadow, counter-clockwise seen from above (x east, y south: the screen's
- * order is front-left, rear-left, rear-right, front-right), of the rectangle at (cx, cy) turned
- * to heading (radians, 0 north, clockwise: v3d_car_yaw) with half sizes half_len along the heading
- * and half_wid across. Each corner is at the ground of the map m at its own x, y near z
- * (v3d_ground_z) plus V3D_SHADOW_LIFT. 0, or -1 if a corner has no ground (out is then
- * unspecified). */
-int v3d_shadow_quad(const v3d_dmap_t *m, float cx, float cy, float z, float heading, float half_len, float half_wid,
-                    float out[4][3]);
+/* A vertex of a shadow: its place (blocks), its texture coordinates (u 0 on the left, 1 on the
+ * right; v 0 at the front, 1 at the rear) and its alpha; 24 bytes, the shader's SHV
+ * (k_v3d_shadow_src in gta2_view3d_shaders.metal.h). */
+typedef struct { float p[3]; float uv[2]; float a; } v3d_shadow_vtx_t;
+
+/* The triangles of a shadow on the map m's ground: the rectangle at (cx, cy) turned to heading
+ * (radians, 0 north, clockwise: v3d_car_yaw), half_len along the heading and half_wid across, cut
+ * along the block lines; each piece on its block's ground near z (v3d_ground_z) plus
+ * V3D_SHADOW_LIFT, a piece over a block with no ground left out. Writes at most cap vertices to
+ * out, three a triangle, alpha 1. Returns how many (0: no ground under any of it), or -1 if cap
+ * is too small for them (out then unspecified). */
+int v3d_shadow_mesh(const v3d_dmap_t *m, float cx, float cy, float z, float heading, float half_len, float half_wid,
+                    v3d_shadow_vtx_t *out, int cap);
+
+/* The textures a shadow can use: GTA III's car blob and its person blob. */
+enum { V3D_SHADOW_TEX_CAR = 0, V3D_SHADOW_TEX_PED = 1 };
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>
-/* Once a pass, after gta2_view3d_cars_frame: the option and the cache's two textures looked for
- * (said once if they are not there), the frame's uniforms (U), the map. 1: shadows are drawn this
- * frame, and the old rectangle of a car drawn as a model stays out; 0: nothing here. */
+/* Once a pass, after gta2_view3d_cars_frame: the option and the cache's two textures (looked up by
+ * the cars when their cache opens; said once if they are not there), the frame's uniforms (U),
+ * the map. 1: shadows are drawn this frame, and the old rectangle of a car drawn as a model stays
+ * out; 0: nothing here. */
 int gta2_view3d_shadow_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, const v3d_dmap_t *map);
-/* A car's (its centre, z, heading and half sizes as v3d_shadow_quad takes them, minus the margin;
- * alpha its fade) or a person's (its feet, its heading), queued for gta2_view3d_shadow_flush. */
+/* Queued between gta2_view3d_shadow_frame and gta2_view3d_shadow_flush (a shadow queued at any
+ * other time is not drawn), on the drawing thread:
+ * - any rectangle: its centre, z (the ground is looked for near it), heading and half sizes as
+ *   v3d_shadow_mesh takes them, alpha its fade, tex V3D_SHADOW_TEX_CAR or V3D_SHADOW_TEX_PED (a
+ *   street object's shadow, sized from its model, uses this with the person's blob);
+ * - a car's: the model box's half sizes, to which V3D_SHADOW_CAR_MARGIN is added;
+ * - a person's: its feet and heading, a V3D_SHADOW_PED square. */
+void gta2_view3d_shadow_box(float cx, float cy, float z, float heading, float half_len, float half_wid, float alpha, int tex);
 void gta2_view3d_shadow_car(float cx, float cy, float z, float heading, float half_len, float half_wid, float alpha);
 void gta2_view3d_shadow_ped(const float feet[3], float heading, float alpha);
+/* The frame's texture tex (nil when this frame draws no shadows): the cars' cache's, valid until
+ * gta2_view3d_shadow_flush. */
+id<MTLTexture> gta2_view3d_shadow_texture(int tex);
 /* Draws what is queued, depth tested and not written (under the models' pixels the depth test
- * hides them). The encoder's pipeline, depth state and buffers are then these: the caller sets its own. */
+ * hides them), and ends the frame: nothing more is queued until the next gta2_view3d_shadow_frame.
+ * The encoder's pipeline, depth state and buffers are then these: the caller sets its own. */
 void gta2_view3d_shadow_flush(id<MTLRenderCommandEncoder> enc);
 void gta2_view3d_shadow_exit(void);   /* the drawing thread's: the GPU objects released */
 #endif

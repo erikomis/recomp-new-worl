@@ -130,6 +130,7 @@ static gmodel_t *g_gm;
 static id<MTLTexture> *g_tex;
 static int8_t *g_tex_state;                          /* 0 not made, 1 made, -1 could not be */
 static int g_env = -1;                               /* the env map's texture, -1 none */
+static int g_shad[2] = { -1, -1 };                   /* GTA III's blob shadows, shad_car and shad_ped (gta2_view3d_shadow.m), -1 none */
 static int g_keymodel[KEYS];                         /* -2 not looked up; -1 box; else the model */
 static id<MTLRenderPipelineState> g_pp_solid, g_pp_trans;
 static id<MTLDepthStencilState> g_ds_write, g_ds_test;
@@ -171,7 +172,7 @@ static void cache_close(void) {
     gpu_models_free();
     g3c_table_free(&g_t);
     g3c_close(&g_c);
-    g_open = 0, g_env = -1;
+    g_open = 0, g_env = -1, g_shad[0] = g_shad[1] = -1;
     memset(&g_motion, 0, sizeof g_motion);
 }
 
@@ -209,9 +210,12 @@ static void cache_open(void) {
         return;
     }
     for (int k = 0; k < KEYS; k++) g_keymodel[k] = -2;
-    g_env = -1;
-    for (uint32_t i = 0; i < g_c.ntextures; i++)
+    g_env = -1, g_shad[0] = g_shad[1] = -1;
+    for (uint32_t i = 0; i < g_c.ntextures; i++) {
         if (!strcasecmp(g_c.textures[i].name, "reflection01") || !strcasecmp(g_c.textures[i].name, "xvehicleenv128")) g_env = (int)i;
+        if (!strcasecmp(g_c.textures[i].name, "shad_car")) g_shad[0] = (int)i;
+        if (!strcasecmp(g_c.textures[i].name, "shad_ped")) g_shad[1] = (int)i;
+    }
     g_open = 1, g_failed = 0;
     fprintf(stderr, "[3d] cars: GTA III models from %s: %u models, %u textures (disc %.12s...), env map %s; the table %s, %zu entries\n",
             dir, g_c.nmodels, g_c.ntextures, g_c.sha256, g_env >= 0 ? g_c.textures[g_env].name : "none (paint without reflections)",
@@ -675,6 +679,11 @@ void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
 
 const g3c_cache_t *gta2_view3d_cars_cache(void) { return g_open && !g_exit ? &g_c : NULL; }
 id<MTLTexture> gta2_view3d_cars_texture(id<MTLDevice> dev, uint32_t i) { return g_open && !g_exit ? texture(dev, i) : nil; }
+int gta2_view3d_cars_shadow_textures(int idx[2]) {
+    if (!g_open || g_exit) return 0;
+    idx[0] = g_shad[0], idx[1] = g_shad[1];
+    return 1;
+}
 
 void gta2_view3d_cars_exit(void) {
     g_exit = 1;

@@ -1,7 +1,8 @@
 /*
  * gta2_view3d_shaders.metal.h - GTA2 in 3D: the city's shaders, as a C
  * string compiled at run time (as gta2_metal_present.m embeds its own).
- * Included by gta2_view3d.m only.
+ * Included by gta2_view3d.m, and for their own libraries below by the cars,
+ * the effects, the people and the shadows (gta2_view3d_{cars,fx,peds,shadow}.m).
  *
  * A vertex (v3d_vert_t in gta2_view3d.m): its place in blocks, its tile's
  * texel coordinates (0..1 across the tile), and info: the tile (bits 0-9),
@@ -39,11 +40,14 @@
 #ifndef GTA2_VIEW3D_SHADERS_METAL_H
 #define GTA2_VIEW3D_SHADERS_METAL_H
 
+/* The uniforms (U, v3d_uni_t in gta2_view3d.m), one definition for every library here. */
+#define V3D_MSL_U "struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+
 static const char *k_v3d_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 "struct V { packed_float3 p; packed_float2 uv; uint info; };\n"
-"struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+V3D_MSL_U
 "struct VO { float4 pos [[position]]; float2 uv; float dist; uint tile [[flat]]; uint hd [[flat]]; float3 shade [[flat]]; uint id [[flat]]; };\n"
 "vertex VO v3d_vs(uint vid [[vertex_id]], const device V *v [[buffer(0)]], constant U &u [[buffer(1)]],\n"
 "                 constant ushort *anim [[buffer(2)]], constant ushort *hd [[buffer(3)]]) {\n"
@@ -188,7 +192,7 @@ static const char *k_v3d_src __attribute__((unused)) =
 static const char *k_v3d_cars_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
-"struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+V3D_MSL_U
 "struct CV { packed_float3 p; packed_float3 n; packed_float2 uv; uchar4 pre; };\n"
 "struct CD { float4x4 m; float4 col; float4 shade; float4 sun; float4 light; float4 camx; float4 camy; float4 misc; };\n"
 "struct CO { float4 pos [[position]]; float2 uv; float3 n; float3 pre; float3 vd; float dist; };\n"
@@ -237,7 +241,7 @@ static const char *k_v3d_cars_src __attribute__((unused)) =
 static const char *k_v3d_fx_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
-"struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+V3D_MSL_U
 "struct FV { packed_float3 p; packed_float2 uv; packed_float4 col; };\n"
 "struct FO { float4 pos [[position]]; float2 uv; float4 col; float dist; };\n"
 "vertex FO v3d_fx_vs(uint vid [[vertex_id]], const device FV *v [[buffer(0)]], constant U &u [[buffer(1)]]) {\n"
@@ -273,7 +277,7 @@ static const char *k_v3d_fx_src __attribute__((unused)) =
 static const char *k_v3d_peds_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
-"struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+V3D_MSL_U
 "struct PV { packed_float3 p; packed_float3 n; packed_float2 uv; uchar4 pre; uchar4 w; uchar4 b; };\n"
 "struct PM { float4 r0, r1, r2; };\n"
 "struct PD { float4 col; float4 shade; float4 sun; float4 light; };\n"
@@ -308,6 +312,27 @@ static const char *k_v3d_peds_src __attribute__((unused)) =
 "    }\n"
 "    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
 "    return float4(rgb, 1);\n"
+"}\n";
+
+/* GTA III's blob shadows (gta2_view3d_shadow.m), a library of their own: a
+ * vertex is v3d_shadow_vtx_t (gta2_view3d_shadow.h: place on the ground in
+ * blocks, uv, alpha). U is the city's (buffer 1 of the vertex, 0 of the
+ * fragment stage). The colour is black; its alpha the texture's (shad_car or
+ * shad_ped) times the vertex's (GTA III's 150/255 times the fade), thinned by
+ * the city's fog. The pipeline blends SRCALPHA, INVSRCALPHA. */
+static const char *k_v3d_shadow_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+V3D_MSL_U
+"struct SHV { packed_float3 p; packed_float2 uv; float a; };\n"
+"struct SHO { float4 pos [[position]]; float2 uv; float a; float dist; };\n"
+"vertex SHO v3d_shad_vs(uint vid [[vertex_id]], constant SHV *v [[buffer(0)]], constant U &u [[buffer(1)]]) {\n"
+"    SHV a = v[vid]; float3 p = float3(a.p);\n"
+"    SHO o; o.pos = u.vp * float4(p, 1); o.uv = float2(a.uv); o.a = a.a; o.dist = distance(p, u.eye.xyz); return o;\n"
+"}\n"
+"fragment float4 v3d_shad_fs(SHO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float fog = u.fog.z > 0 ? saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)) : 0.0f;\n"
+"    return float4(0, 0, 0, t.sample(s, in.uv).a * in.a * (1 - fog));\n"
 "}\n";
 
 #endif
