@@ -981,64 +981,98 @@ static void place_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_
     }
 }
 
-/* One tree of a patch: the cell (even ox, oy) and the level z. R_OK, and with commit the instance is added. */
-static int place_tree(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, int ox, int oy,
+/* One tree of a patch: its trunk on the block corner (cx, cy), the crown's centre, at the level z. R_OK, and with commit
+ * the instance is added. The foot is checked in the block south-east of the corner, as ground_foot takes it. */
+static int place_tree(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, int cx, int cy,
                       int z, int commit)
 {
     const float s = V3D_PED_BLOCKS_PER_UNIT;
-    const g3o_model_t *md = pick_model(r, c, ox, oy, z);
+    const g3o_model_t *md = pick_model(r, c, cx, cy, z);
     float g, t[3], mat[12];
     int fx, fy, glvl, rc;
     if (!md) return R_NOMODEL;
-    rc = ground_foot(m, (float)(ox + 1), (float)(oy + 1), z, &g, &fx, &fy, &glvl);
+    rc = ground_foot(m, (float)cx, (float)cy, z, &g, &fx, &fy, &glvl);
     if (rc != R_OK) return rc;
     if (commit) {
         g3o_inst_t *in = &p->inst[p->n++];
-        t[0] = (float)(ox + 1), t[1] = (float)(oy + 1), t[2] = g - s * md->bbox_min[2];
+        t[0] = (float)cx, t[1] = (float)cy, t[2] = g - s * md->bbox_min[2];
         make_matrix(mat, r->yaw * 3.14159265358979f / 180.0f, s, t);
         in->model = md;
         in->atomic = md->whole;
         memcpy(in->m, mat, sizeof mat);
-        in->chunk = in->chunk2 = chunk_of(ox + 1, oy + 1);
+        in->chunk = in->chunk2 = chunk_of(cx, cy);
         p->placed = p->n;
     }
     return R_OK;
 }
 
-/* The patch in p->queue[0..n): each tree is the first member (in cell order) of a 2x2 cell with at least two
- * members; pass 1 only checks, pass 2 places. Two patches of different rules in one cell would each put a tree
- * there: not guarded (tiles of two rules alternating on a diagonal do not occur in the real maps' canopies). */
+/* The crown corner of the canopy tile at (x, y, z): the block corner the crown's centre falls on. The canopy picture
+ * is a quarter crown centred on the tile's bottom-right corner (u 1, v 1); the face's flip and rotation take that
+ * corner to one of the block's four. */
+static void crown_corner(const v3d_dmap_t *m, int x, int y, int z, int *cx, int *cy)
+{
+    static const float C[2] = { 1.0f, 1.0f };
+    float o[2];
+    tile_to_block((unsigned)floating_word(m, x, y, z), C, o);
+    *cx = x + (o[0] > 0.5f), *cy = y + (o[1] > 0.5f);
+}
+
+/* The tiles of the current patch (state 2) among the four blocks round the corner (cx, cy) whose crown corner it is;
+ * *first is set when (x, y) is the first of them (NW, NE, SW, SE). */
+static int crown_tiles(const g3o_place_t *p, const v3d_dmap_t *m, int cx, int cy, int z, int x, int y, int *first)
+{
+    int k, cnt = 0, ax, ay;
+    *first = 0;
+    for (k = 0; k < 4; k++) {
+        int tx = cx - 1 + (k & 1), ty = cy - 1 + (k >> 1);
+        if (tx < 0 || ty < 0 || tx > 255 || ty > 255 || p->state[cell_id(tx, ty, z)] != 2) continue;
+        crown_corner(m, tx, ty, z, &ax, &ay);
+        if (ax != cx || ay != cy) continue;
+        if (!cnt++) *first = tx == x && ty == y;
+    }
+    return cnt;
+}
+
+/* The patch in p->queue[0..n). A crown is a block corner that at least two of the patch's tiles have as their crown
+ * corner (GTA2 draws a tree as four tiles round it; the real maps have crowns of 4, 3 and 2 tiles and none of 1). Each
+ * crown gets one tree, its trunk on the corner, placed by the crown's first tile. A tile that shares its crown corner
+ * with no other tile is a stray: the patch is not all crowns, so it keeps its tiles (*stray counts them, and no tree is
+ * checked). Pass 1 (commit 0) checks the feet and counts each refused tree's reason; pass 2 places. */
 static int patch_trees(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, uint32_t n,
-                       int commit, uint32_t *ntrees)
+                       int commit, uint32_t *ntrees, uint32_t *stray)
 {
     uint32_t i, refused = 0;
-    *ntrees = 0;
-    for (i = 0; i < n; i++) {
-        uint32_t id = p->queue[i];
-        int z = (int)(id & 7), x = (int)((id >> 3) & 255), y = (int)(id >> 11), ox = x & ~1, oy = y & ~1, k, cnt = 0, first = -1;
-        for (k = 0; k < 4; k++) {
-            int tx = ox + (k & 1), ty = oy + (k >> 1);
-            if (p->state[cell_id(tx, ty, z)] == 2) { cnt++; if (first < 0) first = k; }
+    int pass;
+    *ntrees = *stray = 0;
+    for (pass = 0; pass < 2; pass++)                       /* strays first: then the trees, only when there are none */
+        for (i = 0; i < n; i++) {
+            uint32_t id = p->queue[i];
+            int z = (int)(id & 7), x = (int)((id >> 3) & 255), y = (int)(id >> 11), cx, cy, first;
+            crown_corner(m, x, y, z, &cx, &cy);
+            if (crown_tiles(p, m, cx, cy, z, x, y, &first) < 2) {
+                if (!pass) (*stray)++;
+                continue;
+            }
+            if (!pass || *stray || !first) continue;
+            (*ntrees)++;
+            if (commit) place_tree(p, m, r, c, cx, cy, z, 1);
+            else {
+                int rc = place_tree(p, m, r, c, cx, cy, z, 0);
+                if (rc != R_OK) { count_reason(p, rc); refused++; }
+            }
         }
-        if (cnt < 2 || ox + (first & 1) != x || oy + (first >> 1) != y) continue;
-        (*ntrees)++;
-        if (commit) place_tree(p, m, r, c, ox, oy, z, 1);
-        else {
-            int rc = place_tree(p, m, r, c, ox, oy, z, 0);
-            if (rc != R_OK) { count_reason(p, rc); refused++; }
-        }
-    }
     return (int)refused;
 }
 
 static void place_patch(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, uint32_t n)
 {
-    uint32_t ntrees, i;
-    int refused = patch_trees(p, m, r, c, n, 0, &ntrees);
+    uint32_t ntrees, stray, i;
+    int refused = patch_trees(p, m, r, c, n, 0, &ntrees, &stray);
+    if (stray) { p->patch_stray++; return; }
     if (!ntrees) return;
     if (refused) { p->patch_partial++; return; }
     if (p->n + ntrees > p->cap) { p->full++; return; }
-    patch_trees(p, m, r, c, n, 1, &ntrees);
+    patch_trees(p, m, r, c, n, 1, &ntrees, &stray);
     for (i = 0; i < n; i++) {
         uint32_t id = p->queue[i];
         hide(p, (int)((id >> 3) & 255), (int)(id >> 11), (int)(id & 7), V3D_LID);
@@ -1052,7 +1086,7 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
     memset(p->skip, 0, NCELL);
     memset(p->state, 0, NCELL);
     memset(p->pole_left, 0, 256 * 256);
-    p->n = p->placed = p->road = p->solid = p->offmap = p->noground = p->height = p->nomodel = p->reach = p->patch_partial = p->full = 0;
+    p->n = p->placed = p->road = p->solid = p->offmap = p->noground = p->height = p->nomodel = p->reach = p->patch_partial = p->patch_stray = p->full = 0;
     p->pole_kept = p->nbelow = 0;
     if (!m || !t || !style || !c) return 0;
     for (y = 0; y < 256; y++)

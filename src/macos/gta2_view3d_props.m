@@ -408,9 +408,10 @@ static int place(const v3d_dmap_t *m, int anew, uint8_t dirty[V3D_NCHUNK]) {
             fprintf(stderr, "[3d] props: the level's style is not wil, ste or bil; no props placed, the tiles stay\n");
         else
             fprintf(stderr, "[3d] props: %s: %u GTA III props placed; tiles kept: road %u, solid %u, off the map %u, no ground %u, "
-                    "height %u, reach %u, no model %u, patch partly refused %u, pool full %u (%.1f ms, %d chunks made again)\n",
+                    "height %u, reach %u, no model %u, patch partly refused %u, patch with a tile in no crown %u, pool full %u "
+                    "(%.1f ms, %d chunks made again)\n",
                     st, g_p.n, g_p.road, g_p.solid, g_p.offmap, g_p.noground, g_p.height, g_p.reach, g_p.nomodel,
-                    g_p.patch_partial, g_p.full, ms, n);
+                    g_p.patch_partial, g_p.patch_stray, g_p.full, ms, n);
     } else if (g_p.n != was) {
         fprintf(stderr, "[3d] props: the map changed: %u props placed (%u before), %d chunks made again (%.1f ms)\n", g_p.n, was, n, ms);
     }

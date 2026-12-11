@@ -7,7 +7,7 @@ Estado: aprovado pelo dono em 11 de dezembro de 2026. O dono escolheu cinco cois
 - a abordagem 1;
 - a ordem: postes e semáforos, depois árvores, depois objetos soltos;
 - em ste e bil, a etapa 1 troca só os postes que cabem;
-- uma árvore a cada 2×2 ladrilhos da copa.
+- uma árvore a cada 2×2 ladrilhos da copa; em 11 de dezembro de 2026 o dono trocou a grade fixa por uma árvore por copa do GTA 2, no centro dela.
 
 Em 11 de dezembro de 2026 o dono acrescentou à etapa 3 as armas, os power-ups, as fichas, as caveiras, a mina, o óleo e a sombra dos objetos.
 
@@ -42,8 +42,9 @@ As etapas seguem a ordem que o dono escolheu. Cada etapa é testável sozinha.
    - **ste e bil (decisão do dono).** Lá as luminárias ficam de 3 a 5 andares acima do chão, metade sobre a rua, presas a postes que o GTA 2 desenha como pilhas de lados "flat". Os postes do GTA III têm no máximo uns 2,3 blocos. Pela regra de não esticar e de não pôr pé na rua, a etapa 1 troca ali só os postes que cabem. Os altos ficam ladrilhos, e o log conta quantos.
    - **Semáforo.** Entra pelo mesmo caminho, se o GTA 2 tiver um ladrilho de semáforo. Ver "O que fica para o construtor".
 3. **Etapa 2, árvores.** É o mesmo caminho para as copas: wil 856, ste 526, bil 219, e as que o construtor achar. As copas formam manchas contínuas de ladrilhos, um nível acima do chão.
-   - **Quantas (decisão do dono).** Uma árvore do GTA III (`veg_tree*`, `pinetree*`) a cada 2×2 ladrilhos da mancha, numa grade fixa do mapa (x e y pares). Uma célula da grade recebe árvore se pelo menos 2 dos seus 4 ladrilhos são copa.
-   - **O tronco.** Fica no centro da célula 2×2, no chão.
+   - **Quantas (decisão do dono, 2026-12-11, trocou a grade fixa).** Uma árvore do GTA III (`veg_tree*`, `pinetree*`) por copa do GTA 2. O desenho do ladrilho de copa é um quarto de copa, com o centro no canto de baixo à direita do ladrilho (u 1, v 1). O espelho e o giro da face levam esse ponto a um dos quatro cantos do bloco: é o canto da copa daquele ladrilho. Uma copa é um canto de bloco que pelo menos 2 ladrilhos da mancha têm como canto da copa; eles ficam entre os 4 blocos em volta dele. Nos mapas reais as copas têm 4 ladrilhos (algumas de ste, 3 ou 2) e nenhuma tem 1: wil 72 copas, ste 364, bil 119. A grade fixa (x e y pares) foi medida antes e descartada: só cerca de um quarto das copas cai no centro de uma célula dela, e as árvores ficavam até um bloco fora das copas.
+   - **O tronco.** Fica no canto comum aos ladrilhos da copa (o centro da copa), no chão do bloco a sudeste desse canto.
+   - **Ladrilho solto.** Um ladrilho cujo canto da copa nenhum outro ladrilho da mancha divide não é de copa nenhuma. A mancha dele fica toda como ladrilho (decisão 12), e o log conta essas manchas à parte.
    - **Altura.** As árvores não passam pela regra de altura dos postes. A copa do GTA 2 marca onde há árvore, não a altura dela. A regra do pé (não na rua, não em bloco sólido) vale.
    - **Os ladrilhos de copa.** Os da mancha deixam de ser desenhados só onde a mancha inteira foi trocada. Uma mancha em que alguma árvore não entrou fica toda como ladrilho, sem mistura.
 4. **Etapa 3, objetos soltos.** Cada sprite de objeto (tipo 4 ou 5) é ligado ao seu modelo do GTA III pelo número do modelo no jogo (`obj+0x18`):
@@ -215,9 +216,9 @@ O dono escolheu a 1 em 11 de dezembro de 2026.
 
 **Seção por estilo.** Uma linha por ladrilho, por exemplo `wil 203 pair lamppost1 lamp`. A linha diz:
 - o estilo e o ladrilho;
-- o agrupamento: `one` (o ladrilho sozinho é o objeto), `pair` (o par espelhado vizinho é um objeto) ou `patch` (a mancha de copa, uma árvore a cada 2×2);
+- o agrupamento: `one` (o ladrilho sozinho é o objeto), `pair` (o par espelhado vizinho é um objeto) ou `patch` (a mancha de copa, uma árvore por copa do GTA 2);
 - o objeto do GTA III;
-- o encaixe: `lamp` (a lâmpada do objeto vai sobre a lâmpada do grupo; um poste de dois braços como `lamppost2` encaixa as duas luzes nas duas lâmpadas do par) ou `trunk` (o tronco vai no centro da célula da grade);
+- o encaixe: `lamp` (a lâmpada do objeto vai sobre a lâmpada do grupo; um poste de dois braços como `lamppost2` encaixa as duas luzes nas duas lâmpadas do par) ou `trunk` (o tronco vai no centro da copa, o canto comum aos ladrilhos dela);
 - os lados "flat" a esconder na coluna embaixo, quando o objeto entra (`below 194`), se forem o poste do próprio GTA 2;
 - um ajuste fino opcional de giro e posição.
 
@@ -273,7 +274,7 @@ Os números de ladrilho são de cada estilo (`wil.sty`, `ste.sty`, `bil.sty`), e
   - a decisão por tampa: trocar, ou manter com o motivo;
   - a conta do encaixe, com giro e pé, para os 4 giros e os espelhos;
   - o agrupamento em pares, incluindo pares que cruzam a borda de um pedaço e o par incompleto;
-  - a grade 2×2 das manchas de copa, com a regra de "mancha inteira ou nada";
+  - as copas das manchas (uma árvore por canto de copa, o ladrilho solto), com a regra de "mancha inteira ou nada";
   - os estados `falling` e `lying` de um objeto solto;
   - a regra do atômico amassado;
   - a leitura da tabela.

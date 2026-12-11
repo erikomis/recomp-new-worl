@@ -33,7 +33,19 @@
  * (u right, v down, 0..1 for at; -1..2 for pole: the real pole stands up to
  * half a block past the lamp tile's edge), before the face's flip and
  * rotation. A lamp tile needs both, a trunk neither. A list of models is
- * picked by a hash of the group's first cell (a patch: each tree's cell).
+ * picked by a hash of the group's first cell (a patch: each tree's corner).
+ *
+ * Trees (decision of the owner, 2026-12-11, replacing the fixed 2x2 grid).
+ * A patch is the 4-connected tiles of one patch rule at one level. The
+ * canopy picture is a quarter crown centred on the tile's bottom-right
+ * corner (u 1, v 1); the face's flip and rotation take that point to one of
+ * the block's four corners, the tile's crown corner. A crown is a block
+ * corner that at least 2 of the patch's tiles have as their crown corner
+ * (they are then among the 4 blocks round it): one GTA III tree, its trunk
+ * on that corner, on the ground of the block south-east of it. A tile whose
+ * crown corner no other tile shares is a stray. A patch is replaced whole
+ * or not at all: one stray (patch_stray) or one tree refused by the foot
+ * rule (patch_partial) and it keeps all its tiles. No height rule for trees.
  */
 #ifndef GTA2_PROPS3D_H
 #define GTA2_PROPS3D_H
@@ -154,11 +166,12 @@ typedef struct {
 typedef struct {
     g3o_inst_t *inst;
     uint32_t cap, n;                /* the pool and its fill; n is what g3o_place_map returns */
-    /* why groups were not placed (a group counted once, its first reason; a patch counted as patch_partial when it
-     * has any refused tree, and each refused tree counted by its reason too; reach: the model's base would stand more
+    /* why groups were not placed (a group counted once, its first reason; a patch counted as patch_stray when a tile
+     * belongs to no crown, else as patch_partial when it has any refused tree, each refused tree then counted by its
+     * reason too; reach: the model's base would stand more
      * than a block from the tile's own pole point; pole_kept: a placed lamp's GTA2 pole column whose sides stay, because
      * another lamp whose pole point falls in it was not placed, Ruling L) */
-    uint32_t placed, road, solid, offmap, noground, height, nomodel, reach, patch_partial, full, pole_kept;
+    uint32_t placed, road, solid, offmap, noground, height, nomodel, reach, patch_partial, patch_stray, full, pole_kept;
     uint8_t *skip;                  /* [256*256*8]: bit V3D_* kind of the block (x, y, z) is hidden */
     uint8_t *state;                 /* scratch of g3o_place_map */
     uint32_t *queue;                /* scratch of g3o_place_map */

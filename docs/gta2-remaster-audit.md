@@ -3952,40 +3952,47 @@ todas inteiras: wil 72 árvores de 4 ladrilhos (288 ladrilhos), ste 358 de
 364 (1449 ladrilhos), bil 119 (476 ladrilhos), todas um nível acima do chão.
 
 **As árvores escolhidas.** As linhas `patch` da tabela
-(`config/gta2-gta3-props.txt`) usam, sorteadas por célula, as árvores de
+(`config/gta2-gta3-props.txt`) usam, sorteadas por copa, as árvores de
 folha larga do GTA III do mesmo tamanho: `veg_tree1` (copa de 1,56 × 1,48
 bloco, 2,37 de altura), `veg_treea3` (1,61 × 1,44; 2,45), `veg_treenew08`
 (1,44 × 1,55; 2,36) e `veg_treenew16` (1,43 × 1,55; 1,85). Ficaram de fora
 as maiores (`veg_tree3`, `veg_treeb1`, `veg_treea1`, de 2,2 a 4,3 blocos:
-entrariam na árvore vizinha, a uma célula), as pequenas (até 1,3 bloco) e as
+entrariam na árvore vizinha, a 2 blocos), as pequenas (até 1,3 bloco) e as
 coníferas (`pinetree_wide`, `pinetree_narrow`, `vegclubtree02`,
 `vegpathtree`), porque a copa do GTA 2 é de folha larga. As imagens estão em
 `work/o8/` (evidência local, não versionada).
+
+**Uma árvore por copa (decisão do dono, 2026-12-11, trocou a grade
+fixa).** O espelho e o giro da face levam o centro do desenho (o canto u 1,
+v 1 do ladrilho) a um dos quatro cantos do bloco: o canto da copa daquele
+ladrilho. Uma copa é um canto de bloco que pelo menos 2 ladrilhos da mancha
+têm como canto da copa. Cada copa recebe uma árvore do GTA III, com o tronco
+nesse canto, no chão do bloco a sudeste dele (`src/macos/gta2_props3d.c`,
+`crown_corner` e `patch_trees`). Um ladrilho cujo canto nenhum outro
+ladrilho da mancha divide é solto: a mancha fica toda como ladrilho
+(decisão 12), contada à parte no log ("patch with a tile in no crown"). Nos
+mapas reais não há ladrilho solto: as copas têm 4 ladrilhos (em ste, 5 de 3
+e 1 de 2).
+
+A grade fixa de antes (uma árvore por célula 2×2 de x e y pares com pelo
+menos 2 ladrilhos) foi medida e descartada. O centro de uma árvore do GTA 2
+é um canto de bloco qualquer, e só cerca de um quarto deles caía no centro
+de uma célula (wil 21 de 72, ste 85 de 364, bil 23 de 119). As árvores
+ficavam até um bloco fora das copas, eram mais que as do GTA 2 (wil 90, ste
+443, bil 152), e 59 manchas ficavam ladrilho por não ter célula com 2
+ladrilhos.
 
 **A colocação no mapa real** (a pasta de objetos convertida do disco do dono,
 a tabela versionada, o código de colocação de `gta2_props3d.c`, sem rodar o
 jogo):
 
-| cidade | ladrilhos | manchas | árvores | manchas trocadas | recusadas (pé) | sem árvore na grade |
+| cidade | ladrilhos | manchas | árvores | manchas trocadas | recusadas (pé) | com ladrilho solto |
 |---|---|---|---|---|---|---|
-| wil | 288 | 59 | 90 | 49 | 0 | 10 |
-| ste | 1449 | 203 | 443 | 164 | 4 (pé na rua 1, sólido 1, sem chão 2) | 35 |
-| bil | 476 | 82 | 152 | 67 | 1 (sólido 1) | 14 |
+| wil | 288 | 59 | 72 | 59 | 0 | 0 |
+| ste | 1449 | 203 | 364 | 203 | 0 | 0 |
+| bil | 476 | 82 | 119 | 82 | 0 | 0 |
 
-Uma mancha recusada ou sem árvore fica inteira como ladrilho (decisão 12).
-
-**A grade fixa não coincide com as árvores do GTA 2.** O centro de uma
-árvore do GTA 2 é um canto de bloco qualquer; só um quarto deles cai no
-centro de uma célula par da grade (wil 21 de 72 árvores, ste 85 de 364, bil
-23 de 119). Nas manchas trocadas, as árvores do GTA III ficam até um bloco
-fora das copas do GTA 2, e a grade põe mais árvores que o GTA 2 (wil 90
-contra 72, ste 443 contra 364, bil 152 contra 119). Uma árvore sozinha cujo
-centro cai num canto par ocupa um ladrilho em cada uma de quatro células, e
-nenhuma célula chega a 2: são as manchas "sem árvore na grade", que ficam
-ladrilho. Uma árvore por centro de copa do GTA 2 (o canto u 1, v 1 de cada
-ladrilho, depois do giro) poria uma árvore em cada copa: wil 72, ste 364,
-bil 119, nenhuma recusada pelo pé. A regra da grade é decisão do dono; a
-troca fica para ele decidir.
+Toda copa ganhou a sua árvore e todo ladrilho de copa saiu da malha.
 
 ## Vista 3D com as sombras do GTA III: medido e escrito (2026-12-11)
 

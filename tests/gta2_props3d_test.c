@@ -854,52 +854,114 @@ static int has_tree(const g3o_place_t *p, float cx, float cy)
     return 0;
 }
 
-static void test_patch_grid(void)
+/* One GTA2 tree: four canopy tiles round the block corner (cx, cy), each turned so the crown's centre (the picture's
+ * u 1, v 1 corner) falls on that corner, as the real maps draw them: NW rotation 0, NE 1, SW 3, SE 2. With flip, the
+ * east tiles are mirrored instead of turned (NE flip, SE flip + rotation 3). skip (0..3, NW NE SW SE; -1 none) leaves
+ * one out. */
+#define CANOPY_ROT(r) (856u | (unsigned)(r) << 14)
+#define CANOPY_FLIP 0x2000u
+static void crown_at(int cx, int cy, int z, int flip, int skip)
+{
+    static const unsigned turned[4] = { CANOPY_ROT(0), CANOPY_ROT(1), CANOPY_ROT(3), CANOPY_ROT(2) };
+    static const unsigned mirrored[4] = { CANOPY_ROT(0), CANOPY_ROT(0) | CANOPY_FLIP, CANOPY_ROT(3), CANOPY_ROT(3) | CANOPY_FLIP };
+    for (int k = 0; k < 4; k++)
+        if (k != skip) float_at(cx - 1 + (k & 1), cy - 1 + (k >> 1), z, (flip ? mirrored : turned)[k]);
+}
+
+static int lids_hidden(const g3o_place_t *p, int cx, int cy, int z)
+{
+    int n = 0;
+    for (int k = 0; k < 4; k++) n += g3o_skip((void *)p, cx - 1 + (k & 1), cy - 1 + (k >> 1), z, V3D_LID) != 0;
+    return n;
+}
+
+static void test_patch_crowns(void)
+{
+    g3o_place_t p;
+    int n;
+    /* one crown at an odd corner and one at an even corner: one tree each, its trunk on the shared corner */
+    plate_init();
+    crown_at(11, 11, 1, 0, -1);
+    crown_at(22, 20, 1, 0, -1);
+    place_tables(&p, &n);
+    CHECK(n == 2 && p.placed == 2 && p.patch_partial == 0 && p.patch_stray == 0);
+    CHECK(has_tree(&p, 11, 11) && has_tree(&p, 22, 20));
+    CHECK(lids_hidden(&p, 11, 11, 1) == 4 && lids_hidden(&p, 22, 20, 1) == 4);
+    if (n == 2) {
+        CHECK(p.inst[0].model == g3o_model(&cache, "testtree") && NEAR(p.inst[0].m[11], 1.0f));     /* the trunk on the ground */
+        CHECK(NEAR(p.inst[0].m[0], S * cosf(30 * PI_F / 180)) && NEAR(p.inst[0].m[1], S * sinf(30 * PI_F / 180)));  /* yaw 30 */
+    }
+    g3o_place_free(&p);
+    /* the same crown drawn with mirrored tiles */
+    plate_init();
+    crown_at(15, 16, 1, 1, -1);
+    place_tables(&p, &n);
+    CHECK(n == 1 && has_tree(&p, 15, 16) && lids_hidden(&p, 15, 16, 1) == 4);
+    g3o_place_free(&p);
+    /* two crowns side by side, and a staggered one touching them: one patch, a tree per crown, none between */
+    plate_init();
+    crown_at(11, 11, 1, 0, -1);
+    crown_at(13, 11, 1, 0, -1);
+    crown_at(15, 12, 1, 0, -1);
+    place_tables(&p, &n);
+    CHECK(n == 3 && has_tree(&p, 11, 11) && has_tree(&p, 13, 11) && has_tree(&p, 15, 12) && !has_tree(&p, 12, 11));
+    CHECK(lids_hidden(&p, 11, 11, 1) == 4 && lids_hidden(&p, 13, 11, 1) == 4 && lids_hidden(&p, 15, 12, 1) == 4);
+    g3o_place_free(&p);
+    /* a crown cut to three tiles (and to two) still has its tree */
+    plate_init();
+    crown_at(11, 11, 1, 0, 3);
+    float_at(20, 20, 1, CANOPY_ROT(0));                      /* the NW and NE quarters of the crown at (21, 21) */
+    float_at(21, 20, 1, CANOPY_ROT(1));
+    place_tables(&p, &n);
+    CHECK(n == 2 && has_tree(&p, 11, 11) && lids_hidden(&p, 11, 11, 1) == 3);
+    CHECK(has_tree(&p, 21, 21) && lids_hidden(&p, 21, 21, 1) == 2 && p.patch_stray == 0);
+    g3o_place_free(&p);
+    /* the same rule on two levels is two patches */
+    plate_init();
+    for (int k = 0; k < 4; k++) {
+        static const unsigned w[4] = { CANOPY_ROT(0), CANOPY_ROT(1), CANOPY_ROT(3), CANOPY_ROT(2) };
+        int c[3] = { FIELD, blk(0, 0, 0, 0, w[k], 0), blk(0, 0, 0, 0, w[k], 0) };
+        column(10 + (k & 1), 10 + (k >> 1), 3, c);
+    }
+    place_tables(&p, &n);
+    CHECK(n == 2);
+    g3o_place_free(&p);
+}
+
+/* A tile whose crown corner no other tile of the patch shares belongs to no crown: its patch keeps all its tiles. */
+static void test_patch_stray(void)
 {
     g3o_place_t p;
     int n;
     plate_init();
-    fill_patch(10, 12, 10, 12, 1);                           /* 3x3: cells (10,10) 4 tiles, (12,10) 2, (10,12) 2, (12,12) 1 */
+    crown_at(11, 11, 1, 0, -1);
+    float_at(12, 10, 1, CANOPY_ROT(0));                      /* touches the crown; its own corner (13, 11) has no other tile */
+    crown_at(21, 21, 1, 0, -1);                              /* a crown of its own, elsewhere */
+    float_at(26, 26, 1, CANOPY_ROT(0));                      /* a lone tile */
     place_tables(&p, &n);
-    CHECK(n == 3 && p.placed == 3 && p.patch_partial == 0);
-    CHECK(has_tree(&p, 11, 11) && has_tree(&p, 13, 11) && has_tree(&p, 11, 13) && !has_tree(&p, 13, 13));
-    if (n == 3) {
-        CHECK(p.inst[0].model == g3o_model(&cache, "testtree") && NEAR(p.inst[0].m[11], 1.0f));     /* the trunk on the ground */
-        CHECK(NEAR(p.inst[0].m[0], S * cosf(30 * PI_F / 180)) && NEAR(p.inst[0].m[1], S * sinf(30 * PI_F / 180)));  /* yaw 30 */
-    }
-    for (int y = 10; y <= 12; y++)
-        for (int x = 10; x <= 12; x++) CHECK(g3o_skip(&p, x, y, 1, V3D_LID));
+    CHECK(n == 1 && has_tree(&p, 21, 21) && lids_hidden(&p, 21, 21, 1) == 4);
+    CHECK(p.patch_stray == 2 && p.patch_partial == 0);
+    CHECK(lids_hidden(&p, 11, 11, 1) == 0 && !g3o_skip(&p, 12, 10, 1, V3D_LID) && !g3o_skip(&p, 26, 26, 1, V3D_LID));
     g3o_place_free(&p);
-    /* an odd origin: the grid is at even x and y, not at the patch's corner; a lone tile gets nothing and keeps its lid */
+    /* a lone tile pointing off the map's west edge: no crown either */
     plate_init();
-    fill_patch(11, 12, 10, 11, 1);
-    float_at(20, 20, 1, 856);
+    float_at(0, 10, 1, CANOPY_ROT(1));
     place_tables(&p, &n);
-    CHECK(n == 2 && has_tree(&p, 11, 11) && has_tree(&p, 13, 11));
-    CHECK(!g3o_skip(&p, 20, 20, 1, V3D_LID) && g3o_skip(&p, 11, 10, 1, V3D_LID));
-    g3o_place_free(&p);
-    /* the same rule on two levels is two patches */
-    plate_init();
-    for (int y = 10; y <= 11; y++)
-        for (int x = 10; x <= 11; x++) {
-            int c[3] = { FIELD, blk(0, 0, 0, 0, 856, 0), blk(0, 0, 0, 0, 856, 0) };
-            column(x, y, 3, c);
-        }
-    place_tables(&p, &n);
-    CHECK(n == 2);
+    CHECK(n == 0 && p.patch_stray == 1 && !any_skip(&p));
     g3o_place_free(&p);
 }
 
 static void test_patch_all_or_none(void)
 {
     g3o_place_t p;
-    int n, rd[1];
+    int n, c[2];
     plate_init();
-    fill_patch(10, 12, 10, 12, 1);
-    rd[0] = ROAD;
-    column(13, 11, 1, rd);                                   /* the trunk of the cell (12,10) would stand on a road */
+    crown_at(11, 11, 1, 0, -1);
+    crown_at(13, 11, 1, 0, -1);
+    c[0] = ROAD, c[1] = blk(0, 0, 0, 0, CANOPY_ROT(2), 0);
+    column(13, 11, 2, c);                                    /* the second crown's trunk (the corner's SE block) on a road */
     place_tables(&p, &n);
-    CHECK(n == 0 && p.patch_partial == 1 && p.road == 1 && p.placed == 0 && !any_skip(&p));
+    CHECK(n == 0 && p.patch_partial == 1 && p.road == 1 && p.placed == 0 && p.patch_stray == 0 && !any_skip(&p));
     g3o_place_free(&p);
 }
 
@@ -1060,7 +1122,8 @@ int main(int argc, char **argv)
     test_place_two_lights();
     test_pair_chain();
     test_pair_chunk_edge();
-    test_patch_grid();
+    test_patch_crowns();
+    test_patch_stray();
     test_patch_all_or_none();
     test_place_rebuild();
     test_object_pose();
