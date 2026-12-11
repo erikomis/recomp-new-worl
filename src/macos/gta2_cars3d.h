@@ -121,6 +121,9 @@ const g3c_entry_t *g3c_table_get(const g3c_table_t *t, int gta2_key);   /* NULL 
 const g3c_model_t *g3c_entry_model(const g3c_cache_t *c, const g3c_entry_t *e, int *used_alt);
 /* How far along the sprite's forward the model's centre moves: 0.5 * len * (1 - scale) * at; 0 for NULL or centred. */
 float g3c_at_shift(const g3c_entry_t *e, float sprite_len);
+/* scale= and at= belong to the primary model only: with used_alt 1 (the or= model drawn) the scale is 1 and the shift 0. */
+float g3c_entry_scale(const g3c_entry_t *e, int used_alt);
+float g3c_entry_at_shift(const g3c_entry_t *e, float sprite_len, int used_alt);
 
 /* A car's state, read from the game every frame (never latched, so a car
  * object reused for a new car starts intact): WRECKED iff the damage

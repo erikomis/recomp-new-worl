@@ -627,12 +627,16 @@ int g3c_table_load(g3c_table_t *t, const char *path, char *why, size_t whylen)
                 e.burnt = 1;
             } else if (!strncmp(tok[j], "or=", 3)) {
                 const char *a = tok[j] + 3;
-                if (!*a || strlen(a) >= sizeof e.alt || !strcmp(a, "none") || e.none) {
+                if (e.alt[0] || !*a || strlen(a) >= sizeof e.alt || !strcmp(a, "none") || e.none) {
                     fail(why, whylen, "%s line %d: bad or= '%s' (a model name, not none, on a model line)", path, line, tok[j]);
                     goto bad;
                 }
                 strcpy(e.alt, a);
             } else if (!strncmp(tok[j], "at=", 3)) {
+                if (e.at) {
+                    fail(why, whylen, "%s line %d: at= twice", path, line);
+                    goto bad;
+                }
                 if (!strcmp(tok[j] + 3, "front")) e.at = 1;
                 else if (!strcmp(tok[j] + 3, "back")) e.at = -1;
                 else {
@@ -682,6 +686,16 @@ float g3c_at_shift(const g3c_entry_t *e, float sprite_len)
 {
     if (!e || !e->at) return 0.0f;
     return 0.5f * sprite_len * (1.0f - e->scale) * (float)e->at;
+}
+
+float g3c_entry_scale(const g3c_entry_t *e, int used_alt)
+{
+    return !e || used_alt ? 1.0f : e->scale;
+}
+
+float g3c_entry_at_shift(const g3c_entry_t *e, float sprite_len, int used_alt)
+{
+    return used_alt ? 0.0f : g3c_at_shift(e, sprite_len);
 }
 
 const g3c_entry_t *g3c_table_get(const g3c_table_t *t, int key)

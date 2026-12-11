@@ -532,7 +532,7 @@ static void test_table_or_at(void)
     const g3c_entry_t *e;
     FILE *f;
     static const char *bad[] = { "1 taxi or=\n", "1 taxi or=0123456789012345678901234567890123\n", "1 taxi or=none\n",
-                                 "1 none or=coach\n", "1 taxi at=middle\n", "1 taxi at=\n" };
+                                 "1 none or=coach\n", "1 taxi at=middle\n", "1 taxi at=\n", "1 taxi or=bus or=coach\n", "1 taxi at=front at=back\n", "1 taxi at=front at=front\n" };
     snprintf(p, sizeof p, "%s.table.txt", fix);
     f = fopen(p, "w");
     fputs("59 train_s or=coach\n55 linerun_box scale=0.55 at=front or=linerun\n56 taxi at=back flip burnt\n", f);
@@ -582,6 +582,11 @@ static void test_at_shift(void)
     e.at = -1; CHECK(NEAR(g3c_at_shift(&e, 2.0f), -0.45f));
     e.at = 0;  CHECK(NEAR(g3c_at_shift(&e, 2.0f), 0.0f));
     CHECK(NEAR(g3c_at_shift(NULL, 2.0f), 0.0f));
+    /* the or= model drawn: scale 1, centred; the primary keeps both */
+    e.at = 1;
+    CHECK(NEAR(g3c_entry_scale(&e, 1), 1.0f) && NEAR(g3c_entry_at_shift(&e, 2.0f, 1), 0.0f));
+    CHECK(NEAR(g3c_entry_scale(&e, 0), 0.55f) && NEAR(g3c_entry_at_shift(&e, 2.0f, 0), 0.45f));
+    CHECK(NEAR(g3c_entry_scale(NULL, 0), 1.0f) && NEAR(g3c_entry_at_shift(NULL, 2.0f, 0), 0.0f));
 }
 
 static void test_table_burnt(void)

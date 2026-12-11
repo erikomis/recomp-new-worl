@@ -1,5 +1,6 @@
 # GTA2 car -> GTA III model, for GTA2's 3D view (mode A with the user's own GTA III Xbox cars).
-# Line: <gta2-key> <gta3name|none> [scale=<f>] [flip] [burnt]; '#' starts a comment. Names only, no game data.
+# Line: <gta2-key> <gta3name|none> [scale=<f>] [flip] [burnt] [or=<gta3name>] [at=front|back]; '#' starts a comment.
+# or= is the model drawn when the first is not in the cache; scale= and at= belong to the first model only (the or= model is drawn at scale 1, centred). Names only, no game data.
 # The key is the GTA2 car model, the byte at [car+0x84] (car_key in src/macos/gta2_view3d.m); keys
 # 256 and up would be the fallback, 256 + the car's base sprite number, never needed so far.
 # GTA2 names are e.gxt's car<model> texts. w/l is the car's width over its length: the GTA2
@@ -62,18 +63,18 @@
 52  enforcer   # SWAT Van: the SWAT van, as the Enforcer; w/l 0.48 vs 0.39 (-20%)
 53  stinger    # Michelli Roadster: sports with sports (spec): a roadster; w/l 0.48 vs 0.44 (-9%)
 54  rhino      # Tank: tank with the Rhino (spec); w/l 0.57 vs 0.61 (+7%)
-55  linerun_box scale=0.371 at=front or=linerun   # Tanker: a tanker trailer: GTA III has no trailers or tankers; the Linerunner's trailer box, cut from its model, is the closest; the box keeps the cab's true scale: 5.09 x (1.0 / 6.86) / 2.0 = 0.371, about 0.74 of the sprite's 2.0 blocks; at=front is the box against the hitch (Task 1 did not measure the hitch end; Task 5's capture confirms or flips it); w/l 0.55 vs 0.31 (+77%); if linerun_box is not in the cache, the whole Linerunner
+55  linerun_box scale=0.371 at=front or=linerun   # Tanker: a tanker trailer: GTA III has no trailers or tankers; the Linerunner's trailer box is the closest; true scale: 5.09 x (1.0 / 6.86) / 2.0 = 0.371, about 0.74 of the 2.0 blocks; at=front, against the hitch (unmeasured: Task 5's capture confirms or flips it); w/l 0.31 vs 0.55 (+77%); else the whole Linerunner, at scale 1 and centred
 56  taxi       # Taxi: taxi with taxi (spec); w/l 0.53 vs 0.46 (-13%)
 57  banshee    # T-Rex: sports with sports (spec); w/l 0.47 vs 0.44 (-7%)
 58  bobcat     # Tow Truck: a tow truck: none in GTA III, flatbed w/l 0.38 (-25%) (it is the train's flatbed wagon and the car transporter); the Bobcat, a light truck; w/l 0.51 vs 0.45 (-11%)
-59  train_s    or=coach   # Train: a train's passenger car: GTA III's train, closed at its cut ends, the same length as the sprite; w/l 0.26 vs 0.33 (-21%); if train_s is not in the cache, the Coach (w/l 0.33 vs 0.29, -13%)
-60  train_s    or=barracks   # Train Cab: a train's locomotive: the closest, GTA III's train uses the same carriage in front; w/l 0.26 vs 0.33 (-21%); if train_s is not in the cache, the Barracks OL (w/l 0.33 vs 0.38, +15%)
-61  train_flat or=flatbed   # Train FB: a train's flatbed wagon: GTA III's train carriage with its top erased, a flat deck; w/l 0.26 vs 0.33 (-22%); if train_flat is not in the cache, the Flatbed (w/l 0.33 vs 0.38, +15%)
+59  train_s    or=coach   # Train: a train's passenger car: GTA III's train, closed at its cut ends, the same length as the sprite; w/l 0.33 vs 0.26 (-21%); if train_s is not in the cache, the Coach (w/l 0.33 vs 0.29, -13%)
+60  train_s    or=barracks   # Train Cab: a train's locomotive: the closest, GTA III's train uses the same carriage in front; w/l 0.33 vs 0.26 (-21%); if train_s is not in the cache, the Barracks OL (w/l 0.33 vs 0.38, +15%)
+61  train_flat or=flatbed   # Train FB: a train's flatbed wagon: GTA III's train carriage with its top erased, a flat deck; w/l 0.33 vs 0.26 (-22%); if train_flat is not in the cache, the Flatbed (w/l 0.33 vs 0.38, +15%)
 62  diablos    # Trance-Am: sports with sports (spec): a Trans Am-like muscle car, as the Diablo Stallion; w/l 0.44 vs 0.47 (+7%)
-63  linerun_cab or=yankee   # Truck Cab: a truck's tractor unit alone: the Linerunner's cab, cut from its model; w/l 0.47 vs 0.63 (-25%); if linerun_cab is not in the cache, the Yankee, a short heavy truck (w/l 0.63 vs 0.43, -33%)
-64  linerun_cab or=yankee   # Truck Cab SX: a truck's tractor unit alone: the Linerunner's cab, cut from its model; w/l 0.47 vs 0.66 (-29%); if linerun_cab is not in the cache, the Yankee, a short heavy truck (w/l 0.66 vs 0.43, -35%)
-65  linerun_box scale=0.371 at=front or=linerun   # Container: a container trailer: GTA III has no trailers; the Linerunner's trailer box, cut from its model, is the closest; the box keeps the cab's true scale: 5.09 x (1.0 / 6.86) / 2.0 = 0.371, about 0.74 of the sprite's 2.0 blocks; at=front is the box against the hitch (Task 1 did not measure the hitch end; Task 5's capture confirms or flips it); w/l 0.55 vs 0.33 (+67%); if linerun_box is not in the cache, the whole Linerunner
-66  train_flat or=flatbed   # Transporter: a car transporter trailer: GTA III has no trailers; GTA III's train carriage with its top erased, a long flat deck; w/l 0.26 vs 0.33 (-22%); if train_flat is not in the cache, the Flatbed (w/l 0.33 vs 0.38, +15%)
+63  linerun_cab or=yankee   # Truck Cab: a truck's tractor unit alone: the Linerunner's cab, cut from its model; w/l 0.63 vs 0.47 (-25%); if linerun_cab is not in the cache, the Yankee, a short heavy truck (w/l 0.63 vs 0.43, -33%)
+64  linerun_cab or=yankee   # Truck Cab SX: a truck's tractor unit alone: the Linerunner's cab, cut from its model; w/l 0.66 vs 0.47 (-29%); if linerun_cab is not in the cache, the Yankee, a short heavy truck (w/l 0.66 vs 0.43, -35%)
+65  linerun_box scale=0.371 at=front or=linerun   # Container: a container trailer: GTA III has no trailers; the Linerunner's trailer box is the closest; true scale: 5.09 x (1.0 / 6.86) / 2.0 = 0.371, about 0.74 of the 2.0 blocks; at=front, against the hitch (unmeasured: Task 5's capture confirms or flips it); w/l 0.33 vs 0.55 (+67%); else the whole Linerunner, at scale 1 and centred
+66  train_flat or=flatbed   # Transporter: a car transporter trailer: GTA III has no trailers; GTA III's train carriage with its top erased, a long flat deck; w/l 0.33 vs 0.26 (-22%); if train_flat is not in the cache, the Flatbed (w/l 0.33 vs 0.38, +15%)
 67  hoods      # TV Van: a TV van, as the Hoods Rumpo XL (a high-roof van); w/l 0.58 vs 0.48 (-18%)
 68  rumpo      # Van: a van, as the Rumpo; w/l 0.58 vs 0.48 (-18%)
 69  panlant    # U-Jerk Truck: a small removal truck: yankee w/l 0.43 (-25%), mule w/l 0.41 (-28%); the Panlantic box van is closest; w/l 0.57 vs 0.45 (-21%)

@@ -622,17 +622,19 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     float fwd[2] = { pl.fwd[0], pl.fwd[1] };
     float yaw = v3d_car_yaw(fwd);                    /* the heading: 0 north, clockwise */
     float fit[12];
-    g3c_fit(m, pl.len * (en ? en->scale : 1.0f), 1.0f, fit);
+    int used_alt = en && strcmp(m->name, en->name);   /* the or= model: the entry's scale= and at= are its primary's */
+    float escale = g3c_entry_scale(en, used_alt);
+    g3c_fit(m, pl.len * escale, 1.0f, fit);
     float s = fit[10];                               /* the uniform scale */
     static int peds_check = -1;                      /* GTA2_3D_CHECK=peds: each model's scale once, for the people's */
     static uint8_t said_fit[1024];
     if (peds_check < 0) peds_check = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "peds");
     if (peds_check && mi < 1024 && !said_fit[mi])
         said_fit[mi] = 1, fprintf(stderr, "[3d] peds check: car fit: key %d -> %s, %.5f blocks a GTA III unit (car length %.3f blocks, table scale %.2f)\n",
-                                  car->key, m->name, s, pl.len, en ? en->scale : 1.0f);
+                                  car->key, m->name, s, pl.len, escale);
     float pitch = v3d_car_pitch(g_map, &pl);
     /* the model's centre along the sprite's forward (before flip): a trailer or cab against its end of the sprite */
-    float shift = g3c_at_shift(en, pl.len), mc[3] = { pl.centre[0] + fwd[0] * shift, pl.centre[1] + fwd[1] * shift, pl.centre[2] };
+    float shift = g3c_entry_at_shift(en, pl.len, used_alt), mc[3] = { pl.centre[0] + fwd[0] * shift, pl.centre[1] + fwd[1] * shift, pl.centre[2] };
     if (en && en->flip) fwd[0] = -fwd[0], fwd[1] = -fwd[1], pitch = -pitch;   /* half a turn: the model's front is the car's back */
     /* the wheels' bottom on the ground: g3c_fit puts the body's bbox bottom there */
     const gmodel_t *wg = g->wheel >= 0 ? &g_gm[g->wheel] : NULL;
