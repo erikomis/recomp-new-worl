@@ -4181,3 +4181,88 @@ próprio sistema, as outras linhas iguais. Com `GTA2_3D_CHECK=peds`, 641
 linhas da etapa 1 e nenhuma de `peds2`. Duas execuções de 10 minutos
 procurado foram até o fim sem queda. (`work/peds2/`: evidência local, não
 versionada.)
+
+## Vista 3D com trens do GTA III: o que se desenha hoje e o disco medido (11 de dezembro de 2026)
+
+**O registro.** `GTA2_3D_CHECK=vehicles2` (`gta2_view3d_cars.m`) escreve, uma vez
+por segundo, um quadro dos trens, caminhões e reboques: para cada carro desenhado
+com chave em {6, 7, 54, 55, 58, 59, 60, 61, 63, 64, 65, 66}, a linha
+`[3d] vehicles2 check: key K car %08X at x y z fwd fx fy len L damage D stage S ->`
+o modelo, ou `box (no entry | none | missing | no GPU model | no key)`. Um reboque
+(55, 65, 66) com um cavalo (63, 64) a até 2,5 blocos diz `hitch front` se a frente do
+seu sprite aponta para o centro do cavalo, senão `hitch back`; um carro com o centro
+sobre um 66 diz `on 66: dz` (a altura sobre a plataforma). Tudo vem do `v3d_car_t` que
+o desenho já recebe; nada novo é lido do jogo e nada é escrito. Memória: um vetor
+estático de 64 carros, preenchido só no quadro registrado.
+
+**O que se desenha hoje** (wil, ste e bil, "Carros 3D" em "Modelos do GTA III",
+oito execuções de 120 a 220 s): **nenhuma caixa**. A linha de 5 s disse
+`boxes 0.0` em todas, e nenhuma linha `drawn as a box` apareceu. As chaves vistas
+e o que as desenha: 59 → `coach`, 60 → `barracks`, 6 → `securica` (trens de ste e wil),
+63 e 64 → `yankee` (cavalos em wil, ste e bil), 66 → `flatbed` (bil), 7 → `mule`.
+As chaves 55, 61 e 65 (tanque, plataforma de trem, contêiner) não apareceram; a
+tabela as mapeia (`linerun`, `flatbed`). O "são caixas" do pedido são, portanto, os
+substitutos de formato errado, não caixas.
+
+**Trens no jogo.** Cada peça é um carro com o próprio sprite de 2,0 blocos: o cavalo
+(60) à frente, depois vagões 59 e 6. Em ste correm em dois trilhos elevados (x 120,5
+para o sul e 121,5 para o norte, z 3), param na estação em y 122 a 130 e descem
+rampas nas duas pontas (z 3 → 1 perto de y 113 a 118; z 3 → 2 perto de y 140 a 142).
+Em wil, um trem sobe uma rampa em x 141,5 (z 1,38 → 3,0 entre y 203 e 209) e faz a
+curva para leste em y 198,5, num túnel sob a rua (z 1,0).
+
+**Engate.** Em nenhuma execução um cavalo passou a menos de 2,5 blocos de um
+reboque: o único reboque visto, um 66 parado sozinho em bil (34,2; 92,0), disse
+`hitch none` em todos os quadros, e os cavalos 63/64 andaram sem reboque. Que ponta
+do reboque fica no engate **não foi medido**; precisa de um caminhão articulado na
+tela (uma sessão ao vivo, ou um roteiro que engate um cavalo no 66 de bil). Nenhum
+carro apareceu sobre um 66 (`on 66` não saiu).
+
+**Capturas "antes"** (`work/vehicles2/before/`): o trem na estação de ste, visto da
+praça; o trem saindo da estação rumo à rampa; um cavalo 63 longe, num cruzamento de bil.
+Não se conseguiu: o caminhão articulado de lado e de cima (nenhum apareceu), a cegonha
+com carros (o 66 estava vazio) e o trem na curva na tela (a curva de wil fica no túnel).
+A câmera segue o jogador, então "de cima" só pode ser o olhar inclinado dela sobre um
+veículo perto. O roteiro `work/vehicles2/route.keys` (cenário `city-ste`) passa pelos
+trens e pelo cavalo 64.
+
+**O disco** (`work/vehicles2/measure.py`, só leitura, `python3 -I`; os números com a
+medida que os deu em `work/vehicles2/findings.md`):
+- **`train.dff`** (20,0 × 3,06 × 3,8): sete vãos ao longo de y, as pontas (-10 a -7,4 e
+  7,4 a 10), portas em -7,4 a -5,8, -0,8 a 0,8 e 5,8 a 7,4, janelas em -5,85 a -0,75 e
+  0,75 a 5,85. As peças `door_lhs_hi` e `door_rhs_hi` ficam as duas no lado esquerdo
+  (x -1,44 a -1,22): são as duas folhas de cada porta dupla; as portas do lado
+  direito são do `chassis_hi`. O piso é a face `subfloor` em **z 1,000**; os vértices
+  dele vão de 0,99999 a 1,00044 e as folhas das portas começam em 1,000435, então
+  apagar acima de 1,0 leva 34 das 58 unidades² do piso: 1,0001 guarda 57,6 e tira as
+  portas; 1,0005 guarda o piso todo e deixa lascas de 0,00007 das portas.
+- **O período do vagão: não há**, pela definição da Task 2 (posição e UV). A
+  `derive.find_period` devolve `None` em todas as regiões naturais. O deslocamento
+  que mais se repete é 6,6 (porta + janela, 541 vértices), mas os truques e os arcos
+  das rodas ficam só nas pontas, cada vão mostra um anúncio diferente
+  (`corporateads64`) e a textura das janelas é mapeada de outro jeito em cada vão
+  (`subexteriorb64`: uv (0, 1) vira (0, 0) a +6,6). Mesmo um período 6,6 perfeito não
+  daria um comprimento entre 7,5 e 12: tirar um deixa 13,4, tirar dois deixa 6,8.
+  Assim `train_s` não seria escrito, `train_flat` também não, e 59, 60, 61 e 66 ficariam
+  nos substitutos. **Decisão pendente antes da Task 3.**
+- **`linerun.dff`** (8,73 de comprimento): é um cavalo mecânico. Na frente vem a cabine,
+  logo atrás o baú (y -1,6 a 0,79, topo z 2,09, piso por baixo em z -0,60, todo no
+  `chassis_hi`, sem peça própria). Atrás do baú, uma cauda baixa com os dois eixos de
+  trás e a plataforma sobre as rodas, em z -0,26.
+  - **A frente do baú é modelada:** é uma face no plano y 0,7903, com painéis inclinados
+    acima dela. A parede de trás da cabine começa em y 0,8094, e **0,80** separa as
+    duas. As chaminés (até z 2,49) são da cabine.
+  - **As peças fora do chassi ficam todas na cabine:** para-choque, para-lamas,
+    portas, capô e para-brisa, todas em y ≥ 1,236.
+  - **Rodas:** `wheel_lighttruck`, raio 0,5496. As da frente ficam em y 3,564, o
+    primeiro eixo de trás em -2,416 e o segundo em -3,564, todas em x ±1,2 e z -0,95.
+  - **Cortes do cavalo:** cortar no eixo (y -2,416) dá 6,860, mas a caixa de apagar
+    inclui as bordas e levaria os pontos das rodas desse eixo. Em -2,420 dá
+    **6,864**, dentro de 4,1 a 6,9. Atrás do pneu (-2,966) dá 7,409, que passa 0,509.
+  - **O baú derivado:** `linerun_box` (y ≤ 0,80) fica com o baú e a cauda, 5,090 de
+    comprimento. Na escala do cavalo isso ocupa **0,74** dos 2,0 blocos do reboque, e
+    não os "uns 1,1" da especificação.
+
+**Evidência** (local, não versionada): `work/vehicles2/` com `run.sh`, as execuções
+`s3-*`, `p2-*` e `p3-*` (`run.log`, `ticks.log`, capturas), `measure.py`, `measure.out`,
+`findings.md`, `route.keys` e as capturas "antes" em `before/`.

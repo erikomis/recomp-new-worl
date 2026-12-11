@@ -154,6 +154,19 @@ static int g_ntrans, g_trans_lost, g_trans_next, g_trans_sorted;   /* the queue,
 static uint32_t g_rep_t0;
 static uint64_t g_rep_frames, g_n_model, g_n_none, g_n_noentry, g_n_missing, g_n_nogpu, g_n_nokey;
 
+/* GTA2_3D_CHECK=vehicles2: once a second, one frame's trains, trucks and trailers, where they are and what drew
+ * them, from the v3d_car_t the draw gets (nothing else is read, nothing written). A trailer (55, 65, 66) with a cab
+ * (63, 64) within V2_HITCH blocks says which of its ends faces the cab: front if its forward points at the cab's
+ * centre. A car whose centre lies on a 66 (the transporter) says its height over it. */
+#define V2_MAX 64                                    /* cars kept of the logged frame; past it they are counted, not kept */
+#define V2_HITCH 2.5f
+typedef struct { uint32_t car; int key, mi; v3d_car_place_t pl; uint16_t damage; uint8_t stage; } v2_car_t;
+static int g_v2 = -1;                                /* the check on (-1 not read yet) */
+static int g_v2_frame;                               /* this frame is the one logged */
+static uint32_t g_v2_t0;
+static v2_car_t g_v2_cars[V2_MAX];
+static int g_v2_n, g_v2_lost;
+
 /* ---- the cache ---- */
 
 static void gpu_models_free(void) {
@@ -525,6 +538,12 @@ int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_
     g_game_t = game_t, g_map = map;
     v3d_motion_frame(&g_motion);
     g_rep_frames++;
+    if (g_v2 < 0) g_v2 = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "vehicles2");
+    if (g_v2) {
+        uint32_t now = hle_ticks_ms();
+        if (!g_v2_t0) g_v2_t0 = now;
+        g_v2_frame = now - g_v2_t0 >= 1000, g_v2_n = 0, g_v2_lost = 0;
+    }
     static int said_lights;
     if (!said_lights) said_lights = 1, fprintf(stderr, "[3d] cars: lights not shown (no readable state)\n");
     bind_frame(enc, 0);
@@ -568,12 +587,23 @@ static int model_of(int key) {
     return r < 0 ? -1 : r;
 }
 
+/* GTA2_3D_CHECK=vehicles2: a car of the logged frame kept, with what drew it (mi: the model; -1 a box by the
+ * table or the cache, -5 a box for want of its GPU buffers). */
+static void v2_note(const v3d_car_t *car, int mi) {
+    if (!g_v2_frame) return;
+    if (g_v2_n == V2_MAX) { g_v2_lost++; return; }
+    v2_car_t *v = &g_v2_cars[g_v2_n++];
+    v->car = car->car, v->key = car->key, v->mi = mi, v->damage = car->damage, v->stage = car->stage;
+    v3d_car_place(car->corner, &v->pl);
+}
+
 int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     if (!g_frame_ok) return 0;
     int mi = model_of(car->key);
-    if (mi < 0) return 0;
+    if (mi < 0) { v2_note(car, -1); return 0; }
     id<MTLDevice> dev = e.device;
-    if (model_make(dev, mi) != 0) { g_n_nogpu++; return 0; }
+    if (model_make(dev, mi) != 0) { g_n_nogpu++; v2_note(car, -5); return 0; }
+    v2_note(car, mi);
     const g3c_model_t *m = &g_c.models[mi];
     const g3c_entry_t *en = g3c_table_get(&g_t, car->key);
     gmodel_t *g = &g_gm[mi];
@@ -663,9 +693,66 @@ int gta2_view3d_cars_glass(id<MTLRenderCommandEncoder> e, float d) {
     return n;
 }
 
+/* GTA2_3D_CHECK=vehicles2: the keys logged (the train's pieces, the trucks, the trailers, and the stand-ins' kin). */
+static int v2_key(int key) {
+    static const int keys[] = { 6, 7, 54, 55, 58, 59, 60, 61, 63, 64, 65, 66 };
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) if (keys[i] == key) return 1;
+    return 0;
+}
+
+/* Why a car was a box: as model_of says it once a key. */
+static const char *v2_why(const v2_car_t *v) {
+    if (v->mi == -5) return "no GPU model";
+    if (v->key < 0) return "no key";
+    const g3c_entry_t *en = g3c_table_get(&g_t, v->key);
+    return !en ? "no entry" : en->none ? "none" : "missing";
+}
+
+/* The logged frame's lines (see g_v2). */
+static void v2_log(void) {
+    int keyed = 0;
+    for (int i = 0; i < g_v2_n; i++) keyed += v2_key(g_v2_cars[i].key);
+    fprintf(stderr, "[3d] vehicles2 check: frame at game %.1f s: %d cars, %d of the keys%s\n", g_game_t, g_v2_n, keyed,
+            g_v2_lost ? " (more cars than kept: the rest not logged)" : "");
+    for (int i = 0; i < g_v2_n; i++) {
+        const v2_car_t *v = &g_v2_cars[i];
+        const v2_car_t *on = NULL;                   /* the 66 under this car's centre */
+        for (int j = 0; j < g_v2_n && !on; j++) {
+            const v2_car_t *t = &g_v2_cars[j];
+            if (j == i || t->key != 66) continue;
+            float dx = v->pl.centre[0] - t->pl.centre[0], dy = v->pl.centre[1] - t->pl.centre[1];
+            float along = dx * t->pl.fwd[0] + dy * t->pl.fwd[1], across = -dx * t->pl.fwd[1] + dy * t->pl.fwd[0];
+            if (fabsf(along) <= 0.5f * t->pl.len && fabsf(across) <= 0.5f * t->pl.width) on = t;
+        }
+        if (!v2_key(v->key) && !on) continue;
+        char what[64], hitch[96] = "", over[64] = "";
+        if (v->mi >= 0) snprintf(what, sizeof what, "%s", g_c.models[v->mi].name);
+        else snprintf(what, sizeof what, "box (%s)", v2_why(v));
+        if (v->key == 55 || v->key == 65 || v->key == 66) {
+            const v2_car_t *cab = NULL;              /* the nearest cab within V2_HITCH */
+            float best = V2_HITCH;
+            for (int j = 0; j < g_v2_n; j++) {
+                const v2_car_t *c = &g_v2_cars[j];
+                if (c->key != 63 && c->key != 64) continue;
+                float d = hypotf(c->pl.centre[0] - v->pl.centre[0], c->pl.centre[1] - v->pl.centre[1]);
+                if (d <= best) best = d, cab = c;
+            }
+            if (cab) {
+                float dot = v->pl.fwd[0] * (cab->pl.centre[0] - v->pl.centre[0]) + v->pl.fwd[1] * (cab->pl.centre[1] - v->pl.centre[1]);
+                snprintf(hitch, sizeof hitch, " hitch %s (cab %08X key %d, %.2f blocks)", dot > 0 ? "front" : "back", cab->car, cab->key, best);
+            } else snprintf(hitch, sizeof hitch, " hitch none (no cab within %.1f blocks)", V2_HITCH);
+        }
+        if (on) snprintf(over, sizeof over, " on 66: dz %.3f (trailer %08X)", v->pl.centre[2] - on->pl.centre[2], on->car);
+        fprintf(stderr, "[3d] vehicles2 check: key %d car %08X at %.2f %.2f %.2f fwd %.3f %.3f len %.2f damage 0x%04X stage %u -> %s%s%s\n",
+                v->key, v->car, v->pl.centre[0], v->pl.centre[1], v->pl.centre[2], v->pl.fwd[0], v->pl.fwd[1], v->pl.len, v->damage,
+                v->stage, what, hitch, over);
+    }
+}
+
 void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
     gta2_view3d_cars_glass(e, -1.0f);                 /* what is left: nearer than every blended sprite */
     g_frame_ok = 0;
+    if (g_v2_frame) v2_log(), g_v2_frame = 0, g_v2_t0 = hle_ticks_ms();
     if (!g_open) return;
     uint32_t t = hle_ticks_ms();
     if (!g_rep_t0) g_rep_t0 = t;
