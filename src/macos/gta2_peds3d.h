@@ -361,7 +361,9 @@ typedef struct {
 #define G3P_ACT_LOCO 1u                             /* the key of stage-1 locomotion (g3p_slot_locals) */
 
 /* A hash of a's clips (a and up) and its root rule: the same for the same action, whatever its times. Never 0 and
- * never G3P_ACT_LOCO. */
+ * never G3P_ACT_LOCO. t, up_t and the modes are not in it: the same one-shot started again back to back (a punch,
+ * then a punch) is no change (no fade, act_age goes on). A caller that restarts a clip folds a restart marker (a
+ * count, a set: Part C's ruling C2) into the key itself, e.g. key ^ mix of the marker, kept off 0 and LOCO. */
 uint32_t g3p_act_key(const g3p_act_t *a);
 /* Stage 1's slot pose (g3p_pose_slot's clips, times and weights) as locals: g3p_locals_pose of it with
  * G3P_ROOT_DROP_XY is g3p_pose_slot with drop_root_xy 1. anim as g3p_pose_slot's (may hold NULLs). */
@@ -372,18 +374,24 @@ void g3p_slot_locals(const g3p_model_t *m, const g3p_slot_t *s, const g3p_anim_t
 void g3p_act_locals(const g3p_model_t *m, const g3p_act_t *act, g3p_locals_t *out);
 /* Before the pose, each frame: dt clamped to 0..0.1 (NaN 0). A key other than act_key starts a fade when a pose was
  * drawn (act_have): act_from = act_last, w_from = w_last, act_fade 1; any key change sets act_age 0. Otherwise
- * act_fade goes down by dt / 0.15 s (to 0) and act_age up by dt. */
+ * act_fade goes down by dt / 0.15 s (to 0) and act_age up by dt. The change frame does not advance either: the
+ * first frame of an action is drawn with act_age 0 and act_fade 1 (phase maths such as act_age / duration starts at
+ * 0 there), and the fade ends 0.15 s of frames after it. */
 void g3p_act_step(g3p_slot_t *s, uint32_t key, float dt);
 /* After the pose: now with its root rule (root), act_from mixed over it by act_fade on all bones, is the pose drawn:
  * stored in act_last (act_have 1) and posed with G3P_ROOT_KEEP into out_palette and out_world (either may be NULL).
  * out_w = g3p_world_mix(w_from, w_now, 1 - act_fade), stored in w_last (w_now NULL: neither out_w nor w_last
- * changes). s NULL: now with its root rule, out_w = w_now. */
+ * changes; a caller that draws passes it). s NULL: now with its root rule, out_w = w_now. now must not be NULL
+ * (asserted): without it nothing is written, the outputs and the slot are left as they are. */
 void g3p_act_finish(const g3p_model_t *m, g3p_slot_t *s, const g3p_locals_t *now, int root, const float w_now[12],
                     float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12], float out_w[12]);
 /* "The last known 3D pose": act_last posed again (G3P_ROOT_KEEP), for a state with no clip of its own; the caller
- * draws it at w_now (its current placement; the slot is not changed). 0, or -1 when no pose was drawn (act_have 0,
- * or s NULL): the caller then draws the sprite. */
-int g3p_act_hold(const g3p_model_t *m, const g3p_slot_t *s, const float w_now[12],
+ * draws it at w_now, its current placement (also mid-fade: the held placement is w_now, not the fade's mix). The
+ * held pose at w_now is what is on screen, so it is what the next fade starts from: w_last = w_now (w_now NULL keeps
+ * w_last), and act_from, w_from = the held pose and place, so a fade in progress goes on from them too (a new key's
+ * fade takes act_last and w_last in g3p_act_step). act_key, act_age and act_fade are left as they are. 0, or -1 when
+ * no pose was drawn (act_have 0, or s NULL; nothing changes): the caller then draws the sprite. */
+int g3p_act_hold(const g3p_model_t *m, g3p_slot_t *s, const float w_now[12],
                  float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12]);
 /* A model-to-world matrix (3x4, row-major) between a (w 0) and b (w 1): the translation lerped, the rotation
  * slerped after the uniform scale (the first column's length) is taken out, the scale lerped. A mirror (the 3x3's

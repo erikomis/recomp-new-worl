@@ -2000,6 +2000,67 @@ static void test_act_hold(void)
     CHECK(g3p_act_hold(&syn, &s, w, hp, hw) == 0);
     CHECK(near_mats(pal, hp, 1e-6f) && near_mats(world, hw, 1e-6f));
     CHECK(g3p_act_hold(&syn, &s, w, hp, NULL) == 0 && g3p_act_hold(&syn, &s, w, NULL, hw) == 0);
+    /* Ruling A10: held at a new place (the car moved on), then a new action: the fade starts from the held pose at the
+     * held place, not from where the last finish left it */
+    {
+        static syn_clip_t other;
+        g3p_act_t c = act;
+        g3p_locals_t held = s.act_last;
+        float w2[12], w3[12];
+        syn_clip(&other, "other", 1.2f, G3P_ALL_BONES, -0.5f, 1);
+        c.a = &other.a;
+        g3p_world_matrix(1.2f, (const float[3]){ 4, 6, 2 }, -1.0f, 0.2f, w2);
+        g3p_world_matrix(1.5f, (const float[3]){ 5, 7, 2 }, -1.0f, 0.2f, w3);
+        CHECK(g3p_act_hold(&syn, &s, w2, hp, hw) == 0 && g3p_act_hold(&syn, &s, w2, hp, hw) == 0);
+        CHECK(near12(s.w_last, w2, 0.0f));
+        CHECK(g3p_act_hold(&syn, &s, NULL, hp, hw) == 0 && near12(s.w_last, w2, 0.0f));   /* no place: kept */
+        act_frame(&s, &c, g3p_act_key(&c), 0.025f, w3, pal, ow, NULL);
+        CHECK(s.act_fade == 1.0f && near12(ow, w2, 0.0f));
+        CHECK(locals_near(&syn, &s.act_last, &held, 1e-6f));
+    }
+    /* a hold mid-fade: the held placement is w_now and the held pose is the one last drawn (the mix); both are what
+     * the next fade starts from, for a new action and for the same action going on */
+    {
+        static syn_clip_t cb, cc;
+        static g3p_slot_t s2, s3;
+        g3p_act_t a = act, b = act, c = act;
+        const float pa[3] = { 0, 0, 2 }, pb[3] = { 1, 0, 2 }, ph[3] = { 1.5f, 0.5f, 2 }, pc[3] = { 2, 1, 2 };
+        float wa[12], wb[12], wh[12], wc[12], mid[12], fade;
+        g3p_locals_t held, bnow, expect;
+        syn_clip(&cb, "cb", 1.4f, G3P_ALL_BONES, -0.7f, 1);
+        syn_clip(&cc, "cc", 0.9f, G3P_ALL_BONES, 0.2f, 1);
+        b.a = &cb.a, c.a = &cc.a;
+        g3p_world_matrix(0.2f, pa, -1.0f, 0.2f, wa);
+        g3p_world_matrix(0.9f, pb, -1.0f, 0.2f, wb);
+        g3p_world_matrix(1.6f, ph, -1.0f, 0.2f, wh);
+        g3p_world_matrix(2.1f, pc, -1.0f, 0.2f, wc);
+        memset(&s2, 0, sizeof s2);
+        for (int f = 0; f < 3; f++) act_frame(&s2, &a, g3p_act_key(&a), 0.025f, wa, pal, ow, NULL);
+        for (int f = 0; f < 3; f++) act_frame(&s2, &b, g3p_act_key(&b), 0.025f, wb, pal, ow, NULL);
+        CHECK(s2.act_fade > 0.5f && s2.act_fade < 0.8f);
+        g3p_world_mix(wa, wb, 1.0f - s2.act_fade, mid);
+        CHECK(near12(ow, mid, 0.0f) && !near12(ow, wb, 1e-3f));         /* mid-fade: drawn between the two places */
+        held = s2.act_last;
+        CHECK(g3p_act_hold(&syn, &s2, wh, hp, hw) == 0);
+        CHECK(near12(s2.w_last, wh, 0.0f) && locals_near(&syn, &s2.act_last, &held, 0.0f));
+        s3 = s2;
+        /* a new action: from the held place and pose, no jump */
+        act_frame(&s2, &c, g3p_act_key(&c), 0.025f, wc, pal, ow, NULL);
+        CHECK(near12(ow, wh, 0.0f) && locals_near(&syn, &s2.act_last, &held, 1e-6f));
+        /* the same action going on: its fade goes on from the held place and pose, not from A's */
+        g3p_act_step(&s3, g3p_act_key(&b), 0.025f);
+        fade = s3.act_fade;
+        CHECK(fade > 0.0f);
+        b.t = 0.3f;
+        g3p_act_locals(&syn, &b, &bnow);
+        g3p_act_finish(&syn, &s3, &bnow, b.root, wb, pal, NULL, ow);
+        g3p_world_mix(wh, wb, 1.0f - fade, mid);
+        CHECK(near12(ow, mid, 1e-6f));
+        expect = bnow;
+        expect.t[0][0] = expect.t[0][1] = 0.0f;                     /* b's DROP_XY */
+        g3p_locals_mix(&syn, &expect, &held, fade, G3P_ALL_BONES);
+        CHECK(locals_near(&syn, &s3.act_last, &expect, 1e-6f));
+    }
 }
 
 static void test_slot_user_reset(void)

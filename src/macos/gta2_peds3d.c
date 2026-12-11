@@ -6,6 +6,7 @@
  * they are read with memcpy (the host is little-endian ARM64). */
 #include "gta2_peds3d.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <stdarg.h>
@@ -1470,6 +1471,7 @@ void g3p_act_finish(const g3p_model_t *m, g3p_slot_t *s, const g3p_locals_t *now
 {
     g3p_locals_t l;
     float fade = s && s->act_have ? s->act_fade : 0.0f, w[12];
+    assert(now);                                    /* the caller's pose; without one nothing is written */
     if (!now) return;
     l = *now;
     if (root == G3P_ROOT_DROP_XY) l.t[0][0] = l.t[0][1] = 0.0f;
@@ -1486,11 +1488,19 @@ void g3p_act_finish(const g3p_model_t *m, g3p_slot_t *s, const g3p_locals_t *now
     if (out_w) memcpy(out_w, w, sizeof w);
 }
 
-int g3p_act_hold(const g3p_model_t *m, const g3p_slot_t *s, const float w_now[12],
+int g3p_act_hold(const g3p_model_t *m, g3p_slot_t *s, const float w_now[12],
                  float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12])
 {
-    (void)w_now;                                    /* the placement is the caller's: the pose is in model space */
     if (!s || !s->act_have) return -1;
+    /* what is on screen now (the pose held, at w_now) is what any fade goes on from: a fade in progress, or the next
+     * change's (which g3p_act_step takes from act_last and w_last) */
+    s->act_from = s->act_last;
+    if (w_now) {
+        memcpy(s->w_last, w_now, sizeof s->w_last);
+        memcpy(s->w_from, w_now, sizeof s->w_from);
+    } else {
+        memcpy(s->w_from, s->w_last, sizeof s->w_from);
+    }
     g3p_locals_pose(m, &s->act_last, G3P_ROOT_KEEP, out_palette, out_world);
     return 0;
 }
