@@ -49,6 +49,7 @@ typedef struct {
     uint8_t flat;        /* the face word's flat bit */
     uint8_t two_sided;   /* seen from both sides: a flat lid or slope face; a side face never is (the game culls them) */
     uint8_t kind;        /* V3D_* */
+    uint8_t ao;          /* ambient occlusion marks, 0 off: bits 0-3, edge i (corner i to corner i + 1 mod 4) touches a concave face; bits 4-7, corner i does */
 } v3d_face_t;
 enum { V3D_LID, V3D_LEFT, V3D_RIGHT, V3D_TOP, V3D_BOTTOM };
 
@@ -64,6 +65,28 @@ size_t   v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, s
  * hidden pole side vanishes from the mesh. */
 size_t   v3d_chunk_faces_skip(const v3d_dmap_t *m, int cx, int cy, int (*skip)(void *ctx, int x, int y, int z, int kind),
                               void *ctx, v3d_face_t *out, size_t cap);
+/* The ambient occlusion marks (v3d_face_t.ao), made with the faces: concave corners, where a wall stands on the lid
+ * below it (the lid's edges and corners next to the wall's foot) and where two walls meet (the walls' vertical edges
+ * and the foot's). Only a lid of a plain or sloped block at z >= 1 (water, z 0, gets none) and the four own sides of
+ * a plain block (codes 0, 62, 63) are covered; flat faces, diagonals 45-52, half blocks 53-61, slope sides and the
+ * flat pairs' reverses are not, and are counted in out. A mark reads the neighbouring blocks, never the neighbouring
+ * chunks' faces, so a chunk's marks come from the map alone. Corners: 0 NW, 1 NE, 2 SE, 3 SW on a lid; on a wall
+ * 0 bottom-a, 1 bottom-b, 2 top-b, 3 top-a, its edge 0 the foot, 1 at b, 3 at a (a wall has no corner bits). */
+typedef struct { int on; uint32_t marked, out; } v3d_ao_t;   /* in: fill the marks; out: faces written with a mark, faces written the rule does not cover */
+/* v3d_chunk_faces_skip's faces, with ao filled when ao is not NULL and ao->on; else every ao is 0. */
+size_t   v3d_chunk_faces_ao(const v3d_dmap_t *m, int cx, int cy, int (*skip)(void *ctx, int x, int y, int z, int kind),
+                            void *sctx, v3d_ao_t *ao, v3d_face_t *out, size_t cap);
+/* 1 when the block is a wall toward side (V3D_LEFT..V3D_BOTTOM): a full block (ground type 1-3, code 0, 62 or 63), or
+ * one whose side word has a tile and no flat bit (an air building's wall). Outside the map, or air with no such side: 0. */
+int      v3d_ao_wall(const v3d_dmap_t *m, int x, int y, int z, int side);
+/* Each chunk set in need also sets its 8 neighbours inside the 16x16 (a mark reads the neighbours' blocks); no cascade. */
+void     v3d_chunks_grow(uint8_t need[256]);
+/* The shader's formula, for the tests: the occlusion factor at (s, t) of a face (0..1 across and down; corners 0..3 at
+ * (0,0) (1,0) (1,1) (0,1)). Edge distances d0 = t, d1 = 1 - s, d2 = 1 - t, d3 = s; a corner's is the length from it;
+ * w(d) = (1 - min(d / radius, 1))^2; the largest w of the marks set; 1 - strength * w. Exactly 1 when ao is 0 or strength 0. */
+float    v3d_ao_factor(unsigned ao, float s, float t, float strength, float radius);
+/* lid != 0: min(base, ao_factor), else base * ao_factor. */
+float    v3d_ao_shade(int lid, float base, float ao_factor);
 uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy);   /* 64-bit xor-multiply-fold hash, 8 bytes a step, of the chunk's column words and the blocks they reference */
 /* The change check spread over a world tick's draws (gta2_view3d.m's
  * map_update): a round of the 256 chunks starts at the first draw of each

@@ -122,9 +122,16 @@ typedef struct {
     v3d_face_t *out; size_t cap, n;
     int (*skip)(void *ctx, int x, int y, int z, int kind); void *sctx;   /* a face the callback refuses is not emitted */
     int bx, by, bz;                                     /* the block being made */
+    const v3d_dmap_t *m; v3d_ao_t *ao;                  /* ao: marks on (non-NULL and ->on) */
+    int cov;                                            /* the face emit gets next is covered by the rule: 0 no, 1 a lid, 2 a plain block's own side */
+    const float *lh;                                    /* that lid's heights, for cov 1 */
+    int plain;                                          /* block_faces is in a plain block's box_sides */
 } fctx;
 
 static int has_tile(unsigned w) { unsigned t = w & 0x3FF; return t != 0 && t != 1023; }  /* 0 none, 1023 the dummy */
+
+static unsigned ao_lid(const v3d_dmap_t *m, int x, int y, int z, const float h[4]);
+static unsigned ao_wall_marks(const v3d_dmap_t *m, int x, int y, int z, int e);
 
 static void emit(fctx *c, const float p[4][3], const float uv[4][2], unsigned word, int kind) {
     if (c->skip && c->skip(c->sctx, c->bx, c->by, c->bz, kind)) return;
@@ -137,6 +144,13 @@ static void emit(fctx *c, const float p[4][3], const float uv[4][2], unsigned wo
         f->flat = (uint8_t)((word >> 12) & 1);
         f->two_sided = f->flat;                         /* flat faces are drawn from both sides (spec) */
         f->kind = (uint8_t)kind;
+        f->ao = 0;
+        if (c->ao) {
+            if (c->cov == 1) f->ao = (uint8_t)ao_lid(c->m, c->bx, c->by, c->bz, c->lh);
+            else if (c->cov == 2) f->ao = (uint8_t)ao_wall_marks(c->m, c->bx, c->by, c->bz, kind - 1);
+            if (f->ao) c->ao->marked++;
+            if (!c->cov) c->ao->out++;
+        }
     }
     c->n++;
 }
@@ -258,7 +272,11 @@ static void box_sides(fctx *c, const unsigned s[4], float x, float y, float z, f
     for (int e = 0; e < 4; e++) {
         int o = e ^ 1, oflat = s[o] && (s[o] & 0x1000);
         if (s[e] && oflat) side_face(c, e, s[e] | 0x1000, x, y, z, at[o] + (e == L || e == T ? -REV_IN : REV_IN), r0[e], r1[e], 1, 1, 1);
-        if (s[e] && !(oflat && !(s[e] & 0x1000))) side_face(c, e, s[e], x, y, z, at[e], r0[e], r1[e], 1, 1, 1);
+        if (s[e] && !(oflat && !(s[e] & 0x1000))) {
+            c->cov = c->plain && !(s[e] & 0x1000) ? 2 : 0;   /* the own face of a plain block, not flat */
+            side_face(c, e, s[e], x, y, z, at[e], r0[e], r1[e], 1, 1, 1);
+            c->cov = 0;
+        }
     }
 }
 
@@ -276,9 +294,15 @@ static void orient(float p[4][3], float uv[4][2], float tx, float ty) {
     }
 }
 
+/* A slope's lid heights at NW, NE, SE, SW: dir (v3d_slope's) picks the high edge. */
+static void slope_heights(int dir, float lo, float hi, float h[4]) {
+    static const int HI[4][4] = { { 1, 1, 0, 0 }, { 0, 0, 1, 1 }, { 1, 0, 0, 1 }, { 0, 1, 1, 0 } };  /* up, down, left, right */
+    for (int i = 0; i < 4; i++) h[i] = HI[dir][i] ? hi : lo;
+}
+
 /* The block's own faces. */
 static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
-    c->bx = x, c->by = y, c->bz = z;
+    c->bx = x, c->by = y, c->bz = z, c->cov = 0, c->plain = 0;
     unsigned s[4] = { rd16(blk), rd16(blk + 2), rd16(blk + 4), rd16(blk + 6) };
     unsigned lid = rd16(blk + 8);
     int code = blk[11] >> 2;                            /* slope_type bits 2-7 */
@@ -297,8 +321,7 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
     if (code >= 1 && code <= 44) {
         float lo, hi;                                   /* INFERRED heights: see v3d_slope */
         int dir = v3d_slope(code, &lo, &hi);
-        static const int HI[4][4] = { { 1, 1, 0, 0 }, { 0, 0, 1, 1 }, { 1, 0, 0, 1 }, { 0, 1, 1, 0 } };  /* up, down, left, right */
-        for (int i = 0; i < 4; i++) h[i] = HI[dir][i] ? hi : lo;
+        slope_heights(dir, lo, hi, h);
     } else if (code >= 45 && code <= 48) mode = 1;
     else if (code >= 49 && code <= 52) mode = 2;
     else if (code >= 53) mode = 3;
@@ -309,12 +332,14 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
             float p[4][3], uv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
             for (int i = 0; i < 4; i++) { p[i][0] = fx + CX[i]; p[i][1] = fy + CY[i]; p[i][2] = fz + h[i]; }
             xform(uv, lid);
+            c->cov = z >= 1 && !(lid & 0x1000) ? 1 : 0, c->lh = h;   /* water (z 0) and flat lids: out */
             emit(c, p, uv, lid, V3D_LID);
+            c->cov = 0;
         }
         /* A block draws its own side words at its own edges (box_sides). On a slope (1-44: sub_00471CE0, which
          * jumps by the slope's direction to sub_0046EF10, 0x0046F370, 0x0046F7C0 or 0x0046FC10; not ported) each wall reaches the lid's height at both ends, with
          * no flat pairs and the word's flip and rotation not followed. */
-        if (!sloped) box_sides(c, s, fx, fy, fz, 0, 1, 0, 1);
+        if (!sloped) { c->plain = 1; box_sides(c, s, fx, fy, fz, 0, 1, 0, 1); c->plain = 0; }
         else for (int e = 0; e < 4; e++) edge_wall(c, e, s[e], fx, fy, fz, h, 0);
         return;
     }
@@ -411,9 +436,9 @@ static void block_faces(fctx *c, int x, int y, int z, const uint8_t *blk) {
     box_sides(c, s, fx, fy, fz, x0, x1, y0, y1);
 }
 
-size_t v3d_chunk_faces_skip(const v3d_dmap_t *m, int cx, int cy, int (*skip)(void *ctx, int x, int y, int z, int kind),
-                            void *sctx, v3d_face_t *out, size_t cap) {
-    fctx c = { .out = out, .cap = out ? cap : 0, .skip = skip, .sctx = sctx };
+size_t v3d_chunk_faces_ao(const v3d_dmap_t *m, int cx, int cy, int (*skip)(void *ctx, int x, int y, int z, int kind),
+                          void *sctx, v3d_ao_t *ao, v3d_face_t *out, size_t cap) {
+    fctx c = { .out = out, .cap = out ? cap : 0, .skip = skip, .sctx = sctx, .m = m, .ao = ao && ao->on ? ao : NULL };
     if (!m || (unsigned)cx > 15 || (unsigned)cy > 15) return 0;
     for (int y = cy * V3D_CHUNK; y < (cy + 1) * V3D_CHUNK; y++)
         for (int x = cx * V3D_CHUNK; x < (cx + 1) * V3D_CHUNK; x++)
@@ -424,8 +449,95 @@ size_t v3d_chunk_faces_skip(const v3d_dmap_t *m, int cx, int cy, int (*skip)(voi
     return c.n;
 }
 
+size_t v3d_chunk_faces_skip(const v3d_dmap_t *m, int cx, int cy, int (*skip)(void *ctx, int x, int y, int z, int kind),
+                            void *sctx, v3d_face_t *out, size_t cap) {
+    return v3d_chunk_faces_ao(m, cx, cy, skip, sctx, NULL, out, cap);
+}
+
 size_t v3d_chunk_faces(const v3d_dmap_t *m, int cx, int cy, v3d_face_t *out, size_t cap) {
-    return v3d_chunk_faces_skip(m, cx, cy, NULL, NULL, out, cap);
+    return v3d_chunk_faces_ao(m, cx, cy, NULL, NULL, NULL, out, cap);
+}
+
+/* ---- ambient occlusion: the concave corners ---- */
+
+int v3d_ao_wall(const v3d_dmap_t *m, int x, int y, int z, int side) {
+    const uint8_t *b = v3d_block(m, x, y, z);
+    if (!b || side < V3D_LEFT || side > V3D_BOTTOM) return 0;
+    int gt = b[11] & 3, code = b[11] >> 2;
+    if (gt >= 1 && (code == 0 || code >= 62)) return 1;
+    unsigned w = rd16(b + 2 * (side - 1));
+    return has_tile(w) && !(w & 0x1000);
+}
+
+/* A lid's marks (block x, y, z; h its corners' heights): the block one level up, toward each edge or corner, is a
+ * wall facing back. On a slope an edge needs both its corners at 1, a corner itself at 1. */
+static unsigned ao_lid(const v3d_dmap_t *m, int x, int y, int z, const float h[4]) {
+    static const int EDX[4] = { 0, 1, 0, -1 }, EDY[4] = { -1, 0, 1, 0 }, ESIDE[4] = { V3D_BOTTOM, V3D_LEFT, V3D_TOP, V3D_RIGHT };
+    static const int KDX[4] = { -1, 1, 1, -1 }, KDY[4] = { -1, -1, 1, 1 };
+    static const int KS0[4] = { V3D_RIGHT, V3D_LEFT, V3D_LEFT, V3D_RIGHT }, KS1[4] = { V3D_BOTTOM, V3D_BOTTOM, V3D_TOP, V3D_TOP };
+    unsigned bits = 0;
+    for (int i = 0; i < 4; i++) {
+        int hi_i = h[i] >= 0.9999f;
+        if (hi_i && h[(i + 1) & 3] >= 0.9999f && v3d_ao_wall(m, x + EDX[i], y + EDY[i], z + 1, ESIDE[i])) bits |= 1u << i;
+        if (hi_i && (v3d_ao_wall(m, x + KDX[i], y + KDY[i], z + 1, KS0[i]) || v3d_ao_wall(m, x + KDX[i], y + KDY[i], z + 1, KS1[i])))
+            bits |= 1u << (4 + i);
+    }
+    return bits;
+}
+
+/* A plain block's own side e (L, R, T, B): the foot, and the vertical edges at its two ends. F is the cell in front
+ * of the wall; the foot is marked when F one level down has a tiled lid at height 1 along the shared edge. */
+static unsigned ao_wall_marks(const v3d_dmap_t *m, int x, int y, int z, int e) {
+    static const int FX[4] = { -1, 1, 0, 0 }, FY[4] = { 0, 0, -1, 1 };
+    static const int AX[4] = { 0, 0, -1, 1 }, AY[4] = { 1, -1, 0, 0 };   /* a's end: L south, R north, T west, B east; b's is the opposite */
+    int fx = x + FX[e], fy = y + FY[e];
+    unsigned bits = 0;
+    if (z >= 1) {
+        const uint8_t *b = v3d_block(m, fx, fy, z - 1);
+        if (b && has_tile(rd16(b + 8))) {
+            int code = b[11] >> 2, o = e ^ 1;
+            if (code == 0 || code >= 62) bits |= 1;
+            else if (code <= 44) {
+                float lo, hi, h[4];
+                slope_heights(v3d_slope(code, &lo, &hi), lo, hi, h);
+                if (h[EA[o]] >= 0.9999f && h[EB[o]] >= 0.9999f) bits |= 1;
+            }
+        }
+    }
+    for (int end = 0; end < 2; end++) {                  /* 0: a (edge 3), 1: b (edge 1) */
+        int dx = end ? -AX[e] : AX[e], dy = end ? -AY[e] : AY[e];
+        int back = dy < 0 ? V3D_BOTTOM : dy > 0 ? V3D_TOP : dx < 0 ? V3D_RIGHT : V3D_LEFT;   /* D's side that faces F */
+        if (v3d_ao_wall(m, fx + dx, fy + dy, z, back)) bits |= end ? 2u : 8u;
+    }
+    return bits;
+}
+
+void v3d_chunks_grow(uint8_t need[V3D_NCHUNK]) {
+    uint8_t src[V3D_NCHUNK];
+    memcpy(src, need, sizeof src);
+    for (int i = 0; i < V3D_NCHUNK; i++) if (src[i])
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+            int cx = (i & 15) + dx, cy = (i >> 4) + dy;
+            if ((unsigned)cx < 16 && (unsigned)cy < 16) need[cy * 16 + cx] = 1;
+        }
+}
+
+float v3d_ao_factor(unsigned ao, float s, float t, float strength, float radius) {
+    if (!(ao & 0xFF) || strength == 0 || !(radius > 0)) return 1.0f;
+    const float d[4] = { t, 1 - s, 1 - t, s };
+    static const float KX[4] = { 0, 1, 1, 0 }, KY[4] = { 0, 0, 1, 1 };
+    float occ = 0;
+    for (int i = 0; i < 8; i++) if (ao >> i & 1) {
+        float dist = i < 4 ? d[i] : hypotf(s - KX[i - 4], t - KY[i - 4]);
+        float q = dist / radius; if (q > 1) q = 1;
+        float w = (1 - q) * (1 - q);
+        if (w > occ) occ = w;
+    }
+    return 1 - strength * occ;
+}
+
+float v3d_ao_shade(int lid, float base, float f) {
+    return lid ? (base < f ? base : f) : base * f;
 }
 
 /* ---- the chunk's hash, and the camera's collision ---- */

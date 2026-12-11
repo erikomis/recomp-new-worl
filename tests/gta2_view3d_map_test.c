@@ -431,6 +431,191 @@ static void test_solid(void) {
     CHECK(v3d_solid(&S.m, 5.5f, 5.1f, 2.8f) && !v3d_solid(&S.m, 5.5f, 5.9f, 2.5f) && v3d_solid(&S.m, 5.5f, 5.9f, 2.05f), "slope");
 }
 
+/* ---- ambient occlusion marks ---- */
+static void put_col(int x, int y, int z0, const int *blocks, int n) {   /* n blocks stacked from level z0 */
+    S.base[y * 256 + x] = S.ncol;
+    S.col[S.ncol++] = (uint32_t)(z0 + n) | (uint32_t)z0 << 8;
+    for (int i = 0; i < n; i++) S.col[S.ncol++] = (uint32_t)blocks[i];
+    S.m.ncol = S.ncol;
+}
+static void blk_gt(int n, unsigned l, unsigned r, unsigned t, unsigned b, unsigned lid, unsigned slope_code, unsigned gt) {
+    blk(n, l, r, t, b, lid, slope_code);
+    S.blk[12 * n + 11] = (uint8_t)(slope_code << 2 | gt);
+}
+static v3d_face_t AF[1024];
+static v3d_ao_t AO;
+static size_t aofaces(int cx, int cy) {                 /* the chunk with marks on, counts in AO; also checks marks off give the same faces */
+    memset(AF, 0, sizeof AF); AO = (v3d_ao_t){ .on = 1 };
+    size_t n = v3d_chunk_faces_ao(&S.m, cx, cy, NULL, NULL, &AO, AF, 1024);
+    static v3d_face_t A[1024], B[1024], C[1024];
+    memset(A, 0, sizeof A); memset(B, 0, sizeof B); memset(C, 0, sizeof C);
+    size_t na = v3d_chunk_faces(&S.m, cx, cy, A, 1024);
+    size_t nb = v3d_chunk_faces_ao(&S.m, cx, cy, NULL, NULL, NULL, B, 1024);
+    v3d_ao_t off = { .on = 0 };
+    size_t nc = v3d_chunk_faces_ao(&S.m, cx, cy, NULL, NULL, &off, C, 1024);
+    CHECK(na == n && nb == n && nc == n, "marks on or off: %zu %zu %zu %zu faces", n, na, nb, nc);
+    CHECK(!memcmp(A, B, n * sizeof A[0]) && !memcmp(A, C, n * sizeof A[0]), "marks off: faces not identical to v3d_chunk_faces");
+    CHECK(off.marked == 0 && off.out == 0, "marks off: counts moved");
+    for (size_t i = 0; i < n; i++) CHECK(A[i].ao == 0, "marks off: face %zu ao %u", i, A[i].ao);
+    for (size_t i = 0; i < n; i++) {                    /* the marks change nothing but ao */
+        v3d_face_t g = AF[i]; g.ao = 0;
+        CHECK(!memcmp(&g, &A[i], sizeof g), "marks on change face %zu beyond ao", i);
+    }
+    return n;
+}
+static const v3d_face_t *ao_lid_at(size_t n, int x, int y, int z) {
+    for (size_t i = 0; i < n; i++) if (AF[i].kind == V3D_LID && near_(AF[i].p[0][0], (float)x) && near_(AF[i].p[0][1], (float)y) && near_(AF[i].p[0][2], (float)z + 1)) return &AF[i];
+    return NULL;
+}
+static const v3d_face_t *ao_wall_at(size_t n, int kind, int x, int y, int z) {   /* the face of block (x,y,z)'s own side: on the block's edge, its midpoint in the edge */
+    for (size_t i = 0; i < n; i++) {
+        const v3d_face_t *f = &AF[i];
+        if (f->kind != kind || !near_(f->p[0][2], (float)z)) continue;
+        float mx = (f->p[0][0] + f->p[1][0]) / 2, my = (f->p[0][1] + f->p[1][1]) / 2;
+        int lr = kind == V3D_LEFT || kind == V3D_RIGHT;
+        float at = lr ? mx : my, along = lr ? my : mx, want = (float)(lr ? x : y) + (kind == V3D_RIGHT || kind == V3D_BOTTOM ? 1 : 0);
+        float a0 = (float)(lr ? y : x);
+        if (near_(at, want) && along > a0 && along < a0 + 1) return f;
+    }
+    return NULL;
+}
+#define AOLID(n, x, y, z) ({ const v3d_face_t *f_ = ao_lid_at(n, x, y, z); CHECK(f_, "no lid at %d,%d,%d", x, y, z); f_ ? f_->ao : 0xFFu; })
+#define AOWALL(n, k, x, y, z) ({ const v3d_face_t *f_ = ao_wall_at(n, k, x, y, z); CHECK(f_, "no wall %d at %d,%d,%d", k, x, y, z); f_ ? f_->ao : 0xFFu; })
+/* a full block with every side tiled and a lid */
+static void full(int n) { blk_gt(n, T + 1, T + 2, T + 3, T + 4, T + 5, 0, 2); }
+
+static void test_ao_wall_on_floor(void) {
+    reset(); blk(1, 0, 0, 0, 0, T, 0); full(2); put(5, 5, 1, 1); put(6, 5, 2, 2);
+    size_t n = aofaces(0, 0);
+    CHECK(AOLID(n, 5, 5, 1) == 2, "lid: edge 1 and nothing else");
+    CHECK(AOWALL(n, V3D_LEFT, 6, 5, 2) == 1, "the wall's foot");
+    CHECK(AO.marked == 2, "marked %u", AO.marked);
+    CHECK(v3d_ao_wall(&S.m, 6, 5, 2, V3D_LEFT) && v3d_ao_wall(&S.m, 6, 5, 2, V3D_BOTTOM) && v3d_ao_wall(&S.m, 5, 5, 1, V3D_LEFT) && !v3d_ao_wall(&S.m, 5, 5, 3, V3D_LEFT) &&
+          !v3d_ao_wall(&S.m, 9, 9, 2, V3D_LEFT) && !v3d_ao_wall(&S.m, -1, 5, 2, V3D_LEFT) && !v3d_ao_wall(&S.m, 6, 5, 9, V3D_LEFT), "v3d_ao_wall");
+}
+
+static void test_ao_inner_corner(void) {
+    reset(); blk(1, 0, 0, 0, 0, T, 0); full(2); put(5, 5, 1, 1); put(6, 5, 2, 2); put(5, 4, 2, 2);
+    size_t n = aofaces(0, 0);
+    CHECK(AOLID(n, 5, 5, 1) == 3, "lid edges 0 and 1, no corner (%u)", AOLID(n, 5, 5, 1));
+    CHECK(AOWALL(n, V3D_LEFT, 6, 5, 2) == 3, "LEFT wall: foot and its b end (%u)", AOWALL(n, V3D_LEFT, 6, 5, 2));
+    CHECK(AOWALL(n, V3D_BOTTOM, 5, 4, 2) == 9, "BOTTOM wall: foot and its a end (%u)", AOWALL(n, V3D_BOTTOM, 5, 4, 2));
+    CHECK(AOWALL(n, V3D_TOP, 6, 5, 2) == 8 && AOWALL(n, V3D_RIGHT, 5, 4, 2) == 2, "the other two walls of the corner");
+    CHECK(AO.marked == 5, "marked %u", AO.marked);
+}
+
+static void test_ao_diagonal_corner(void) {
+    reset(); blk(1, 0, 0, 0, 0, T, 0); full(2); put(5, 5, 1, 1); put(6, 4, 2, 2);
+    size_t n = aofaces(0, 0);
+    CHECK(AOLID(n, 5, 5, 1) == 1u << 5, "corner 1 alone (%u)", AOLID(n, 5, 5, 1));
+}
+
+static void test_ao_flat_fence(void) {
+    reset(); blk(1, 0, 0, 0, 0, T, 0); blk_gt(2, (T + 1) | 0x1000, 0, 0, 0, 0, 0, 0); put(5, 5, 1, 1); put(6, 5, 2, 2);
+    size_t n = aofaces(0, 0);
+    CHECK(n == 2 && AOLID(n, 5, 5, 1) == 0 && !v3d_ao_wall(&S.m, 6, 5, 2, V3D_LEFT), "a flat side marks nothing");
+    CHECK(AO.marked == 0 && AO.out == 1, "marked %u, out %u (the fence face)", AO.marked, AO.out);
+}
+
+static void test_ao_air_building(void) {
+    reset(); blk(1, 0, 0, 0, 0, T, 0); blk_gt(2, T + 1, 0, 0, 0, 0, 0, 0); put(5, 5, 1, 1); put(6, 5, 2, 2);
+    size_t n = aofaces(0, 0);
+    CHECK(AOLID(n, 5, 5, 1) == 2, "an air building's tiled wall marks edge 1");
+    CHECK(v3d_ao_wall(&S.m, 6, 5, 2, V3D_LEFT) && !v3d_ao_wall(&S.m, 6, 5, 2, V3D_RIGHT), "air block: wall only where a side is tiled");
+}
+
+static void test_ao_across_chunks(void) {
+    reset(); blk(1, 0, 0, 0, 0, T, 0); full(2); put(15, 5, 1, 1); put(16, 5, 2, 2);
+    size_t n = aofaces(0, 0);
+    CHECK(AOLID(n, 15, 5, 1) == 2, "chunk 0's lid takes the wall from chunk 1");
+    n = aofaces(1, 0);
+    CHECK(AOWALL(n, V3D_LEFT, 16, 5, 2) == 1, "chunk 1's wall takes the lid from chunk 0");
+}
+
+static void test_ao_slope_lid(void) {
+    reset(); blk(1, 0, 0, 0, 0, T, 41); full(2); put(5, 5, 1, 1); put(5, 4, 2, 2);      /* up: the high edge is north */
+    size_t n = aofaces(0, 0);
+    CHECK(AOLID(n, 5, 5, 1) == 1, "a wall over the high edge marks it (%u)", AOLID(n, 5, 5, 1));
+    reset(); blk(1, 0, 0, 0, 0, T, 41); full(2); put(5, 5, 1, 1); put(5, 6, 2, 2); put(4, 6, 2, 2); put(6, 6, 2, 2);
+    n = aofaces(0, 0);
+    CHECK(AOLID(n, 5, 5, 1) == 0, "a wall over the low edge and its corners marks nothing (%u)", AOLID(n, 5, 5, 1));
+    reset(); blk(1, 0, 0, 0, 0, T, 41); full(2); put(5, 5, 1, 1); put(6, 4, 2, 2);
+    n = aofaces(0, 0);
+    CHECK(AOLID(n, 5, 5, 1) == 1u << 5, "a wall at a high corner marks it (%u)", AOLID(n, 5, 5, 1));
+    reset(); blk(1, 0, 0, 0, 0, T, 41); full(2); put(5, 5, 1, 1); put(6, 5, 2, 2);        /* the east edge: corner 1 high, corner 2 low */
+    n = aofaces(0, 0);
+    CHECK(AOLID(n, 5, 5, 1) == 0, "an edge with one low corner marks nothing (%u)", AOLID(n, 5, 5, 1));
+    /* the foot of a wall on a slope's high edge: both corners at 1 */
+    reset(); blk(1, 0, 0, 0, 0, T, 41); full(2); put(5, 5, 1, 1); put(5, 4, 2, 2);
+    n = aofaces(0, 0);
+    CHECK(AOWALL(n, V3D_BOTTOM, 5, 4, 2) == 1, "the foot over a slope's high edge");
+    reset(); blk(1, 0, 0, 0, 0, T, 41); full(2); put(5, 5, 1, 1); put(5, 6, 2, 2);
+    n = aofaces(0, 0);
+    CHECK(AOWALL(n, V3D_TOP, 5, 6, 2) == 0, "no foot over a slope's low edge");
+}
+
+static void test_ao_out_faces(void) {
+    reset(); blk(1, T + 1, T + 2, T + 3, T + 4, T, 45); put(4, 4, 1, 1);
+    size_t n = aofaces(0, 0);
+    CHECK(n == 4 && AO.out == 4 && AO.marked == 0, "diagonal 45: %zu faces, out %u, marked %u", n, AO.out, AO.marked);
+    for (size_t i = 0; i < n; i++) CHECK(AF[i].ao == 0, "diagonal face %zu", i);
+    reset(); blk(1, T + 1, T + 2, T + 3, T + 4, T, 53); put(4, 4, 1, 1);
+    n = aofaces(0, 0);
+    CHECK(n == 5 && AO.out == 5 && AO.marked == 0, "half block 53: %zu faces, out %u", n, AO.out);
+    reset(); blk(1, T + 1, T + 2, T + 3, T + 4, T, 41); put(4, 4, 1, 1);
+    n = aofaces(0, 0);
+    CHECK(n == 4 && AO.out == 3, "slope: %zu faces, the sides (3) out, the lid not: out %u", n, AO.out);
+    reset(); full(1); put(4, 4, 1, 1);                    /* a plain block: all five covered */
+    n = aofaces(0, 0);
+    CHECK(n == 5 && AO.out == 0, "plain block: out %u", AO.out);
+    reset(); blk_gt(1, (T + 1) | 0x1000, (T + 2) | 0x1000, 0, 0, T, 0, 2); put(4, 4, 1, 1);   /* a flat pair: its faces (own and reverse) are out */
+    n = aofaces(0, 0);
+    CHECK(AO.out == n - 1, "flat pair: %zu faces, out %u (all but the lid)", n, AO.out);
+}
+
+static void test_ao_water_none(void) {
+    reset(); blk(1, 0, 0, 0, 0, T, 0); full(2); put(5, 5, 0, 1); put(6, 5, 1, 2);
+    size_t n = aofaces(0, 0);
+    CHECK(AOLID(n, 5, 5, 0) == 0, "a lid at z 0 gets nothing");
+}
+
+static void test_chunks_grow(void) {
+    uint8_t need[V3D_NCHUNK];
+    static const int want0[] = { 0, 1, 16, 17 }, want17[] = { 0, 1, 2, 16, 17, 18, 32, 33, 34 }, want255[] = { 238, 239, 254, 255 };
+    struct { int c, n; const int *w; } cases[] = { { 0, 4, want0 }, { 17, 9, want17 }, { 255, 4, want255 } };
+    for (int k = 0; k < 3; k++) {
+        memset(need, 0, sizeof need); need[cases[k].c] = 1;
+        v3d_chunks_grow(need);
+        int cnt = 0; for (int i = 0; i < V3D_NCHUNK; i++) cnt += need[i];
+        CHECK(cnt == cases[k].n, "chunk %d: %d chunks", cases[k].c, cnt);
+        for (int j = 0; j < cases[k].n; j++) CHECK(need[cases[k].w[j]], "chunk %d: %d missing", cases[k].c, cases[k].w[j]);
+    }
+    memset(need, 0, sizeof need); need[0] = need[2] = 1;      /* the union, no cascade */
+    v3d_chunks_grow(need);
+    int cnt = 0; for (int i = 0; i < V3D_NCHUNK; i++) cnt += need[i];
+    CHECK(cnt == 8 && need[1] && need[3] && !need[4] && !need[32], "two chunks: %d", cnt);
+    memset(need, 0, sizeof need); need[15] = 1;               /* an edge column: nothing wraps to the next row */
+    v3d_chunks_grow(need);
+    CHECK(need[14] && need[30] && !need[16] && !need[0], "the right edge does not wrap");
+}
+
+static void test_ao_factor(void) {
+    const float st = 0.7f, r = 0.35f;
+    CHECK(near_(v3d_ao_factor(1, 0.5f, 0, st, r), 1 - st), "edge 0 at t 0");
+    CHECK(near_(v3d_ao_factor(1, 0.5f, 0.175f, st, r), 1 - st * 0.25f), "edge 0 at t 0.175");
+    CHECK(near_(v3d_ao_factor(1, 0.5f, 0.35f, st, r), 1.0f) && near_(v3d_ao_factor(1, 0.5f, 0.9f, st, r), 1.0f), "edge 0 at t >= 0.35");
+    CHECK(near_(v3d_ao_factor(1u << 6, 1, 1, st, r), 1 - st), "corner 2 at (1,1)");
+    CHECK(near_(v3d_ao_factor(1u << 6, 0.5f, 0.5f, st, r), 1.0f), "corner 2 far away");
+    CHECK(near_(v3d_ao_factor(1u | 8u, 0, 0.175f, st, r), 1 - st), "two marks: the largest, not the sum");
+    CHECK(v3d_ao_factor(0, 0, 0, st, r) == 1.0f && v3d_ao_factor(0xFF, 0, 0, 0, r) == 1.0f, "ao 0 or strength 0: exactly 1");
+    CHECK(near_(v3d_ao_factor(2, 1, 0.5f, st, r), 1 - st) && near_(v3d_ao_factor(4, 0.5f, 1, st, r), 1 - st) && near_(v3d_ao_factor(8, 0, 0.5f, st, r), 1 - st), "edges 1, 2, 3");
+    CHECK(near_(v3d_ao_factor(1u << 4, 0, 0, st, r), 1 - st) && near_(v3d_ao_factor(1u << 5, 1, 0, st, r), 1 - st) && near_(v3d_ao_factor(1u << 7, 0, 1, st, r), 1 - st), "corners 0, 1, 3");
+}
+
+static void test_ao_shade_min_on_lid(void) {
+    CHECK(near_(v3d_ao_shade(1, 0.60f, 0.8f), 0.60f) && near_(v3d_ao_shade(1, 1.0f, 0.8f), 0.8f) && near_(v3d_ao_shade(0, 0.7f, 0.8f), 0.56f), "shade");
+}
+
 /* ---- the real maps ---- */
 static int real_maps(void) {
     const char *dir = getenv("GTA2_DATA");
@@ -477,6 +662,40 @@ static int real_maps(void) {
             if (ms < best) best = ms;
             CHECK(sum != 0, "%s: no hash", names[k]);
         }
+        {   /* the marks: counts, the whole map's time with and without, and the worst chunk with its 8 neighbours */
+            v3d_ao_t ao = { .on = 1 };
+            size_t total_ao = 0;
+            double t_on = 1e9, t_off = 1e9, worst = 0; int worst_c = 0;
+            for (int rep = 0; rep < 3; rep++) for (int mode = 0; mode < 2; mode++) {
+                struct timespec t0, t1;
+                ao = (v3d_ao_t){ .on = mode == 0 };
+                total_ao = 0;
+                clock_gettime(CLOCK_MONOTONIC, &t0);
+                for (int c = 0; c < 256; c++) total_ao += v3d_chunk_faces_ao(&m, c & 15, c >> 4, NULL, NULL, &ao, fb, fcap);
+                clock_gettime(CLOCK_MONOTONIC, &t1);
+                double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-6;
+                if (mode == 0 && ms < t_on) t_on = ms;
+                if (mode == 1 && ms < t_off) t_off = ms;
+            }
+            ao = (v3d_ao_t){ .on = 1 };
+            total_ao = 0;
+            for (int c = 0; c < 256; c++) total_ao += v3d_chunk_faces_ao(&m, c & 15, c >> 4, NULL, NULL, &ao, fb, fcap);
+            CHECK(total_ao == total, "%s: marks on gave %zu faces, off %zu", names[k], total_ao, total);
+            for (int c = 0; c < 256; c++) {
+                struct timespec t0, t1;
+                v3d_ao_t tmp = { .on = 1 };
+                clock_gettime(CLOCK_MONOTONIC, &t0);
+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                    int cx = (c & 15) + dx, cy = (c >> 4) + dy;
+                    if ((unsigned)cx < 16 && (unsigned)cy < 16) (void)v3d_chunk_faces_ao(&m, cx, cy, NULL, NULL, &tmp, fb, fcap);
+                }
+                clock_gettime(CLOCK_MONOTONIC, &t1);
+                double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-6;
+                if (ms > worst) worst = ms, worst_c = c;
+            }
+            printf("%s ao: %zu faces, %u marked, %u out; the map in %.1f ms with marks, %.1f ms without; worst chunk + 8 neighbours %.2f ms (chunk %d)\n",
+                   names[k], total_ao, ao.marked, ao.out, t_on, t_off, worst, worst_c);
+        }
         for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) for (int z = 0; z < 8; z++) if (v3d_block(&m, x, y, z)) blocks++;
         CHECK(bad == 0, "%s: %zu corners/uv/tiles out of range", names[k], bad);
         CHECK(total > 0, "%s: no faces", names[k]);
@@ -492,6 +711,9 @@ int main(void) {
     test_cube(); test_air_and_zero_faces(); test_flat_pair(); test_slope_26(); test_slope_7(); test_slope_45();
     test_diagonal_wall_45(); test_diagonal_walls_46_48(); test_diagonal_slopes_49_52(); test_partial_53_61(); test_rotation_flip_uv(); test_chunk_hash_changes(); test_solid();
     test_sweep_covers(); test_sweep_finds_change();
+    test_ao_wall_on_floor(); test_ao_inner_corner(); test_ao_diagonal_corner(); test_ao_flat_fence(); test_ao_air_building();
+    test_ao_across_chunks(); test_ao_slope_lid(); test_ao_out_faces(); test_ao_water_none(); test_chunks_grow(); test_ao_factor();
+    test_ao_shade_min_on_lid();
     int found = real_maps();
     if (fails) { printf("FAILED (%d)\n", fails); return 1; }
     if (!found) { printf("synthetic cases passed; no map under GTA2_DATA: real-map part skipped\n"); return 77; }
