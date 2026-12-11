@@ -2,7 +2,7 @@
 
 Data: 11 de dezembro de 2026.
 
-Estado: rascunho. Espera o dono escolher a abordagem e responder às perguntas do fim do resumo. Nada foi construído nem rodado para este documento.
+Estado: aprovado pelo dono em 2026-12-11 (todas as recomendações).
 
 O dono já pediu este item ao aprovar a etapa 3 dos objetos: "pode ser assim, com o radar junto".
 
@@ -137,16 +137,16 @@ Marcas: H = lido no código, nos dados ou no disco; M = inferido; U = não verif
 
 O cilindro e a seta são iguais nas três abordagens. O que muda é o radar, e o ponto difícil é **de onde vem o mapa do radar**. Os ladrilhos de radar do GTA III são de Liberty City e não servem.
 
-1. **Marcadores só, sem radar.**
+1. **Marcadores só, sem radar.** (não escolhida)
    - É a etapa pequena e segura: um conversor, a seta e o cilindro.
    - Não atende o "com o radar junto" do dono.
    - O triângulo 2D da borda continua.
-2. **Marcadores e radar com o mapa visto de cima feito do próprio GTA 2 (recomendada).**
+2. **Marcadores e radar com o mapa visto de cima feito do próprio GTA 2 (escolhida pelo dono).**
    - O fundo do radar é a cidade do GTA 2 vista de cima. A malha que o 3D já tem é desenhada uma vez por mapa, com câmera ortográfica, numa textura.
    - É, ao pé da letra, a imagem que o GTA 2 mostra de cima, com os seus ladrilhos, só que pequena. Nada é inventado: nem cor, nem regra de classe.
    - A moldura, o centro, o norte e os pontos são do GTA III.
    - O mapa tem a cara do GTA 2, mais detalhado e mais colorido que o do GTA III.
-3. **Marcadores e radar com o mapa em cores do GTA III por classe de chão.**
+3. **Marcadores e radar com o mapa em cores do GTA III por classe de chão.** (não escolhida)
    - Cada coluna ganha uma cor chapada pela classe do bloco de cima: estrada, calçada, campo ou prédio.
    - As cores são medidas nos ladrilhos `radarNN` do disco (as cores dominantes de estrada, quarteirão, parque e água em Liberty City).
    - Fica com a cara do GTA III.
@@ -157,7 +157,7 @@ O cilindro e a seta são iguais nas três abordagens. O que muda é o radar, e o
 
 Descartada também: **portar o minimapa do projeto de referência** (GTA 2 Recompiled, citado em `docs/gta2-remaster-audit.md`). O código dele não está neste repositório. O estado e a licença do minimapa não foram verificados. E ele não diz mais sobre o mapa do que o 3D já lê.
 
-**Recomendo a 2.** Ela cumpre o pedido do radar sem inventar dado nenhum. A 3 pode vir depois como um terceiro valor da opção (`radar=gta3-colours`), usando a mesma moldura e os mesmos pontos, se o dono quiser a cara do GTA III.
+**Decisão do dono: a 2.** Ela cumpre o pedido do radar sem inventar dado nenhum. A 3 não foi escolhida; se um dia for pedida, pode vir como um terceiro valor da opção (`radar=gta3-colours`), usando a mesma moldura e os mesmos pontos.
 
 ## Como funciona (abordagem 2)
 
@@ -311,15 +311,15 @@ Os testes rodam uma vez para o item inteiro, depois da última etapa, como nos o
 - **Memória:** `leaks` estável em 30 minutos com troca de cidade e as opções alternadas.
 - **Build de tudo, GTA 1 incluído,** e o `ctest` completo antes de cada commit.
 
-## Decisões minhas (o dono pode vetar)
+## Decisões minhas (aceitas pelo dono)
 
-1. **O mapa do radar é a malha do GTA 2 vista de cima** (abordagem 2). É a única fonte que não inventa nada.
+1. **O mapa do radar é a malha do GTA 2 vista de cima** (abordagem 2). É a única fonte que não inventa nada. Decisão do dono: é a cidade do GTA 2 vista de cima, e não as cores do GTA III por tipo de chão.
 2. **A classe do alvo vem da tabela do jogo, lida a cada nível,** e não de números escritos no código. Tipo desconhecido ganha seta sem cilindro.
-3. **O cilindro marca todo alvo de classe "lugar",** incluindo as três setas das gangues. O jogo mostra essas setas sempre. Se o dono achar que poluem, a regra pode excluir as três primeiras setas do nível; mas essa exclusão vem só do log de `work/t8/r1`, não de um campo do jogo.
+3. **O cilindro marca todo alvo de classe "lugar",** incluindo as três setas das gangues. O jogo mostra essas setas sempre. Decisão do dono: o cilindro marca também as setas de gangue, sem exclusão.
 4. **A seta tem o tamanho da caseira, não a escala do mundo.** É um sinal.
 5. **O cilindro tem uma célula de largura, sem esticar,** e o construtor ajusta a escala uniforme com captura.
 6. **A seta gira uma volta a cada 2 s,** e o cilindro não pulsa. O pulso do GTA III está no código dele, não no disco; um giro simples basta para ler como GTA III.
-7. **O radar gira com a câmera e fica no canto de baixo à esquerda,** como no GTA III, com 20% da altura da tela.
+7. **O radar gira com a câmera e fica no canto de baixo à esquerda,** como no GTA III, com 20% da altura da tela. Decisão do dono: esse canto, como no GTA III.
 8. **O alcance do radar sai do retângulo de vista do jogo** (1,5 vez), e abre com a velocidade como a câmera do GTA 2.
 9. **Pontos em forma de quadrado, com triângulo para cima ou para baixo por altura.** É o comportamento lembrado do GTA III (M). Se o dono preferir, ficam só quadrados.
 10. **Com o radar ligado, o triângulo da borda some.** O radar é o equivalente do GTA III.

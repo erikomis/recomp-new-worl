@@ -2,7 +2,7 @@
 
 Data: 11 de dezembro de 2026.
 
-Estado: rascunho, esperando o dono. Falta a resposta da pergunta aberta (ver "A pergunta ao dono"): de onde vêm a hora e o clima. O resto do documento vale para qualquer resposta. A resposta só escolhe qual fonte de hora e de clima entra primeiro, e qual é o padrão.
+Estado: aprovado pelo dono em 2026-12-11 (todas as recomendações).
 
 O dono juntou céu, clima e noite num item só: os três saem da mesma tabela do GTA III, o `timecyc.dat`.
 
@@ -103,16 +103,16 @@ A fonte é a pesquisa de 11 de dezembro de 2026, `.superpowers/sdd/sky-research/
 - **As luzes `2dfx`** dos objetos (já na pasta dos objetos): posição, cor, textura de corona (`coronastar` em todas), textura de sombra (`shad_exp` em todas), distância da corona, alcance, tamanho da corona e da poça, força da poça, tipo de pisca. O tipo 1 é "acesa só à noite" (864 luzes), o 0 é "sempre acesa" (143) e o 12 é o do semáforo, cuja cor o código escolhe. O `trafficlight1` tem 6 lâmpadas, duas cabeças de três.
 - **Os pontos de farol e de lanterna** de cada carro já estão na pasta dos carros (`gta2_cars3d.h:65-66`, um lado, espelhado em x).
 
-## A pergunta ao dono: o que é "hora do dia" no GTA 2, e o que muda o clima
+## A decisão do dono: o que é "hora do dia" no GTA 2, e o que muda o clima
 
-O GTA 2 não tem relógio. A única coisa parecida é a luz da cena, um número só por fase, e nas três cidades da história ela lê 1,00. Então "a hora" tem que vir de um destes lugares:
+O GTA 2 não tem relógio. A única coisa parecida é a luz da cena, um número só por fase, e nas três cidades da história ela lê 1,00. Então "a hora" vem de um destes lugares (as quatro fontes entram, como o dono decidiu, e o padrão é a h1):
 
 - **(h1) Da luz da cidade do GTA 2.** Luz 1,0 é meio-dia; luz menor é uma hora da tarde ou da noite com o mesmo brilho no `timecyc.dat`.
   - A favor: não inventa relógio, fica igual ao 2D.
   - Contra: hoje, nas cidades da história, é meio-dia para sempre. Nada de noite, poste aceso ou farol. Só mudaria se a rodada de leitura achar fases escuras.
 - **(h2) Um relógio próprio do 3D,** que anda com os ticks do jogo (para quando o jogo para) e dá a volta em 24 horas como o do GTA III.
   - A favor: o GTA III inteiro: tarde, pôr do sol, noite com postes e faróis, madrugada.
-  - Contra: é uma hora que o GTA 2 não tem. Para ter noite numa cidade que o jogo acende como dia, o 3D tem que escurecer a cidade (pergunta 2).
+  - Contra: é uma hora que o GTA 2 não tem. Para ter noite numa cidade que o jogo acende como dia, o 3D tem que escurecer a cidade (abordagem 1, escolhida pelo dono).
 - **(h3) O relógio do Mac.**
   - A favor: sem menu, previsível, fácil de testar mudando a hora do sistema.
   - Contra: quem joga às 15h nunca vê noite, e quem joga às 3h nunca vê dia. Também precisa escurecer a cidade.
@@ -121,30 +121,33 @@ O GTA 2 não tem relógio. A única coisa parecida é a luz da cena, um número 
   - Contra: parada; a noite só existe se escolhida.
 
 E o clima, que o GTA 2 também não tem:
-- **(c1) Muda sozinho com o tempo,** como no GTA III.
+- **(c1) Muda sozinho com o tempo,** como no GTA III. (não escolhido)
   - A favor: vivo, sem menu.
   - Contra: arbitrário, pode esconder o visual do 2D com chuva na hora errada, difícil de capturar. A sequência de climas do GTA III fica no código do jogo, não num arquivo de dados (re3, lembrado). Para usar a dele, o construtor teria que achá-la no executável do disco (`default.xbe`) com endereço confirmado; se não achar, a sequência é uma tabela nossa, escrita no documento, sorteada com semente fixa pelos ticks.
-- **(c2) Segue o relógio real.** Sem rede e sem dependência nova, não há clima real para seguir. Só a hora pode vir do relógio; o clima ficaria em c1 ou c3.
-- **(c3) Escolhido no menu:** ensolarado, nublado, chuva, neblina.
+- **(c2) Segue o relógio real.** (não escolhido) Sem rede e sem dependência nova, não há clima real para seguir. Só a hora pode vir do relógio; o clima ficaria em c1 ou c3.
+- **(c3) Escolhido no menu:** ensolarado, nublado, chuva, neblina. (escolhido pelo dono)
   - A favor: opcional de verdade, determinístico, segue o padrão das opções que já existem.
   - Contra: parado, a menos que o menu tenha também a entrada "muda sozinho" (c1).
 
-**O que eu sugiro:** o menu com as duas escolhas, hora e clima, e todas as fontes acima como entradas. O padrão é **hora h1 e clima ensolarado**, que deixa o 3D com o céu do GTA III mas sem inventar nada. Quem quer noite escolhe h2, h3 ou h4. O módulo do céu é o mesmo para qualquer resposta; muda só qual fonte entra primeiro.
+**Decisão do dono:** o menu com as duas escolhas, hora e clima.
+- **Hora:** escolha no menu entre o relógio do 3D correndo com o jogo (h2), o relógio do Mac (h3) e uma hora fixa (h4). O padrão é a luz do próprio GTA 2 (h1), que nas cidades da história é sempre dia. Não foi escolhido usar sempre o relógio do Mac, nem sempre um relógio do 3D.
+- **Clima:** escolhido no menu (c3), com sol como padrão. Não muda sozinho com o tempo (c1).
+- **O padrão é hora h1 e clima ensolarado,** que deixa o 3D com o céu do GTA III mas sem inventar nada. Quem quer noite escolhe h2, h3 ou h4.
 
 ## Abordagens consideradas
 
-1. **Uma fonte de hora e de clima trocável, com o `timecyc.dat` dirigindo tudo, e a cidade escurecida só pela diferença com a luz que o jogo já deu (recomendada).**
-   - O módulo do céu não sabe de onde vem a hora. A fonte é a resposta do dono.
+1. **Uma fonte de hora e de clima trocável, com o `timecyc.dat` dirigindo tudo, e a cidade escurecida só pela diferença com a luz que o jogo já deu (escolhida pelo dono).**
+   - O módulo do céu não sabe de onde vem a hora. A fonte é a escolhida pelo dono no menu.
    - O tom aplica `min(1, luz da hora ÷ luz do jogo)`. Numa cidade já escura à noite, o fator é 1 e nada escurece de novo. Numa cidade clara com hora de noite, o fator é o da noite do GTA III.
    - Custo: uma regra de tom a calibrar a olho e um fator a mais no shader.
-2. **A hora sempre tirada da luz do GTA 2 (h1 e nada mais).**
+2. **A hora sempre tirada da luz do GTA 2 (h1 e nada mais).** (não escolhida)
    - Fiel e simples, sem regra de tom: o jogo já escurece tudo.
    - Mas nas três cidades da história é meio-dia para sempre. A noite, os postes e os faróis nunca aparecem. Não cumpre "nada fica 2D" para a noite.
-3. **O GTA III manda: o `timecyc.dat` substitui a luz do jogo.**
+3. **O GTA III manda: o `timecyc.dat` substitui a luz do jogo.** (não escolhida)
    - O tom dos ladrilhos passa a ser o do `timecyc.dat`, e `g_tint` é jogado fora.
    - Joga fora a luz que o GTA 2 dá, escurece duas vezes uma fase escura e se afasta do 2D. É o maior risco.
 
-Recomendo a 1.
+Decisão do dono: a 1. Quando a hora é de noite e o GTA 2 desenha dia, o 3D escurece a cidade só o que falta; não foi escolhido deixar de escurecer e mudar só o céu, a neblina e as luzes.
 
 ## Como funciona (a abordagem 1, em etapas testáveis)
 
@@ -176,7 +179,7 @@ Um roteiro em wil, ste e bil, com o log ligado, que responde ao que ainda é sup
   - h2: a hora anda com os ticks do jogo, a uma velocidade escrita no documento;
   - h3: a hora do Mac;
   - h4: a hora do menu.
-  Só as fontes que o dono escolher são feitas.
+  As quatro fontes de hora são feitas (decisão do dono), e o clima do menu.
 - **O céu.** Um desenho de tela inteira, antes da cidade, na profundidade 1, no lugar da cor única: a cor de baixo na linha do horizonte, a de cima no alto da tela. O horizonte é calculado da câmera. O GTA III faz o gradiente na tela, do horizonte ao alto (re3, lembrado), e isso também serve para a faixa estreita do GTA 2.
 - **A neblina** passa a ter a cor do céu de baixo. A distância é o maior de dois termos:
   - a neblina de hoje, de 20 a 40 blocos, que esconde o fim da distância de desenho e não sai;
@@ -215,7 +218,7 @@ O GTA 2 não deixa ler se o farol do carro está aceso. Há dois caminhos, nesta
 1. **A lista de luzes do jogo,** se a etapa 0 mostrar que o jogo põe uma luz à frente de cada carro que acende o farol. Aí o farol do 3D acende quando essa luz existe. É o dado do próprio jogo.
 2. **A regra do GTA III,** se a lista não servir: carro com motorista acende à noite (re3, lembrado; o construtor confirma a regra e a faixa de horas). O motorista é lido em `car+0x54`, e a hora é a do módulo do céu. Fica escrito que um carro do GTA 2 com motorista sempre acende à noite, mesmo que o jogo, por dentro, não pense em farol.
 
-Se nenhum dos dois passar, não há farol, e o documento diz por quê (pergunta 3 ao dono).
+Se nenhum dos dois passar, não há farol, e o documento diz por quê (a nota do controlador no fim diz que a pergunta sobre a regra dos faróis deixou de ser necessária).
 
 - **O desenho:** a corona nos pontos de farol do modelo (espelhados) e a corona vermelha nas lanternas, com as texturas do `particle.txd`. No chão, a textura `headlight` deitada à frente do carro, aditiva, pelo mesmo caminho das poças.
 - **O que não entra:** luz de freio e de ré (o estado não é legível) e sirene.
@@ -230,7 +233,7 @@ Se nenhum dos dois passar, não há farol, e o documento diz por quê (pergunta 
   - com a câmera embaixo de um bloco com tampa, não cai gota;
   - a quantidade de gotas no GTA III é do código, não dos dados (re3, lembrado). Aqui ela é escolhida a olho com captura e escrita no documento.
 - **Nublado e neblina:** só céu, tom e neblina, sem partícula.
-- **A troca de clima** mistura os dois climas em alguns segundos, como o GTA III, seguindo a fonte escolhida (c1 ou c3).
+- **A troca de clima** mistura os dois climas em alguns segundos, como o GTA III, seguindo o clima escolhido no menu (c3).
 
 ### Etapa 7: sol, lua e nuvens
 
@@ -243,7 +246,7 @@ Vêm por último porque aparecem só na faixa de céu do alto da tela, e só em 
 ### A opção e a honestidade
 
 - **"3D sky"** no F10, `sky3d=gta3|classic` no ini e `--sky3d` na ferramenta de auditoria. Com "classic", nada do que está acima roda, e o céu é a cor única de hoje. A opção é só do GTA 2.
-- **A hora e o clima** no F10 e no ini (`sky3d_time=`, `sky3d_weather=`), com as entradas que o dono escolher.
+- **A hora e o clima** no F10 e no ini (`sky3d_time=`, `sky3d_weather=`), com as entradas decididas pelo dono: hora (luz do GTA 2 como padrão, relógio do 3D, relógio do Mac, hora fixa) e clima (ensolarado como padrão, nublado, chuva, neblina).
 - **Para captura e teste:** `GTA2_3D_SKY=<hora>,<clima>` fixa os dois e passa por cima do menu.
 - **O log de abertura** diz a pasta, as horas, os climas e as texturas achadas. Sem pasta, o log diz "convert again for GTA III sky", e o 3D fica "classic".
 - **O log por quadro,** com `GTA2_3D_CHECK=sky`, a cada 5 s: a hora, o clima, a mistura, `a`, `E`, quantas coronas, poças, faróis e gotas.
@@ -277,7 +280,7 @@ Os testes de unidade e de Python correm com cada etapa. O resto corre uma vez, n
 - **Memória:** `leaks` estável em 30 minutos, com troca de cidade, de hora e de clima.
 - **GTA 1:** compila e roda como antes. O `ctest` completo passa antes de cada commit.
 
-## Decisões minhas (o dono pode vetar)
+## Decisões minhas (aceitas pelo dono)
 
 1. **A regra da diferença** (`E = min(1, T ÷ a)`). É o que evita escurecer duas vezes e o que impede o 3D de clarear o que o jogo escureceu.
 2. **O brilho de uma hora é a luminância de Amb + Dir.** O Amb do GTA III quase não muda entre o dia (85) e a noite (74); quem cai é o Dir (255 para 100). Só o Amb não daria noite. O valor final é calibrado a olho com captura.
@@ -298,7 +301,7 @@ Os testes de unidade e de Python correm com cada etapa. O resto corre uma vez, n
 - **Confirmar no re3 o que está marcado "re3, lembrado":** a mistura de horas e climas, o gradiente na tela, a faixa de horas do "só à noite", os ritmos de pisca, a regra do farol, a sequência de climas e as estrelas. O que não puder confirmar segue a alternativa escrita na etapa, e o documento diz qual.
 - **A ordem das colunas** do `timecyc.dat`, contando as 40 de uma linha contra o cabeçalho de 18 nomes, com teste.
 - **Escolher a cor de cada altura** das lâmpadas do `trafficlight1`, olhando a textura.
-- **A velocidade do relógio de h2,** se o dono escolher h2.
+- **A velocidade do relógio de h2.**
 - **A segunda fila do módulo das sombras,** aditiva, para poças e fachos, sem mexer na fila de hoje.
 - **Calibrar a olho, com captura:** o brilho da regra `E`, a quantidade e o teto da chuva, o tamanho do anel de nuvens e a altura do sol.
 

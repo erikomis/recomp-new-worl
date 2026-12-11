@@ -2,7 +2,7 @@
 
 Data: 11 de dezembro de 2026.
 
-Estado: rascunho, para o dono aprovar.
+Estado: aprovado pelo dono em 2026-12-11 (todas as recomendações).
 
 Esta é uma mudança pequena: um design curto. É a opção (c) do plano das sombras, deixada para depois.
 
@@ -52,9 +52,9 @@ A pesquisa está em `.superpowers/sdd/ao-water-research/notes.md`.
 
 ## Abordagens consideradas
 
-- **(1) AO por vértice, no estilo voxel.** Cada canto de face conta os vizinhos sólidos (0 a 3), e a GPU interpola. Os dados são exatos. Mas o escuro se espalha pela face inteira, um bloco, mais ou menos o comprimento de um carro. Fica uma mancha larga, não um canto.
-- **(2) Marcas de aresta por face, recomendada.** Ao montar o pedaço, cada face ganha 8 bits: quais das suas 4 arestas e quais dos seus 4 cantos encostam numa face côncava. O fragmento escurece dentro de um raio fixo da aresta marcada, com queda suave. Os dados são exatos, o custo de GPU são umas contas, e o escuro fica justo no canto.
-- **(3) SSAO na profundidade do 3D.** Exige guardar e ler a profundidade, reconstruir as normais e fazer um passo de tela em 4K. Já estamos a 113-114 fps em wil a 4K/120. A SSAO tem halos nas bordas e ruído. Ela pega também os modelos do GTA III, que já têm prelight e mancha de sombra, e escurece de novo. A técnica é correta, mas custa mais e se parece menos com o GTA III.
+- **(1) AO por vértice, no estilo voxel.** (não escolhida) Cada canto de face conta os vizinhos sólidos (0 a 3), e a GPU interpola. Os dados são exatos. Mas o escuro se espalha pela face inteira, um bloco, mais ou menos o comprimento de um carro. Fica uma mancha larga, não um canto.
+- **(2) Marcas de aresta por face, escolhida pelo dono.** Ao montar o pedaço, cada face ganha 8 bits: quais das suas 4 arestas e quais dos seus 4 cantos encostam numa face côncava. O fragmento escurece dentro de um raio fixo da aresta marcada, com queda suave. Os dados são exatos, o custo de GPU são umas contas, e o escuro fica justo no canto.
+- **(3) SSAO na profundidade do 3D.** (não escolhida) Exige guardar e ler a profundidade, reconstruir as normais e fazer um passo de tela em 4K. Já estamos a 113-114 fps em wil a 4K/120. A SSAO tem halos nas bordas e ruído. Ela pega também os modelos do GTA III, que já têm prelight e mancha de sombra, e escurece de novo. A técnica é correta, mas custa mais e se parece menos com o GTA III.
 
 ## Como funciona (em etapas testáveis)
 
@@ -105,12 +105,12 @@ O construtor mostra tudo de uma vez, no fim:
 - fps a 1080p e 4K com `--fps 120`: 3 rodadas alternadas, com e sem.
 - O tempo de montagem da cidade inteira (wil, ste, bil), com e sem as marcas.
 
-## Decisões minhas (o dono pode vetar)
+## Decisões minhas (aceitas pelo dono)
 
 1. **A abordagem (2).**
-2. **Usar o `--ao` que já existe**, sem opção nova no F10.
+2. **Usar o `--ao` que já existe**, sem opção nova no F10. Decisão do dono: a opção de sombra nos cantos que já existe, que o perfil Remastered liga; não há item novo no F10.
 3. **O raio padrão é 0,35 bloco e a força 0,6**, a mesma do preset. Ajustáveis pelo `--ao`.
-4. **Numa tampa, vale o mais escuro dos dois (luz do mapa ou AO).** Num lado, os dois se multiplicam, porque o tom do lado é fixo e não vem do mapa.
+4. **Numa tampa, vale o mais escuro dos dois (luz do mapa ou AO).** Num lado, os dois se multiplicam, porque o tom do lado é fixo e não vem do mapa. Decisão do dono: no chão já escurecido pelo mapa fica o mais escuro dos dois, e não a multiplicação.
 5. **Faces planas não fazem canto:** cerca não escurece o chão.
 
 ## O que fica para o construtor

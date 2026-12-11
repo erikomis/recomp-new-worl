@@ -2,7 +2,7 @@
 
 Data: 11 de dezembro de 2026.
 
-Estado: rascunho, para o dono aprovar. Faltam as três perguntas do fim de "Decisões minhas".
+Estado: aprovado pelo dono em 2026-12-11 (todas as recomendações).
 
 ## Intenção
 
@@ -102,7 +102,7 @@ Até hoje se achava que o estado das luzes não podia ser lido. O comentário em
   | 0 traseiro direito | `wing_rr`, `bump_rear`, `boot` |
   | 4 para-brisa | `windscreen` |
 
-  As portas seguem a pergunta 2.
+  As portas seguem a decisão do dono: a porta de um lado usa o `_dam` quando os dois cantos daquele lado estão amassados (esquerdo: bits 2 e 1; direito: bits 3 e 0).
 - **Carro virado.** Um carro com `flip` na tabela tem os cantos girados meia volta: o dianteiro esquerdo vira o traseiro direito. Nenhuma linha usa `flip` hoje, mas a regra cobre.
 - **O conversor.** O conversor passa a parear pelo nome sem o número ou o espaço do fim. Isso cobre `boot_hi_dam01`, `wing_lf_hi_ok01`, `bump_rear_dam` e `door_rr_hi_dam\t`. O formato do cache não muda. Peça sem par continua como hoje: `_ok` sempre, `_dam` nunca. O log conta quantas.
 - **A leitura.** `car+8` entra na mesma passada que já lê `car+0x74..0xA9` (`gta2_view3d.m:2647`), em `v3d_car_t`.
@@ -118,7 +118,7 @@ Até hoje se achava que o estado das luzes não podia ser lido. O comentário em
 - **O desenho.** Uma corona é um quadrado virado para a câmera, aditivo, com teste de profundidade e sem gravar profundidade. Todas são desenhadas numa chamada só, depois das partes sólidas.
   - O farol é branco e o freio é vermelho, com o tamanho ajustado a olho contra o GTA III.
   - A corona segue a névoa e o sumiço do carro na borda da tela.
-  - O brilho de dia depende da pergunta 1.
+  - O brilho segue a decisão do dono: fraco de dia e forte no escuro.
 - **O módulo.** O desenho das coronas vira um módulo pequeno próprio. A etapa da noite vai usá-lo para os postes.
 
 ### Etapa 3: sirene, luz de teto e luzes de emergência de trás
@@ -163,7 +163,7 @@ Os testes de unidade rodam a cada etapa. O jogo roda **uma vez para o item todo*
   - **fps** em wil a 1080p e 4K com `--fps 120`, contra o build anterior: a média não pode cair mais de 5%;
   - **build** de tudo, GTA 1 incluído, e o `ctest` completo.
 
-## Decisões minhas (o dono pode vetar)
+## Decisões minhas (aceitas pelo dono)
 
 1. **A máscara `car+8` é a fonte,** não as intenções de `car+0xA4`: o 3D mostra o que o 2D mostraria.
 2. **Nada é guardado entre quadros.** A pintura conserta o carro na hora, como no jogo.
@@ -173,19 +173,11 @@ Os testes de unidade rodam a cada etapa. O jogo roda **uma vez para o item todo*
 6. **Nenhuma opção nova.** Tudo segue "3D cars" em GTA III. O carro em caixa continua com a segunda imagem.
 7. **A corona usa um teste de profundidade simples.** É diferente da amostra de profundidade na tela do GTA III. Se uma corona aparecer cortada atrás do vidro, o construtor troca e anota.
 
-**Perguntas para o dono:**
+**Decisões do dono (todas as recomendações):**
 
-1. **Faróis de dia.** No GTA 2 eles acendem com o motor, a qualquer hora. Opções:
-   - (a) como o GTA 2: corona sempre que o bit liga;
-   - (b) como o GTA III: só quando o nível está escuro (ambiente do GTA 2 abaixo de um limite), com o bit ainda mandando;
-   - (c) sempre que o bit liga, fraca de dia e forte no escuro (minha preferência).
-2. **Porta amassada.** O GTA 2 só marca cantos. Opções:
-   - (a) a porta nunca amassa por canto, só com fogo ou destroço, como hoje;
-   - (b) amassa quando os dois cantos daquele lado estão amassados (minha preferência);
-   - (c) amassa com o canto da frente daquele lado.
-3. **Porta abrindo com "3D people" em sprites.** A decisão 6 das pessoas exige as duas opções. Opções:
-   - (a) fica assim;
-   - (b) a porta do modelo abre sempre que "3D cars" estiver em GTA III, e o sprite da pessoa entra junto.
+1. **Faróis de dia.** No GTA 2 eles acendem com o motor, a qualquer hora. Decisão do dono: a corona acende sempre que o bit liga, fraca de dia e forte no escuro. Não foram escolhidos acender como no GTA 2, sem diferença (a), nem só no escuro (b).
+2. **Porta amassada.** O GTA 2 só marca cantos. Decisão do dono: a porta amassa quando os dois cantos daquele lado estão amassados. Não foram escolhidos nunca amassar por canto (a), nem amassar com o canto da frente (c).
+3. **Porta abrindo com "3D people" em sprites.** A decisão 6 das pessoas exige as duas opções. Decisão do dono: fica assim, a porta só abre com "3D cars" e "3D people" ligados. Não foi escolhido abrir sempre que "3D cars" estiver em GTA III (b).
 
 ## O que fica para o construtor
 

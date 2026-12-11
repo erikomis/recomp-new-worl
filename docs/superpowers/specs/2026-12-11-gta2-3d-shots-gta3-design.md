@@ -2,7 +2,7 @@
 
 Data: 11 de dezembro de 2026.
 
-Estado: rascunho. Espera o dono escolher a abordagem (ver "Abordagens consideradas") e responder às perguntas do fim de "Decisões minhas".
+Estado: aprovado pelo dono em 2026-12-11 (todas as recomendações).
 
 ## Intenção
 
@@ -104,10 +104,10 @@ Todas são sprites de tipo 8, quadro = BASE + deslocamento, com BASE = `MEM16(ME
 
 ## Abordagens consideradas
 
-1. **Só trocar a pele das partículas do GTA 2.** Cada sprite de arma reconhecido vira um quadro do GTA III no lugar dele: chama, fita, traço, faísca. Nada nasce que o GTA 2 não desenhou.
+1. **Só trocar a pele das partículas do GTA 2.** (não escolhida) Cada sprite de arma reconhecido vira um quadro do GTA III no lugar dele: chama, fita, traço, faísca. Nada nasce que o GTA 2 não desenhou.
    - Prós: a menor mudança; o tempo e o lugar são os do jogo; impossível inventar efeito.
    - Contras: sem clarão do tiro (o GTA 2 não tem), sem fumacinha no impacto, sangue só se o GTA 2 tiver partícula de sangue. O tiro fica "textura do GTA III sobre o movimento do GTA 2".
-2. **Trocar a pele mais poucos extras presos a um acontecimento do jogo (recomendada).** A 1, mais:
+2. **Trocar a pele mais poucos extras presos a um acontecimento do jogo (escolhida pelo dono).** A 1, mais:
    - um clarão por tiro, quando aparece uma bala nova (o endereço que o 3D ainda não viu), no cano da arma 3D da pessoa que atirou;
    - uma fumacinha `bullethitsmoke` por impacto, no primeiro pontinho de cada grupo;
    - o sangue que a etapa 0 permitir (ver a etapa 5).
@@ -115,11 +115,11 @@ Todas são sprites de tipo 8, quadro = BASE + deslocamento, com BASE = `MEM16(ME
    Cada extra tem uma fonte no jogo, como o fogo do motor do plano do fogo, que nasce do estágio do carro. Nenhum extra tem física própria: não há gravidade nem velocidade inventadas.
    - Prós: perto do GTA III onde mais se vê (o clarão), sem quebrar a regra de "efeito sem fonte".
    - Contras: um pequeno conjunto fixo de efeitos de desenho; precisa da parte C das pessoas para o cano; a ligação "bala → quem atirou" é uma regra de proximidade, contada no log.
-3. **O sistema de partículas do GTA III inteiro.** Rajadas de faíscas com velocidade ao acaso e gravidade, cápsulas (`gunshell`) voando, jato de sangue a cada pessoa atingida, poça crescendo.
+3. **O sistema de partículas do GTA III inteiro.** (não escolhida) Rajadas de faíscas com velocidade ao acaso e gravidade, cápsulas (`gunshell`) voando, jato de sangue a cada pessoa atingida, poça crescendo.
    - Prós: o mais parecido com o GTA III.
    - Contras: inventa movimento que o GTA 2 não tem; "pessoa atingida" não é lido hoje e não tem endereço achado; é a que mais arrisca "efeito sem fonte" e o fps. Só faria sentido depois de uma pesquisa nova sobre o acerto.
 
-Recomendo a 2. A 1 é a 2 sem a etapa 4, então escolher a 1 agora não fecha a porta.
+Decisão do dono: a 2. A 1 é a 2 sem a etapa 4.
 
 ## Como funciona (abordagem 2)
 
@@ -223,7 +223,7 @@ A parte C das pessoas é dona da arma na mão e da animação de tiro. Este item
 Um dos três casos, escrito no documento quando a etapa 0 terminar:
 - **(a) O GTA 2 tem partícula de sangue:** cada uma vira uma `bloodsplat2` translúcida, de frente para a câmera, escura, no lugar e no tamanho do GTA 2, pela idade. Os intervalos entram na tabela, sem o `0xC5` da bala.
 - **(b) A poça está no quadro de pessoa morta do GTA 2:** quando a pessoa morta é desenhada como modelo (parte B das pessoas), o sprite some e a poça sumiria junto. Então entra uma `bloodpool_64` deitada no chão embaixo do corpo, crescendo até o tamanho da poça do sprite, enquanto o GTA 2 mostra o corpo. A fonte é o próprio estado "morto" do jogo.
-- **(c) O GTA 2 não desenha sangue:** não entra sangue, e o documento diz isso. Sangue sem fonte só com a decisão do dono (pergunta 2).
+- **(c) O GTA 2 não desenha sangue:** não entra sangue, e o documento diz isso. Decisão do dono: sem sangue do GTA III nesse caso, porque sangue sem fonte seria inventado.
 
 ### Opção e honestidade
 
@@ -267,7 +267,7 @@ Por etapa, só testes que não rodam o jogo. O jogo roda uma vez para o item int
 - fps em wil a 1080p e 4K com `--fps 120`, três rodadas alternadas "GTA III" contra "sprites", com a arma elétrica disparando sem parar;
 - build de tudo, GTA 1 incluído, e o `ctest` completo antes de cada commit.
 
-## Decisões minhas (o dono pode vetar)
+## Decisões minhas (aceitas pelo dono)
 
 1. **A etapa 0 vem antes de tudo,** e a parte de sangue só é desenhada depois dela. O sangue nunca apareceu num log; desenhar sem saber seria inventar.
 2. **As texturas novas entram pelo nome, como as sombras,** sem papel novo e sem versão nova da pasta. Pasta velha: o lança-chamas funciona (papel `flame`), o resto fica sprite, e o log pede para converter de novo uma vez.
@@ -280,10 +280,10 @@ Por etapa, só testes que não rodam o jogo. O jogo roda uma vez para o item int
 9. **Sem opção nova:** tudo segue "3D effects". Uma opção por efeito só multiplicaria os casos de teste.
 10. **Os intervalos são os vistos, sem margem.** A pesquisa sugeria `0xC6..0xCC` para a bala e `0x7F..0x83` para as faíscas; só entra o que a etapa 0 mostrar, porque um intervalo largo pega partícula alheia.
 
-Perguntas que só o dono responde:
-1. **Abordagem:** 1 (só trocar a pele), 2 (mais clarão, fumacinha e sangue presos a um acontecimento do jogo, recomendada) ou 3 (o sistema de partículas do GTA III inteiro).
-2. **Se a etapa 0 mostrar que o GTA 2 não desenha sangue:** fica sem sangue (recomendado, nada inventado), ou entra sangue do GTA III preso ao estado "atingido" ou "morto" da rodada 0a das pessoas.
-3. **O raio da arma elétrica:** `streek` e `coronastar` do GTA III na cor do GTA 2 (recomendado), ou o próprio desenho do raio do GTA 2 deitado como fita 3D.
+Decisões do dono (todas as recomendações):
+1. **Abordagem:** a 2 (a pele do GTA III mais clarão no cano, fumacinha no impacto e sangue, presos a um acontecimento do jogo). Não foram escolhidas a 1 (só a pele) nem a 3 (o sistema de partículas inteiro).
+2. **Se a etapa 0 mostrar que o GTA 2 não desenha sangue:** fica sem sangue, nada inventado. Não entra sangue do GTA III preso ao estado "atingido" ou "morto".
+3. **O raio da arma elétrica:** `streek` e `coronastar` do GTA III na cor do GTA 2. Não foi escolhido o raio do GTA 2 deitado como fita 3D.
 
 ## O que fica para o construtor
 

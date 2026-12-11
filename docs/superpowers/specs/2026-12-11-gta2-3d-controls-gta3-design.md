@@ -2,7 +2,7 @@
 
 Data: 11 de dezembro de 2026.
 
-Estado: rascunho. Espera o dono escolher a abordagem e responder às perguntas do fim do resumo. Nada foi construído nem rodado para este documento.
+Estado: aprovado pelo dono em 2026-12-11 (todas as recomendações).
 
 ## Intenção
 
@@ -114,7 +114,7 @@ O dono tem o disco e é quem julga o "parece".
 
 ## Abordagens consideradas
 
-1. **Câmera do GTA III e, a pé, tradução da direção em teclas do GTA 2 a cada tick (recomendada).**
+1. **Câmera do GTA III e, a pé, tradução da direção em teclas do GTA 2 a cada tick (escolhida pelo dono).**
    - A câmera é só desenho.
    - A pé, o host lê a direção que o jogador pede, o giro da câmera e o rumo do boneco (só lendo). Daí escolhe quais das teclas do próprio GTA 2 segurar naquele tick: cima, esquerda ou direita.
    - De carro, as teclas passam como hoje.
@@ -122,15 +122,15 @@ O dono tem o disco e é quem julga o "parece".
      - o boneco vira na velocidade do GTA 2, meia-volta em meio segundo, mais devagar que no GTA III;
      - um tradutor com teste próprio;
      - uma prova a mais nas repetições, a de que o jogo só recebeu teclas comuns.
-2. **Só a câmera do GTA III, com os controles de tanque do GTA 2.**
+2. **Só a câmera do GTA III, com os controles de tanque do GTA 2.** (não escolhida)
    - Nenhuma tecla traduzida. A prova é a de sempre (0 ticks diferentes).
    - Com a câmera girada, "cima" anda para o lado da tela, e não para dentro dela. Para isso não confundir, a câmera a pé teria que voltar para trás do boneco sozinha. Fica meio GTA III.
-   - É exatamente a etapa 1 da abordagem 1. O dono pode parar nela.
+   - É exatamente a etapa 1 da abordagem 1.
 3. **Virar o boneco na hora para a direção pedida,** escrevendo o rumo na memória ou remendando o código do boneco no lift.
    - Daria o giro do GTA III.
    - Muda a lógica: a taxa de giro, a colisão ao girar e o que a IA e os scripts leem do rumo. Também quebra a regra de nunca escrever na memória. Descartada.
 
-Recomendo a 1. Ela é a única que entrega o "andar para o lado da tela" sem tocar no jogo, e a etapa 1 dela já entrega a 2.
+Decisão do dono: a 1. Ela é a única que entrega o "andar para o lado da tela" sem tocar no jogo, e a etapa 1 dela já entrega a 2.
 
 ## Como funciona (abordagem 1)
 
@@ -157,7 +157,7 @@ Uma rodada curta em wil, com teclas por tick e o log de ticks, sem nada novo no 
   - o giro que o jogador der volta a zero em 0,5 s depois de 1,5 s sem mexer;
   - olhar para a esquerda, para a direita ou para trás soma 90°, −90° ou 180° enquanto a tecla está segurada.
 - **Girar a câmera:**
-  - **o mouse:** com o modo C ativo, o host pede o modo relativo (`hle_input_relative_hook(1)`). O cursor some, e o movimento acumulado (`hle_input_raw`) gira a câmera e muda o ângulo para baixo. O menu F10 solta o mouse como já solta hoje.
+  - **o mouse:** com o modo C ativo, sempre (decisão do dono: não só com o botão direito apertado), o host pede o modo relativo (`hle_input_relative_hook(1)`). O cursor some, e o movimento acumulado (`hle_input_raw`) gira a câmera e muda o ângulo para baixo. O menu F10 solta o mouse como já solta hoje.
   - **o analógico direito:** é lido em `gta_pad.c`, com zona morta de 8000. O eixo X gira e o Y muda o ângulo para baixo.
   - **O ângulo para baixo** fica entre 0° e 60°. O olho nunca desce abaixo do ponto de giro, a regra de hoje.
 - **As distâncias.** A pé: perto 1,2, médio 2 e longe 4 blocos, onde longe é a de hoje. De carro: 3, 5 a 7 (a de hoje, pela velocidade) e 9. Os números são de partida, ajustados com imagem.
@@ -206,7 +206,7 @@ Esta etapa sozinha já é a abordagem 2. Com os controles de tanque, "cima" cont
 
 - **O analógico esquerdo vira intenção a pé**, pelo ângulo, e continua duas teclas por eixo de carro.
 - **O analógico direito, R3, L3 e Back** fazem o que diz a tabela da etapa 1.
-- **O resto dos botões fica no mapa do GTA 2 de hoje**, a não ser que o dono escolha o mapa do Xbox do GTA III (pergunta 1).
+- **O resto dos botões fica no mapa do GTA 2 de hoje**, e não o mapa do Xbox do GTA III. Decisão do dono: botões do GTA 2 mais o analógico direito para a câmera.
 
 ### O que muda, exatamente, e por que ainda é a lógica original
 
@@ -298,7 +298,7 @@ Os testes rodam uma vez para o item inteiro, depois da última etapa, como nos o
 - **Memória:** `leaks` estável em 30 minutos com a opção alternada.
 - **Build de tudo, GTA 1 incluído,** e o `ctest` completo antes de cada commit.
 
-## Decisões minhas (o dono pode vetar)
+## Decisões minhas (aceitas pelo dono)
 
 1. **A pé, câmera de corda, não de perseguição.** É o que o GTA III faz, e é o que evita o boneco rodando em círculo.
 2. **De carro, a câmera volta para trás sozinha** 1,5 s depois do último giro. O carro do GTA III não tem órbita livre, só olhar para os lados. A volta junta as duas coisas.
@@ -308,9 +308,9 @@ Os testes rodam uma vez para o item inteiro, depois da última etapa, como nos o
 6. **As distâncias de partida:** a pé 1,2, 2 e 4 blocos; de carro 3, a de hoje e 9. O ângulo de partida é 15°. Tudo é ajustado com imagem.
 7. **Sem vista de cima no ciclo de distâncias.** O 2D do F9 já é a vista de cima do GTA 2.
 8. **As teclas da câmera:** Caps Lock e o botão do meio olham para trás, Q e E olham para os lados, R centraliza, e C e Home trocam a distância. No controle: R3, L3 e Back. O host só as toma se o jogo não as usa.
-9. **O mouse só é preso enquanto o modo C está ativo no 3D,** e é solto no menu, no 2D e na pausa.
+9. **O mouse só é preso enquanto o modo C está ativo no 3D,** e é solto no menu, no 2D e na pausa. Decisão do dono: enquanto o modo está ligado, o mouse controla a câmera sempre, com o cursor escondido.
 10. **Sem mira automática nem correr.** Não existem no GTA 2, e fazê-las seria inventar jogo.
-11. **A opção é uma só, "3D controls",** para a câmera e o tradutor. Quem quiser só a câmera para na etapa 1 (pergunta 3).
+11. **A opção é uma só, "3D controls",** para a câmera e o tradutor. Decisão do dono: o boneco anda para onde a câmera aponta, pelo tradutor da etapa 2 (a etapa 1 sozinha, só a câmera, não foi a escolhida).
 
 ## O que fica para o construtor
 

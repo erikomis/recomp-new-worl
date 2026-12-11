@@ -2,8 +2,7 @@
 
 Data: 11 de dezembro de 2026.
 
-Estado: rascunho, para o dono aprovar. A pesquisa está em
-`.superpowers/sdd/gta1-3d-research/gta1-3d.md`.
+Estado: aprovado pelo dono em 2026-12-11 (todas as recomendações).
 
 ## Intenção
 
@@ -187,13 +186,13 @@ O alvo `gta1` já compila arquivos `gta2_*` puros (`gta2_cube.c`,
 
 ## Abordagens consideradas
 
-1. **Um núcleo comum.** O 3D do GTA 2 é dividido em um núcleo neutro (malha,
+1. **Um núcleo comum.** (não escolhida) O 3D do GTA 2 é dividido em um núcleo neutro (malha,
    passadas de Metal, câmera, névoa) e uma parte por jogo.
    - Um só código para manter.
    - Mexe em 3347 linhas do GTA 2 que funcionam e foram medidas. Cada
      etapa do GTA 1 obrigaria a refazer as conferências do GTA 2. É a maior
      das três.
-2. **Uma frente própria do GTA 1 que usa as partes puras do GTA 2 (recomendada).**
+2. **Uma frente própria do GTA 1 que usa as partes puras do GTA 2 (escolhida pelo dono).**
    - Arquivos `gta1_view3d*`, só no alvo `gta1`.
    - Usa sem mudar `gta2_view3d_cam.c`, `gta2_view3d_spr.c`, as funções
      genéricas de `gta2_view3d_live.c` e os shaders.
@@ -204,14 +203,14 @@ O alvo `gta1` já compila arquivos `gta2_*` puros (`gta2_cube.c`,
      do GTA 1 compõe o HUD por cima.
    - O GTA 2 fica intocado. Há alguma repetição na passada de Metal
      (estimo 800 a 1200 linhas parecidas com as do GTA 2).
-3. **Desfazer a projeção do que o jogo desenha.** Os preenchimentos do GTA 1
+3. **Desfazer a projeção do que o jogo desenha.** (não escolhida) Os preenchimentos do GTA 1
    são trapézios na tela, com profundidade conhecida por nível. Daria para
    levá-los de volta ao mundo.
    - Seria fiel ao pixel.
    - Só mostra o retângulo que o jogo desenha, uns poucos blocos em volta
      do jogador. É o mesmo motivo que fez o GTA 2 descartar essa ideia.
 
-**Recomendo a 2.** Ela isola o GTA 1, não arrisca o GTA 2 e reaproveita o que
+**Decisão do dono: a 2.** Ela isola o GTA 1, não arrisca o GTA 2 e reaproveita o que
 já é independente de jogo. Se um dia houver um terceiro jogo em 3D (o London),
 a extração do núcleo da abordagem 1 passa a valer a pena, com três casos
 para guiar.
@@ -363,8 +362,9 @@ e é nela que mora o risco: os campos M e "?" acima.
 
 ## Fora do escopo
 
-- **Os modelos do GTA III no GTA 1 (o modo B).** É possível, cada um num
-  desenho próprio, depois deste:
+- **Os modelos do GTA III no GTA 1 (o modo B).** Decisão do dono: é o passo
+  seguinte a este modo, antes dos controles, num desenho próprio. Carros,
+  pessoas e objetos do GTA III no GTA 1:
   - as pastas convertidas (`gta3-cars`, `gta3-peds`, `gta3-props`) não
     dependem do jogo, e os leitores (`gta2_cars3d.c`, `gta2_peds3d.c`,
     `gta2_props3d.c`) leem arquivos;
@@ -413,9 +413,9 @@ e é nela que mora o risco: os campos M e "?" acima.
 - **A olho:** capturas a pé, no carro e numa missão, nas três cidades, entram
   na documentação.
 
-## Decisões minhas (o dono pode vetar)
+## Decisões minhas (aceitas pelo dono)
 
-1. **A abordagem 2.** É a única que não mexe no GTA 2.
+1. **A abordagem 2.** É a única que não mexe no GTA 2. Decisão do dono: arquivos próprios do GTA 1, sem mexer no GTA 2, e não um núcleo compartilhado.
 2. **A página do jogo continua com a cidade 2D.** O 3D troca só o que o
    apresentador mostra. Com isso, a repetição e a separação do HUD continuam
    valendo. Desligar os preenchimentos para ganhar tempo fica para depois, se
@@ -430,7 +430,10 @@ e é nela que mora o risco: os campos M e "?" acima.
 5. **A altura dos carros vem do estilo** se o campo se confirmar. Se não, fica
    o 0,3 do GTA 2, com aviso.
 6. **O alcance por transação (etapa 3) é uma tentativa.** Ela usa o mecanismo
-   que o `--fps` já provou. Se não passar na conferência, sai.
+   que o `--fps` já provou. Se não passar na conferência, sai. Decisão do dono:
+   tentar o desenho extra com a memória do jogo restaurada depois, e desligar
+   se a verificação falhar; a névoa na borda do que o jogo desenha é só o
+   recurso para quando ele sair.
 7. **Os arquivos novos** se chamam `gta1_view3d*.{c,m,h}`, com os endereços do
    GTA 1 reunidos num só. Os `gta2_view3d_cam.c` e `gta2_view3d_spr.c` são
    ligados no alvo `gta1` sem mudança. O `gta2_view3d_map.c` também, por

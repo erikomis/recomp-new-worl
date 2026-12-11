@@ -2,7 +2,7 @@
 
 Data: 11 de dezembro de 2026.
 
-Estado: rascunho. Ainda não foi visto pelo dono. As três perguntas do fim de "Abordagens" são dele.
+Estado: aprovado pelo dono em 2026-12-11 (todas as recomendações).
 
 ## Intenção
 
@@ -44,8 +44,8 @@ H indica fato lido no código ou nos dados, M indica leitura do disassembly, e "
 
 1. **Trem:** os vagões de passageiros, a locomotiva e o vagão plataforma (59, 60, 61) parecem trem: o vagão do metrô do GTA III, na largura e no comprimento do sprite, sem esticar.
 2. **Cavalo mecânico:** o cavalo (63, 64) é uma cabine de caminhão do GTA III sem baú.
-3. **Reboques:** o tanque e o contêiner (55, 65) deixam de ser um caminhão com a sua própria cabine, na forma que o dono escolher (pergunta 2). O transportador (66) é uma plataforma sem cabine.
-4. **Vagão fechado:** o vagão fechado (6) segue a pergunta 3.
+3. **Reboques:** o tanque e o contêiner (55, 65) deixam de ser um caminhão com a sua própria cabine: viram o baú do `linerun` em escala uniforme (decisão do dono). O transportador (66) é uma plataforma sem cabine.
+4. **Vagão fechado:** o vagão fechado (6) fica o `securica` de hoje (decisão do dono).
 5. **Sem caixa:** nenhuma dessas chaves vira caixa só porque a pasta é de antes deste item.
 
 ## Restrições
@@ -62,35 +62,29 @@ Iguais às dos planos anteriores:
 
 ## Abordagens
 
-1. **Esticar o trem na largura (a opção B da pesquisa).**
+1. **Esticar o trem na largura (a opção B da pesquisa).** (não escolhida)
    - **Como:** o conversor passa a aceitar o tipo `train`, e a tabela ganha um fator por eixo (`wide=2.1`), que `g3c_fit` aplica só em x.
    - **A favor:** é pouco código.
    - **Contra:** quebra a regra de escala uniforme que o dono aprovou. O vagão de metrô 2,1× mais largo, com a altura de 0,38 bloco, fica achatado como um tijolo, mais baixo que um ônibus.
    - **O que não resolve:** cavalos e reboques, a não ser que também sejam esticados.
-2. **Recortar os modelos do disco e manter a escala uniforme (recomendada).**
+2. **Recortar os modelos do disco e manter a escala uniforme (escolhida pelo dono).**
    - **Como:** o conversor ganha uma etapa de "modelos derivados", que só tira geometria de um modelo do disco, com planos e caixas medidos:
      - **o vagão encurtado:** sai do `train.dff`, sem vãos inteiros do meio (janela e porta que se repetem). As duas pontas se juntam sem costura, porque o corte tira um número inteiro de períodos.
      - **o vagão plataforma:** é o vagão encurtado só com o piso e o estrado.
      - **o cavalo:** é o `linerun` sem o baú, cortado logo atrás do primeiro eixo de trás.
    - **No jogo:** os derivados entram na pasta como carros comuns. O lado C quase não muda: a escala continua uniforme pelo comprimento, e a tabela só ganha uma reserva (`or=`).
-   - **O que não resolve:** o tanque e o contêiner. No disco não existe caixa longa e estreita sem cabine, e eles dependem da pergunta 2.
+   - **O que não resolve:** o tanque e o contêiner. No disco não existe caixa longa e estreita sem cabine, e eles dependem do baú do `linerun` em escala uniforme (decisão do dono).
    - **Honestidade:** o vagão encurtado é um vagão que o GTA III não tem: o mesmo metrô, com menos vãos. Cada triângulo e cada texel vêm do disco, e só o comprimento muda. Não é esticar: as proporções de cada peça ficam as do GTA III.
-3. **Só mexer na tabela (a opção A da pesquisa).**
+3. **Só mexer na tabela (a opção A da pesquisa).** (não escolhida; fica só como reserva)
    - **Como:** troca substitutos e `scale=`, sem código.
    - **O que dá:** não muda o formato de nada, então não atende o pedido. Fica como o estado de reserva das outras duas.
 
-Recomendo a 2. Ela dá trem com cara de trem sem quebrar a regra de escala. O único ponto em que o formato certo exige esticar é o reboque fechado, e a decisão sobre ele fica com o dono.
+Decisão do dono: a 2. Ela dá trem com cara de trem sem quebrar a regra de escala. O único ponto em que o formato certo exigiria esticar era o reboque fechado, e o dono decidiu não esticar (ver "Decisões do dono" abaixo).
 
-**Perguntas ao dono:**
-1. **Abordagem:** a 2 (recortar, sem esticar) ou a 1 (esticar o vagão 2,1× na largura)?
-2. **Tanque e contêiner (55, 65):**
-   - (a) ficam como hoje, com o `linerun` inteiro e a segunda cabine;
-   - (b) o baú do `linerun`, sem a cabine, esticado só no comprimento, cerca de 1,8×, como única exceção à regra;
-   - (c) o mesmo baú em escala uniforme, ocupando uns 1,1 dos 2,0 blocos a partir do engate.
-3. **Vagão fechado (6):**
-   - (a) o vagão de passageiros encurtado, com janelas;
-   - (b) o vagão plataforma;
-   - (c) fica o `securica` de hoje.
+**Decisões do dono (todas as recomendações):**
+1. **Abordagem:** a 2 (recortar, sem esticar). Não foi escolhido esticar o vagão 2,1× na largura.
+2. **Tanque e contêiner (55, 65):** o baú do `linerun`, sem a cabine, em escala uniforme, ocupando uns 1,1 dos 2,0 blocos a partir do engate (a escolha (c)). Não foram escolhidos deixar como hoje, com o `linerun` inteiro e a segunda cabine (a), nem esticar o baú só no comprimento, cerca de 1,8× (b).
+3. **Vagão fechado (6):** fica o `securica` de hoje. Não foram escolhidos o vagão de passageiros encurtado, com janelas (a), nem o vagão plataforma (b).
 
 ## Como funciona (abordagem 2)
 
@@ -123,7 +117,7 @@ Recomendo a 2. Ela dá trem com cara de trem sem quebrar a regra de escala. O ú
   - **`train_s`:** o `train` sem k períodos inteiros do meio. O k é escolhido para o comprimento ficar o mais perto de 11,4 unidades, que é a escala do `coach` (0,175 bloco por unidade), com w/l dentro dos 25% de 0,33, ou seja, entre uns 7,5 e 12 unidades. Com 11,4, o w/l é 0,27 (−19%) e a altura fica em 0,67 bloco.
   - **`train_flat`:** o `train_s` sem tudo que fica acima do piso.
   - **`linerun_cab`:** o `linerun` sem o baú, numa caixa acima do topo do chassi e atrás da cabine, e sem tudo que fica atrás do primeiro eixo de trás. O alvo é um w/l dentro de 25% de 0,63, ou seja, 4,1 a 6,9 unidades de comprimento. Se o primeiro eixo de trás cair fora dessa faixa, vale o eixo, e o desvio vai para o comentário da tabela.
-  - **`linerun_box`:** só se o dono escolher (b) ou (c) na pergunta 2. É o `linerun` sem a cabine e sem as rodas da frente.
+  - **`linerun_box`:** pela decisão do dono (baú em escala uniforme). É o `linerun` sem a cabine e sem as rodas da frente.
 - **Quando a conta não fecha:** se não houver período (o vagão não se repete), o derivado não é escrito. O resumo diz por quê, e a tabela usa a reserva. Nada é forçado.
 - **A pasta:** o formato do cache não muda, porque um derivado é um carro comum. A lista de nomes que o teste confere ganha os derivados, marcados como derivados.
 
@@ -136,10 +130,11 @@ Recomendo a 2. Ela dá trem com cara de trem sem quebrar a regra de escala. O ú
   - `61 train_flat or=flatbed`
   - `63` e `64 linerun_cab or=yankee`
   - `66 train_flat or=flatbed`
-  - `6`, `55` e `65`: conforme as perguntas 2 e 3.
+  - `55` e `65`: `linerun_box`, com `or=` o substituto de hoje.
+  - `6`: fica como hoje (`securica`), sem linha nova.
 
   Cada linha leva no comentário o w/l contra o do GTA 2, como as outras.
-- **Se o dono escolher (b) na pergunta 2:** o fator só de comprimento (`long=<f>`) entra em `g3c_fit` e vale só nas linhas que o usam. Sem ele, a escala continua uniforme em todas as linhas.
+- **Sem fator por eixo:** o dono não escolheu esticar o baú, então o fator só de comprimento (`long=<f>`) não entra em `g3c_fit`, e a escala continua uniforme em todas as linhas.
 
 ### No jogo
 
@@ -170,7 +165,7 @@ Testes de unidade rodam a cada etapa. A bateria pesada roda **uma vez, no fim do
   - fechar uma fatia, com os pontos andando ou caindo;
   - achar o período de uma malha que se repete, e o caso sem período, que não escreve o derivado;
   - a peça que some inteira.
-- **C:** `or=` e, se a pergunta 2 for (b), `long=`, lidos e aplicados. A tabela real lida sem erro, com todo nome na lista. A reserva entra quando o derivado falta.
+- **C:** `or=` lido e aplicado (sem `long=`, porque a escala é uniforme em todas as linhas). A tabela real lida sem erro, com todo nome na lista. A reserva entra quando o derivado falta.
 - **Conversão real** do disco do dono numa pasta temporária, nunca em `build-macos/bin` antes da instalação. O resumo mostra vértices, triângulos, caixa e w/l de cada derivado.
 - **Repetições:** caminhada, direção e uma rota que passa por trem e caminhão. Com "GTA III models" e "boxes", 0 ticks diferentes.
 - **`leaks`:** igual com a opção ligada e desligada.
@@ -184,7 +179,7 @@ Testes de unidade rodam a cada etapa. A bateria pesada roda **uma vez, no fim do
   Nenhuma costura visível no vagão encurtado, nenhum buraco mostrando o lado de dentro de uma malha, e o trem não atravessa o teto de túnel nem de ponte.
 - **Tudo compila,** GTA 1 incluído, e o `ctest` completo passa.
 
-## Decisões minhas (o dono pode vetar)
+## Decisões minhas (aceitas pelo dono)
 
 1. **Recortar, não esticar,** no trem e no cavalo. Só se tira geometria do disco, e a escala continua uniforme.
 2. **Só se tiram vãos inteiros** do período medido. Assim a junta é igual dos dois lados, inclusive por dentro do vagão. Sem período, o derivado não sai e fica a reserva.
@@ -194,7 +189,7 @@ Testes de unidade rodam a cada etapa. A bateria pesada roda **uma vez, no fim do
 6. **O cavalo (63, 64) é o `linerun` sem baú,** e não o `barracks` ou o `flatbed` sem carroceria, porque o `linerun` é o caminhão de cara mais "semi" do disco. A troca é por linha de tabela, se a captura mostrar melhor.
 7. **`or=` com o substituto de hoje em toda linha nova.** Uma pasta antiga nunca vira caixa.
 8. **Nenhuma leitura nova da memória do jogo e nenhuma opção nova.** Tudo segue "3D cars".
-9. **Até o dono responder as perguntas 2 e 3,** as chaves 55, 65 e 6 ficam como hoje.
+9. **Decisão do dono:** as chaves 55 e 65 usam o baú do `linerun` em escala uniforme, e a chave 6 fica como hoje.
 
 ## O que fica para o construtor
 

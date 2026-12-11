@@ -2,7 +2,7 @@
 
 Data: 11 de dezembro de 2026.
 
-Estado: rascunho, para o dono aprovar.
+Estado: aprovado pelo dono em 2026-12-11 (todas as recomendações).
 
 Esta é uma mudança pequena: um design curto.
 
@@ -58,9 +58,9 @@ O dono quer "tudo mais próximo do GTA 3". A pesquisa está em `.superpowers/sdd
 
 ## Abordagens consideradas
 
-- **(a) Manter o ladrilho do GTA 2 e só pôr um brilho para o céu** (Fresnel para a cor do céu, `g_sky`). É barato e usa dados que existem. Mas continua sendo a água do GTA 2.
-- **(b) A textura do GTA III, opaca, correndo, com a luz do GTA 2. Recomendada.** É a água do GTA III, só com dados que existem. O custo de GPU é igual ao de hoje.
-- **(c) A (b) com reflexo.** Há dois jeitos corretos, porque a água é um plano reto em z=1 e a normal é exata:
+- **(a) Manter o ladrilho do GTA 2 e só pôr um brilho para o céu** (não escolhida) (Fresnel para a cor do céu, `g_sky`). É barato e usa dados que existem. Mas continua sendo a água do GTA 2.
+- **(b) A textura do GTA III, opaca, correndo, com a luz do GTA 2. Escolhida pelo dono.** É a água do GTA III, só com dados que existem. O custo de GPU é igual ao de hoje.
+- **(c) A (b) com reflexo.** (não escolhida) Há dois jeitos corretos, porque a água é um plano reto em z=1 e a normal é exata:
   - **Espelho planar:** desenhar a cidade espelhada em z=1, em meia resolução. É exato, mas custa um segundo passe da cidade, que é a maior parte da GPU. Em 4K/120 já estamos em 113-114 fps.
   - **Reflexo de tela (SSR):** precisa de quatro coisas:
     - a profundidade guardada e legível (hoje `DontCare`, só alvo de desenho);
@@ -119,13 +119,13 @@ O construtor mostra tudo de uma vez, no fim:
 - `leaks` igual com e sem.
 - fps a 1080p e 4K com `--fps 120`, numa vista com bastante água: 3 rodadas alternadas.
 
-## Decisões minhas (o dono pode vetar)
+## Decisões minhas (aceitas pelo dono)
 
-1. **A abordagem (b), sem reflexo.**
+1. **A abordagem (b), sem reflexo.** Decisão do dono: nenhum reflexo, como no GTA III.
 2. **Água é só "z=0 e ladrilho animado".** É a água do jogo, pela especificação. O 608 dos telhados de ste e bil fica ladrilho, porque lá ninguém se afoga.
 3. **A escala é uma repetição de `water_old` por bloco.** São 128 texels por bloco, o dobro da densidade dos ladrilhos de 64. A velocidade é um ciclo a cada 8 s. As duas ficam em constantes nomeadas.
 4. **A água fica opaca,** porque não há fundo nos dados.
-5. **Opção nova, "3D water"**, separada de "3D effects", porque é a superfície da cidade e não um efeito.
+5. **Opção nova, "3D water"**, separada de "3D effects", porque é a superfície da cidade e não um efeito. Decisão do dono: opção nova "3D water", e não dentro de "3D effects".
 
 ## O que fica para o construtor
 
