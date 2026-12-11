@@ -78,6 +78,20 @@ Todas são sprites de tipo 8, quadro = BASE + deslocamento, com BASE = `MEM16(ME
 | sangue | `0xC0..0xC5` | nunca visto | L, e choca com a bala: `0xC5` é o quadro da bala ao nascer (H) |
 | clarão do tiro | nenhum | | L: o GTA 2 não tem partícula de clarão |
 
+> **Correção (11 de dezembro de 2026, depois da etapa 0).** Duas linhas desta tabela estavam erradas. O rastreio
+> `GTA2_3D_CHECK=shots` (achados 1, 2, 6 e 8 em `.superpowers/sdd/fx2-research/shots-findings.md`, conferidos na revisão
+> `.superpowers/sdd/2026-12-11-gta2-3d-shots-gta3/task-1-review.md`) mostrou:
+> - **`0xC6..0xC8` não é a bala:** é o **clarão do tiro do GTA 2**. Fica parado 3 ticks, a 0,304 bloco na frente de quem
+>   atira, um por tiro. O `0xC5` nunca é desenhado.
+> - **O GTA 2 tem, sim, partícula de clarão:** é essa mesma.
+> - **A bala em voo é um objeto de código** (sprite de tipo 4) de tipo 254 (metralhadoras) ou 265 (pistolas). Anda 0,1875
+>   bloco por tick e nasce no tick do clarão. A pistola dupla solta duas balas por clarão.
+> - **O sangue `0xC0..0xC5` nunca aparece:** caso (c).
+>
+> As decisões deste documento não mudam. O que muda nas etapas 2 e 4 está em "Resultado da etapa 0", logo abaixo, e no
+> plano revisto: o traço segue o objeto da bala, e o clarão do GTA III toma o lugar da partícula `c6..c8`, um por
+> partícula, nunca um por bala.
+
 - **A direção já existe.** O sprite tem o ângulo em `+0x00` e os cantos `corner[4][3]`, girados por ele. Hoje `fx_take` só guarda o comprimento das bordas (`gta2_view3d.m:1440-1441`) e joga a direção fora. Qual borda é o eixo longo da imagem é M, a confirmar na etapa 0.
 - **A mesma partícula de um tick para o outro** é o mesmo endereço de sprite (o rastreio do fogo já conta por endereço, `gta2_view3d.m:2653`). Isso dá o movimento de uma partícula sem ler nada novo. Que o endereço não troca no meio da vida é M.
 - **O que o 3D não lê:** quem atirou, quando uma pessoa é atingida, e o estado de recarga. A parte 0a das pessoas (`peds2`) nomeia os estados de queda e o número da arma.
