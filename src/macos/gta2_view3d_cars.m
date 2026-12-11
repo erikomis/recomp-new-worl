@@ -76,6 +76,7 @@
 #include "gta2_view3d_carfit.h"
 #include "gta2_view3d.h"
 #include "gta2_view3d_cars.h"
+#include "gta2_view3d_corona.h"
 #include "gta2_view3d_fx.h"
 #include "gta2_view3d_shadow.h"
 #include "gta2_view3d_shaders.metal.h"
@@ -779,6 +780,7 @@ void gta2_view3d_cars_exit(void) {
         cache_close();
         free(g_trans), g_trans = NULL;
         gta2_view3d_shadow_exit();
+        gta2_view3d_corona_exit();
         [g_pp_solid release], [g_pp_trans release], [g_ds_write release], [g_ds_test release], [g_smp release], [g_white release];
         g_pp_solid = g_pp_trans = nil, g_ds_write = g_ds_test = nil, g_smp = nil, g_white = nil, g_gpu = 0;
     } else {

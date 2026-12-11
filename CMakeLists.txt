@@ -161,6 +161,8 @@ if(APPLE)
             src/macos/gta2_view3d_carfit.c
             src/macos/gta2_view3d_shadow.c
             src/macos/gta2_view3d_shadow.m
+            src/macos/gta2_view3d_corona.c
+            src/macos/gta2_view3d_corona.m
             src/macos/gta2_view3d_cars.m
             src/macos/gta2_view3d_fx.m
             src/macos/gta2_view3d_peds.m
@@ -211,7 +213,7 @@ if(APPLE)
         # These files manage their own memory (no ARC).
         set_source_files_properties(${GTA2_HLE_METAL} src/macos/gta2_metal_present.m
             src/macos/gta2_present_hle.m src/macos/gta2_smaa.m src/macos/gta2_view3d.m src/macos/gta2_view3d_cars.m
-            src/macos/gta2_view3d_fx.m src/macos/gta2_view3d_peds.m src/macos/gta2_view3d_shadow.m src/macos/gta2_view3d_props.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
+            src/macos/gta2_view3d_fx.m src/macos/gta2_view3d_peds.m src/macos/gta2_view3d_shadow.m src/macos/gta2_view3d_props.m src/macos/gta2_view3d_corona.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
         # The GTA2 -> GTA III cars table beside the program (and its ini), where gta2_view3d_cars.m reads it.
         configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-cars.txt" COPYONLY)
         # The GTA2 -> GTA III peds table and the GTA III animation groups, beside the program likewise.
@@ -412,6 +414,13 @@ if(APPLE)
             target_link_options(gta2_view3d_shadow_test PRIVATE -fsanitize=address,undefined)
             target_link_libraries(gta2_view3d_shadow_test PRIVATE m)
             add_test(NAME gta2_view3d_shadow COMMAND gta2_view3d_shadow_test)
+            # The shared corona pass of GTA2's 3D view: the queue and the brightness rule. Pure C, under ASan/UBSan.
+            add_executable(gta2_view3d_corona_test tests/gta2_view3d_corona_test.c src/macos/gta2_view3d_corona.c)
+            target_include_directories(gta2_view3d_corona_test PRIVATE src/macos)
+            target_compile_options(gta2_view3d_corona_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_view3d_corona_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_view3d_corona_test PRIVATE m)
+            add_test(NAME gta2_view3d_corona COMMAND gta2_view3d_corona_test)
             # GTA2 in 3D's live camera target and widened render rectangle: pure C.
             add_executable(gta2_view3d_live_test tests/gta2_view3d_live_test.c src/macos/gta2_view3d_live.c src/macos/gta2_view3d_cam.c)
             target_include_directories(gta2_view3d_live_test PRIVATE src/macos)

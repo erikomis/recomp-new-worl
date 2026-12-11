@@ -385,4 +385,31 @@ V3D_MSL_U
 "    return float4(0, 0, 0, t.sample(s, in.uv).a * in.a * (1 - fog));\n"
 "}\n";
 
+/* The coronas (gta2_view3d_corona.m): an instance (v3d_corona_t, 32 bytes) a camera-facing quad of 4
+ * strip vertices, its half side the corona's size, moved toward the eye by that size (so the lamp's
+ * housing does not cut it). Buffer 0 the instances, 1 U, 2 the camera's right and up. The colour is
+ * rgb * intensity * the texture's, times one minus the city's fog at the corona's place; the pipeline
+ * blends ONE, ONE. */
+static const char *k_v3d_corona_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+V3D_MSL_U
+"struct CI { packed_float3 pos; float size; packed_float3 rgb; float intensity; };\n"
+"struct CO { float4 pos [[position]]; float2 uv; float3 col; float fog; };\n"
+"vertex CO v3d_corona_vs(uint vid [[vertex_id]], uint iid [[instance_id]], const device CI *ci [[buffer(0)]],\n"
+"                        constant U &u [[buffer(1)]], constant float4 *cam [[buffer(2)]]) {\n"
+"    CI c = ci[iid];\n"
+"    float2 k = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
+"    float3 p = float3(c.pos);\n"
+"    float3 toeye = u.eye.xyz - p;\n"
+"    float d = length(toeye);\n"
+"    float3 q = p + (d > 1e-4 ? toeye / d : float3(0)) * c.size + (cam[0].xyz * k.x + cam[1].xyz * k.y) * c.size;\n"
+"    CO o; o.pos = u.vp * float4(q, 1); o.uv = float2(k.x * 0.5 + 0.5, 0.5 - k.y * 0.5); o.col = float3(c.rgb) * c.intensity;\n"
+"    o.fog = u.fog.z > 0 ? saturate((d - u.fog.x) / (u.fog.y - u.fog.x)) : 0.0f;\n"
+"    return o;\n"
+"}\n"
+"fragment float4 v3d_corona_fs(CO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+"    return float4(in.col * t.sample(s, in.uv).rgb * (1 - in.fog), 1);\n"
+"}\n";
+
 #endif

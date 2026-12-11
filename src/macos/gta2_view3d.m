@@ -87,6 +87,7 @@
 #include "gta2_view3d_arrow.h"
 #include "gta2_view3d_cam.h"
 #include "gta2_view3d_carfit.h"
+#include "gta2_view3d_corona.h"
 #include "gta2_view3d_cars.h"
 #include "gta2_view3d_fx.h"
 #include "gta2_view3d_live.h"
@@ -2543,9 +2544,11 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     } else {
         v3d_uni_t u;
         uniforms(&u, vp, g_cam.eye, 1, 1);
+        gta2_view3d_corona_frame(e, &u, sizeof u, view, v3d_corona_bright_ambient(gta2_light_ambient()));   /* the props below can queue coronas */
         draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
         gta2_view3d_props_draw(e, g_cam.eye, &u, sizeof u, FOG_END);   /* the GTA III street props, after the city's faces */
         draw_sprites(e, view, g_cam.eye, &u, g_game_t);
+        gta2_view3d_corona_flush(e);                  /* additive, after the sprites */
         draw_arrows(e, vp, view, (float)color.width, (float)color.height, &u);
     }
     [e endEncoding];
