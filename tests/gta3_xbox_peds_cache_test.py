@@ -120,8 +120,8 @@ class Synthetic(unittest.TestCase):
     def test_pedclips_file(self):
         clips = peds.read_pedclips(PEDCLIPS.read_text())
         have = {c.lower() for c in clips}
-        for n in ("CAR_shuffle_RHS", "CAR_sit", "CAR_sitp", "handsCOWER", "Getup", "Getup_front", "FIGHTppunch",
-                  "FIGHTpunch"):
+        for n in ("CAR_shuffle_RHS", "CAR_sit", "CAR_sitp", "handsCOWER", "Getup", "Getup_front", "EV_dive",
+                  "FIGHTppunch", "FIGHTpunch"):
             self.assertIn(n.lower(), have)
         self.assertEqual(len(have), len(clips))
         self.assertEqual(clips[0], "CAR_open_LHS")

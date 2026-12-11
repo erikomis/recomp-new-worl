@@ -1,0 +1,252 @@
+/* The fall, death and get-up rules (gta2_peds3d_fall.c), on a synthetic 16-bone model and clips built here. argv[1]
+ * (optional) is a real peds cache folder: every model must find a FWD and a BACK fall, and the fixed clips must be
+ * there; the picks are printed. Run under ASan/UBSan by CMake. */
+#include "gta2_peds3d_fall.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+#define NEAR(a, b) (fabsf((a) - (b)) < 1e-5f)
+
+static const char *const bone_names[16] = {
+    "Swaist", "Supperlegr", "Slowerlegr", "Sfootr", "Supperlegl", "Slowerlegl", "Sfootl", "Smid",
+    "Storso", "Shead", "Supperarmr", "Slowerarmr", "SRhand", "Supperarml", "Slowerarml", "SLhand",
+};
+static const int bone_parent[16] = { -1, 0, 1, 2, 0, 4, 5, 0, 7, 8, 8, 10, 11, 8, 13, 14 };
+
+static g3p_model_t model;
+
+static void ident(float m[12])
+{
+    memset(m, 0, 12 * sizeof(float));
+    m[0] = m[5] = m[10] = 1.0f;
+}
+
+static void build_model(g3p_model_t *m, int with_smid)
+{
+    int i;
+    memset(m, 0, sizeof *m);
+    strcpy(m->name, "syn");
+    strcpy(m->group, "man");
+    m->nbones = 16;
+    for (i = 0; i < 16; i++) {
+        strcpy(m->bones[i].name, bone_names[i]);
+        if (!with_smid && i == 7) strcpy(m->bones[i].name, "Sother");
+        m->bones[i].parent = bone_parent[i];
+        ident(m->bones[i].local);
+        ident(m->bones[i].inv);
+    }
+}
+
+typedef struct {
+    g3p_anim_t a;
+    g3p_track_t tr[2];
+    g3p_key_t k[2][2];
+} clip_t;
+
+/* a clip of the root (identity) and one bone: its rotation about x by deg degrees, from the start to the end */
+static void make_clip(clip_t *c, const char *name, const char *bone, float deg0, float deg1)
+{
+    int i, j;
+    float deg[2] = { deg0, deg1 };
+    memset(c, 0, sizeof *c);
+    strcpy(c->a.name, name);
+    c->a.duration = 1.0f;
+    c->a.ntracks = 2;
+    c->a.tracks = c->tr;
+    strcpy(c->tr[0].bone, "Swaist");
+    strcpy(c->tr[1].bone, bone);
+    if (!strcmp(bone, "Swaist")) {                  /* the root itself turns: one track */
+        c->a.ntracks = 1;
+        strcpy(c->tr[0].bone, bone);
+    }
+    for (i = 0; i < 2; i++) {
+        c->tr[i].nkeys = 2;
+        c->tr[i].keys = c->k[i];
+        for (j = 0; j < 2; j++) {
+            float a = (i == 0 && c->a.ntracks == 2) ? 0.0f : deg[j] * 3.14159265f / 180.0f;
+            c->k[i][j].time = (float)j;
+            c->k[i][j].q[0] = sinf(a / 2);
+            c->k[i][j].q[3] = cosf(a / 2);
+        }
+    }
+}
+
+static void test_end_facing(void)
+{
+    static clip_t stand, down, up, side, rtest;
+    static g3p_model_t nosmid;
+    make_clip(&stand, "stand", "Smid", 0, 0);
+    make_clip(&down, "down", "Smid", 0, -90);
+    make_clip(&up, "up", "Smid", 0, 90);
+    make_clip(&side, "side", "Smid", 0, 20);
+    CHECK(g3pf_end_facing(&model, &stand.a, &down.a) == -1);
+    CHECK(g3pf_end_facing(&model, &stand.a, &up.a) == 1);
+    CHECK(g3pf_end_facing(&model, &stand.a, &stand.a) == 0);
+    CHECK(g3pf_end_facing(&model, &stand.a, &side.a) == 0);     /* 20 degrees: sin 0.34 is under 0.5 */
+    CHECK(g3pf_end_facing(NULL, &stand.a, &up.a) == 0);
+    CHECK(g3pf_end_facing(&model, NULL, &up.a) == 0);
+    CHECK(g3pf_end_facing(&model, &stand.a, NULL) == 0);
+    /* no Smid: the root stands in */
+    build_model(&nosmid, 0);
+    make_clip(&rtest, "rdown", "Swaist", 0, -90);
+    CHECK(g3pf_end_facing(&nosmid, &stand.a, &rtest.a) == -1);
+}
+
+static void test_pick(void)
+{
+    static clip_t stand, down, up;
+    const g3p_anim_t *c1[2], *c2[2], *c3[3];
+    make_clip(&stand, "stand", "Smid", 0, 0);
+    make_clip(&down, "down", "Smid", 0, -90);
+    make_clip(&up, "up", "Smid", 0, 90);
+    c1[0] = &up.a, c1[1] = &down.a;
+    CHECK(g3pf_pick(&model, &stand.a, -1, c1, 2) == &down.a);
+    CHECK(g3pf_pick(&model, &stand.a, 1, c1, 2) == &up.a);
+    c2[0] = &up.a, c2[1] = &up.a;
+    CHECK(g3pf_pick(&model, &stand.a, -1, c2, 2) == NULL);
+    c3[0] = NULL, c3[1] = &down.a, c3[2] = NULL;
+    CHECK(g3pf_pick(&model, &stand.a, -1, c3, 3) == &down.a);
+    CHECK(g3pf_pick(&model, &stand.a, 0, c3, 3) == NULL);
+}
+
+static void test_fall_table(void)
+{
+    static const struct {
+        int st, f, tk, per; uint32_t flags; int psub, prev_role, prev_done, slot_new;
+        int res, role; float phase; int mode;
+    } t[] = {
+        { 8, 2, 1, 3, 0, 17, -1, 0, 0,               G3PF_DRAW, G3PF_KNOCK, 0.58333333f, G3P_HOLD },
+        { 12, 4, 1, 2, 0, 24, -1, 0, 0,              G3PF_DRAW, G3PF_DIVE, 0.5f, G3P_HOLD },
+        { 12, 10, 0, 2, 0x1000000, 26, -1, 0, 0,     G3PF_DRAW, G3PF_COWER, -1.0f, G3P_LOOP },
+        { 12, 10, 0, 2, 0, 26, -1, 0, 0,             G3PF_DRAW, G3PF_COWER, -1.0f, G3P_LOOP },
+        { 12, 3, 0, 2, 0x1000000, 24, -1, 0, 0,      G3PF_DRAW, G3PF_COWER, -1.0f, G3P_LOOP },
+        { 12, 0, 0, 0, 0, 15, -1, 0, 0,              G3PF_DRAW, G3PF_DIVE, 0.0f, G3P_HOLD },
+        { 15, 0, 6, 0, 0, 22, -1, 0, 0,              G3PF_DRAW, G3PF_FWD, 0.54545455f, G3P_HOLD },
+        { 15, 7, 12, 0, 0, 22, -1, 0, 0,             G3PF_DRAW, G3PF_FWD, 1.0f, G3P_HOLD },
+        { 16, 3, 11, 0, 0, 15, -1, 0, 0,             G3PF_DRAW, G3PF_BACK, 1.0f, G3P_HOLD },
+        { 10, 3, 30, 0, 0, 25, G3PF_KNOCK, 1, 0,     G3PF_DRAW, G3PF_KNOCK, 1.0f, G3P_HOLD },
+        { 13, 7, 20, 0, 0, 22, G3PF_FWD, 1, 0,       G3PF_DRAW, G3PF_FWD, 1.0f, G3P_HOLD },
+        { 14, 0, 5, 0, 0, 15, G3PF_DIVE, 1, 0,       G3PF_DRAW, G3PF_DIVE, 1.0f, G3P_HOLD },
+        { 19, 7, 5, 0, 0, 15, G3PF_DIVE, 0, 0,       G3PF_DRAW, G3PF_FWD, 0.45454545f, G3P_HOLD },
+        { 20, 0, 40, 0, 0, 15, -1, 0, 1,             G3PF_DRAW, G3PF_BACK, 1.0f, G3P_HOLD },
+        { 21, 0, 3, 0, 0, 15, -1, 0, 0,              G3PF_DRAW, G3PF_FWD, 0.27272727f, G3P_HOLD },
+        { 10, 0, 3, 0, 0, 15, -1, 0, 0,              G3PF_DRAW, G3PF_KNOCK, 0.27272727f, G3P_HOLD },
+        { 11, 0, 3, 0, 0, 0, -1, 0, 0,               G3PF_HOLD_LAST, -1, 0, 0 },
+        { 17, 0, 3, 0, 0, 0, -1, 0, 0,               G3PF_HOLD_LAST, -1, 0, 0 },
+        { 18, 0, 3, 0, 0, 0, -1, 0, 0,               G3PF_HOLD_LAST, -1, 0, 0 },
+        { 22, 0, 3, 0, 0, 0, -1, 0, 0,               G3PF_HOLD_LAST, -1, 0, 0 },
+        { -1, 0, 3, 0, 0, 0, -1, 0, 0,               G3PF_HOLD_LAST, -1, 0, 0 },
+        { 0, 0, 3, 0, 0, 0, -1, 0, 0,                G3PF_NOT_MINE, -1, 0, 0 },
+        { 2, 0, 3, 0, 0, 0, -1, 0, 0,                G3PF_NOT_MINE, -1, 0, 0 },
+        { 3, 0, 3, 0, 0, 0, -1, 0, 0,                G3PF_NOT_MINE, -1, 0, 0 },
+        { 4, 0, 3, 0, 0, 0, -1, 0, 0,                G3PF_NOT_MINE, -1, 0, 0 },
+        { 5, 0, 3, 0, 0, 0, -1, 0, 0,                G3PF_NOT_MINE, -1, 0, 0 },
+        { 6, 0, 3, 0, 0, 0, -1, 0, 0,                G3PF_NOT_MINE, -1, 0, 0 },
+        { 7, 0, 3, 0, 0, 0, -1, 0, 0,                G3PF_NOT_MINE, -1, 0, 0 },
+        { 9, 0, 3, 0, 0, 0, -1, 0, 0,                G3PF_NOT_MINE, -1, 0, 0 },
+    };
+    size_t i;
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        g3pf_in_t in;
+        g3pf_out_t out;
+        int r;
+        in.st = t[i].st, in.f = t[i].f, in.tk = t[i].tk, in.per = t[i].per, in.flags = t[i].flags;
+        in.psub = t[i].psub, in.prev_role = t[i].prev_role, in.prev_done = t[i].prev_done;
+        in.slot_new = t[i].slot_new;
+        r = g3pf_action(&in, &out);
+        if (r != t[i].res || (r == G3PF_DRAW && (out.role != t[i].role || !NEAR(out.phase, t[i].phase)
+                                                 || out.mode != t[i].mode))) {
+            printf("FAIL row %zu (st %d): got %d role %d phase %f mode %d\n", i, t[i].st, r, out.role, out.phase,
+                   out.mode);
+            failures++;
+        }
+        if (r != G3PF_DRAW) CHECK(out.role == -1);
+    }
+    CHECK(g3pf_action(NULL, NULL) == G3PF_NOT_MINE);
+}
+
+static void test_dead(void)
+{
+    CHECK(g3pf_dead(9, 0) == 1);
+    CHECK(g3pf_dead(9, 50) == 0);
+    CHECK(g3pf_dead(8, 0) == 0);
+}
+
+static void test_getup(void)
+{
+    CHECK(g3pf_getup_role(-1) == G3PF_GETUP_FRONT);
+    CHECK(g3pf_getup_role(1) == G3PF_GETUP);
+    CHECK(g3pf_getup_role(0) == G3PF_GETUP);
+    CHECK(NEAR(G3PF_GETUP_S, 0.5f));
+    CHECK(!strcmp(g3pf_role_clip(G3PF_KNOCK), "KD_front"));
+    CHECK(!strcmp(g3pf_role_clip(G3PF_DIVE), "EV_dive"));
+    CHECK(!strcmp(g3pf_role_clip(G3PF_COWER), "handsCOWER"));
+    CHECK(!strcmp(g3pf_role_clip(G3PF_GETUP), "Getup"));
+    CHECK(!strcmp(g3pf_role_clip(G3PF_GETUP_FRONT), "Getup_front"));
+    CHECK(g3pf_role_clip(G3PF_FWD) == NULL && g3pf_role_clip(G3PF_BACK) == NULL && g3pf_role_clip(99) == NULL);
+    CHECK(g3pf_fwd_ncand == 4 && !strcmp(g3pf_fwd_cand[0], "KO_shot_front") && !strcmp(g3pf_fwd_cand[3], "FALL_collapse"));
+    CHECK(g3pf_back_ncand == 4 && !strcmp(g3pf_back_cand[2], "KD_front") && !strcmp(g3pf_back_cand[3], "KO_skid_back"));
+}
+
+/* ---- the real cache (optional) ---- */
+
+static const g3p_anim_t *find(const g3p_cache_t *c, const char *name) { return g3p_anim(c, name); }
+
+static void test_real_fall_roles(const char *dir)
+{
+    g3p_cache_t c;
+    char why[256], probe[1100], seen[64][160];
+    struct stat st;
+    uint32_t i, nseen = 0;
+    int r, k;
+    snprintf(probe, sizeof probe, "%s/index.txt", dir);
+    if (stat(probe, &st)) { printf("gta2_peds3d_fall: no real cache at %s, skipped\n", dir); return; }
+    if (g3p_open(&c, dir, why, sizeof why)) { printf("FAIL real cache: %s\n", why); failures++; return; }
+    for (r = 0; r < G3PF_ROLES; r++) {
+        const char *n = g3pf_role_clip(r);
+        if (n && !find(&c, n)) { printf("FAIL the cache has no clip %s\n", n); failures++; }
+    }
+    {
+        const g3p_anim_t *stand = find(&c, "idle_stance");
+        if (!stand) { printf("FAIL the cache has no idle_stance\n"); failures++; g3p_close(&c); return; }
+        for (i = 0; i < c.nmodels; i++) {
+            const g3p_model_t *m = &c.models[i];
+            const g3p_anim_t *fc[8], *bc[8], *fwd, *back;
+            char line[160];
+            int kf = g3pf_fwd_ncand, kb = g3pf_back_ncand, j;
+            for (j = 0; j < kf; j++) fc[j] = find(&c, g3pf_fwd_cand[j]);
+            for (j = 0; j < kb; j++) bc[j] = find(&c, g3pf_back_cand[j]);
+            fwd = g3pf_pick(m, stand, -1, fc, kf);
+            back = g3pf_pick(m, stand, 1, bc, kb);
+            if (!fwd || !back) { printf("FAIL %s: FWD %s BACK %s\n", m->name, fwd ? "ok" : "none", back ? "ok" : "none"); failures++; }
+            snprintf(line, sizeof line, "FWD %s BACK %s | KNOCK %d DIVE %d COWER %d", fwd ? fwd->name : "-",
+                     back ? back->name : "-", g3pf_end_facing(m, stand, find(&c, "KD_front")),
+                     g3pf_end_facing(m, stand, find(&c, "EV_dive")), g3pf_end_facing(m, stand, find(&c, "handsCOWER")));
+            for (k = 0; k < (int)nseen; k++) if (!strcmp(seen[k], line)) break;
+            if (k == (int)nseen && nseen < 64) { strcpy(seen[nseen++], line); printf("gta2_peds3d_fall: %s: %s\n", m->name, line); }
+        }
+        printf("gta2_peds3d_fall: real cache: %u models, %u distinct results\n", c.nmodels, nseen);
+    }
+    g3p_close(&c);
+}
+
+int main(int argc, char **argv)
+{
+    build_model(&model, 1);
+    test_end_facing();
+    test_pick();
+    test_fall_table();
+    test_dead();
+    test_getup();
+    if (argc > 1) test_real_fall_roles(argv[1]);
+    if (failures) { printf("%d failure(s)\n", failures); return 1; }
+    printf("gta2_peds3d_fall: ok\n");
+    return 0;
+}

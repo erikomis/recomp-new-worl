@@ -36,6 +36,7 @@ KO_skid_back
 Getup
 Getup_front
 handsCOWER
+EV_dive
 
 # part C: combat
 FIGHTppunch
