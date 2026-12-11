@@ -31,6 +31,19 @@
  *    far first;
  *  - a car fading out at the view's edge is cut by an ordered dither in its
  *    solid parts, and its see-through ones take the fade's alpha;
+ *  - its damage, as GTA2 says it this frame (never latched: a car object
+ *    reused for a new car starts intact): the state g3c_car_state gives
+ *    from car+0x74 and car+0x8C picks the dented ("_dam") parts of a v2
+ *    cache by g3c_part_drawn (smoking: the bonnet and front bumper; burning
+ *    and blown up: every part that has one), and a blown-up car (from the
+ *    explosion on, 0x7D01, the spec's decision 1) or a wreck the game places
+ *    (the table's burnt) is drawn charred, as GTA III draws a wreck: the
+ *    paint near black, the textures darkened, no env map, the prelight
+ *    halved (CHAR_*; tuned by eye against GTA III);
+ *  - a smoking, burning or wrecked car gives off GTA III's engine smoke and
+ *    fire at its model's engine point (gta2_view3d_fx.h), the wreck only
+ *    once GTA2 lights its own fire (car+0xA9, the countdown to the wreck's
+ *    sprite, back at 0): none during the explosion, as in GTA2;
  *  - no lights: GTA III's coronas would need the car's lights or siren
  *    state, and none was found readable (said once; see the report of
  *    Task 6: the car's delta mask at [car+8], which sub_0044B0C0 compares at
@@ -61,9 +74,11 @@
 #include "gta2_view3d_carfit.h"
 #include "gta2_view3d.h"
 #include "gta2_view3d_cars.h"
+#include "gta2_view3d_fx.h"
 #include "gta2_view3d_shaders.metal.h"
 
 int gta_menu_gta2_cars3d(void);                                   /* gta_menu.c: 1 GTA III models, 0 boxes */
+int gta_menu_gta2_fx3d(void);                                     /* ...1 GTA III effects (which take their textures from this cache) */
 const char *gta_menu_gta2_cars3d_dir(char *buf, size_t n);        /* ...the cache folder */
 const char *gta_menu_gta2_dir(char *buf, size_t n);               /* ...the ini's folder */
 
@@ -74,6 +89,12 @@ const char *gta_menu_gta2_dir(char *buf, size_t n);               /* ...the ini'
 #define KEYS 512                                     /* keys with their model looked up once (models are bytes; the fallback is 256+) */
 #define MAX_EXTRAS 16                                /* extraN parts kept a model (GTA III's have up to 6) */
 #define MAX_TRANS 4096                               /* see-through draws a frame */
+/* A burnt car (GTA III's wreck, by eye against it): the paint (both colours) this near black, the
+ * textures and the untextured materials times CHAR_TEX, the prelight times CHAR_PRE, no env map. */
+#define CHAR_PAINT (12.0f / 255.0f)
+#define CHAR_TEX 0.22f
+#define CHAR_PRE 0.5f
+#define ENGINE_LIFT 0.06f                            /* blocks over the engine point: the particles start at the bonnet, not in it */
 
 typedef struct {
     uint32_t first, count;                           /* in the model's index buffer */
@@ -120,7 +141,7 @@ static size_t g_ulen;
 static float g_camx[4], g_camy[4];
 static double g_game_t;
 static const v3d_dmap_t *g_map;
-typedef struct { float d; int gm; float m[16]; float col[2][4]; float shade[4]; uint32_t first; } trans_t;
+typedef struct { float d; int gm; float m[16]; float col[2][4]; float shade[4]; uint32_t first; int charred; } trans_t;
 static trans_t *g_trans;
 static int g_ntrans, g_trans_lost, g_trans_next, g_trans_sorted;   /* the queue, and how far gta2_view3d_cars_glass drew it */
 
@@ -195,8 +216,8 @@ static void cache_open(void) {
 
 void gta2_view3d_cars_start(void) {
     if (!g_gta2_3d_want) return;                     /* read at the first 3D frame, if F9 turns the view on */
-    if (gta_menu_gta2_cars3d()) cache_open();
-    else fprintf(stderr, "[3d] cars: boxes (the option: [game] cars3d=boxes)\n");
+    if (gta_menu_gta2_cars3d() || gta_menu_gta2_fx3d()) cache_open();
+    if (!gta_menu_gta2_cars3d()) fprintf(stderr, "[3d] cars: boxes (the option: [game] cars3d=boxes)\n");
     g_want_said = gta_menu_gta2_cars3d();
 }
 
@@ -335,8 +356,8 @@ static int model_make(id<MTLDevice> dev, int mi) {
             v[ov + k] = o;
         }
         for (uint32_t k = 0; k < pt->nidx; k++) ix[oi + k] = (uint32_t)ov + pt->idx[k];
-        /* a dented part (v2 caches) is not drawn: the dents are for a later feature */
-        for (uint32_t s = 0; s < (pt->dam ? 0 : pt->nsub); s++) {
+        /* every part, the dented ones (v2) too: which are drawn is the car's state's (g3c_part_drawn) */
+        for (uint32_t s = 0; s < pt->nsub; s++) {
             const g3c_sub_t *sb = &pt->subs[s];
             item_t *it = &g->items[g->nitems++];
             it->first = (uint32_t)oi + sb->first, it->count = sb->count, it->tex = sb->tex, it->part = (int16_t)p;
@@ -403,16 +424,20 @@ static void cd_base(cd_t *d, const float m[16], const float shade[4], int dither
     float s[3] = { -0.4f, -0.3f, 0.85f }, l = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
     d->sun[0] = s[0] / l, d->sun[1] = s[1] / l, d->sun[2] = s[2] / l, d->sun[3] = 0;
     memcpy(d->camx, g_camx, sizeof d->camx), memcpy(d->camy, g_camy, sizeof d->camy);
-    d->misc[0] = dither ? 1.0f : 0.0f, d->misc[1] = d->misc[2] = d->misc[3] = 0;
+    d->misc[0] = dither ? 1.0f : 0.0f, d->misc[1] = d->misc[2] = d->misc[3] = 1.0f;
 }
 
 static void draw_item(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, const gmodel_t *g, const item_t *it, cd_t *d,
-                      const float col[2][4]) {
-    const float *c = it->paint == 1 ? col[0] : it->paint == 2 ? col[1] : it->rgba;
+                      const float col[2][4], int charred) {
+    static const float burnt[4] = { CHAR_PAINT, CHAR_PAINT, CHAR_PAINT, 1 };
+    int paint = it->paint == 1 || it->paint == 2;
+    const float *c = paint ? (charred ? burnt : col[it->paint - 1]) : it->rgba;
     d->col[0] = c[0], d->col[1] = c[1], d->col[2] = c[2], d->col[3] = it->rgba[3];
     id<MTLTexture> t = it->tex != G3C_NO_TEXTURE ? texture(dev, it->tex) : nil;
     d->light[0] = AMBIENT, d->light[1] = SUN, d->light[2] = t ? 1.0f : 0.0f;
-    id<MTLTexture> env = it->env && g_env >= 0 ? texture(dev, (uint32_t)g_env) : nil;
+    d->misc[1] = charred ? CHAR_TEX : 1.0f, d->misc[2] = charred ? CHAR_PRE : 1.0f;
+    d->misc[3] = charred && !paint ? CHAR_TEX : 1.0f;   /* an untextured paint is CHAR_PAINT already */
+    id<MTLTexture> env = it->env && g_env >= 0 && !charred ? texture(dev, (uint32_t)g_env) : nil;
     d->light[3] = env ? ENV_STRENGTH : 0.0f;
     [e setVertexBytes:d length:sizeof *d atIndex:2];
     [e setFragmentBytes:d length:sizeof *d atIndex:1];
@@ -431,26 +456,28 @@ static void bind_frame(id<MTLRenderCommandEncoder> e, int trans) {
     [e setFragmentSamplerState:g_smp atIndex:0];
 }
 
-/* A model's solid items (or all, see-through ones queued), extras but the chosen one left out. */
+/* A model's solid items (or all, see-through ones queued), extras but the chosen one left out, and of a
+ * part and its dented pair the one the car's state takes (g3c_part_drawn). */
 static void draw_model(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, int mi, const float m[16], const float col[2][4],
-                       const float shade[4], int extra_part, float dist) {
+                       const float shade[4], int extra_part, float dist, int state, int charred) {
     gmodel_t *g = &g_gm[mi];
+    const g3c_model_t *md = &g_c.models[mi];
     cd_t d;
     cd_base(&d, m, shade, shade[3] < 0.999f);
     [e setVertexBuffer:g->vb offset:0 atIndex:0];
     for (int i = 0; i < g->nitems; i++) {
         const item_t *it = &g->items[i];
-        int skip = 0;
+        int skip = !g3c_part_drawn(md, (uint32_t)it->part, state);
         for (int k = 0; k < g->nextra; k++) skip |= g->extra[k] == it->part && it->part != extra_part;
         if (skip) continue;
         if (it->trans) {
             if (g_ntrans == MAX_TRANS) { g_trans_lost++; continue; }
             trans_t *q = &g_trans[g_ntrans++];
             q->d = dist, q->gm = mi, memcpy(q->m, m, sizeof q->m), memcpy(q->col, col, sizeof q->col);
-            memcpy(q->shade, shade, sizeof q->shade), q->first = (uint32_t)i;
+            memcpy(q->shade, shade, sizeof q->shade), q->first = (uint32_t)i, q->charred = charred;
             continue;
         }
-        draw_item(e, dev, g, it, &d, col);
+        draw_item(e, dev, g, it, &d, col, charred);
     }
 }
 
@@ -459,18 +486,19 @@ int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_
     g_frame_ok = 0, g_ntrans = 0, g_trans_next = 0, g_trans_sorted = 0;
     if (g_exit) return 0;
     if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
-    int want = gta_menu_gta2_cars3d();
+    int want = gta_menu_gta2_cars3d(), fx = gta_menu_gta2_fx3d();
     if (want != g_want_said) {
         fprintf(stderr, "[3d] cars: %s (the option)\n", want ? "GTA III models" : "boxes");
         g_want_said = want;
         if (!want) g_failed = 0;                     /* turned on again later: tried again */
     }
-    if (!want) {
+    if (!want && !fx) {                              /* the effects take their textures from the cache too */
         if (g_open) cache_close(), fprintf(stderr, "[3d] cars: the GTA III models freed\n");
+        g_failed = 0;
         return 0;
     }
     if (!g_open && !g_failed) cache_open();
-    if (!g_open) return 0;
+    if (!g_open || !want) return 0;                  /* boxes: the cache kept for the effects alone */
     id<MTLDevice> dev = enc.device;
     if (gpu_init(dev) != 0) return 0;
     if (!g_trans && !(g_trans = malloc(sizeof *g_trans * MAX_TRANS))) return 0;
@@ -563,7 +591,16 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     const float *eye = (const float *)(const void *)(g_u + 64);   /* U.eye, after the 4x4 */
     float dist = hypotf(hypotf(pl.centre[0] - eye[0], pl.centre[1] - eye[1]), pl.centre[2] - eye[2]);
     int extra = g->nextra ? g->extra[v3d_car_extra(car->car, g->nextra)] : -1;
-    draw_model(e, dev, mi, mat, col, shade, extra, dist);
+    int state = g3c_car_state(car->damage, car->stage), charred = g3c_charred(state, en && en->burnt);
+    draw_model(e, dev, mi, mat, col, shade, extra, dist, state, charred);
+    if (state != G3C_INTACT && (state != G3C_WRECKED || car->wreck_countdown == 0)) {
+        /* the engine point (v2's; else, a v1 cache, the converter's bbox rule), into the world by the car's matrix */
+        float ep[3] = { 0, 0.75f * m->bbox_max[1], 0.6f * m->bbox_max[2] }, w[3];
+        if (m->has_engine) memcpy(ep, m->engine, sizeof ep);
+        for (int r = 0; r < 3; r++) w[r] = mat[r] * ep[0] + mat[4 + r] * ep[1] + mat[8 + r] * ep[2] + mat[12 + r];
+        w[2] += ENGINE_LIFT;
+        gta2_view3d_fx_engine(car->car, state, w);
+    }
 
     if (wg) {
         v3d_motion_t *mo = v3d_motion_note(&g_motion, car->car, pl.centre, yaw, g_game_t, wr * s);
@@ -576,7 +613,7 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
             /* GTA III turns the left wheels half a turn to face out; turning right is clockwise from above (-z) */
             wheel_local(m->wheels[k].pos, (front ? -steer : 0) + (left ? PI_F : 0), left ? spin : -spin, m->wheel_scale, wg->centre, w);
             mul(mat, w, wm);
-            draw_model(e, dev, g->wheel, wm, col, shade, -1, dist);
+            draw_model(e, dev, g->wheel, wm, col, shade, -1, dist, state, charred);
         }
     }
     g_n_model++;
@@ -601,7 +638,7 @@ int gta2_view3d_cars_glass(id<MTLRenderCommandEncoder> e, float d) {
         if (bound != q->gm) [e setVertexBuffer:g->vb offset:0 atIndex:0], bound = q->gm;
         cd_t c;
         cd_base(&c, q->m, q->shade, 0);
-        draw_item(e, dev, g, &g->items[q->first], &c, q->col);
+        draw_item(e, dev, g, &g->items[q->first], &c, q->col, q->charred);
     }
     return n;
 }
@@ -620,6 +657,9 @@ void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
             g_n_nogpu / f, g_n_nokey / f, g_trans_lost ? "; see-through parts left out (too many)" : "");
     g_rep_t0 = t, g_rep_frames = g_n_model = g_n_none = g_n_noentry = g_n_missing = g_n_nogpu = g_n_nokey = 0, g_trans_lost = 0;
 }
+
+const g3c_cache_t *gta2_view3d_cars_cache(void) { return g_open && !g_exit ? &g_c : NULL; }
+id<MTLTexture> gta2_view3d_cars_texture(id<MTLDevice> dev, uint32_t i) { return g_open && !g_exit ? texture(dev, i) : nil; }
 
 void gta2_view3d_cars_exit(void) {
     g_exit = 1;

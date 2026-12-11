@@ -88,6 +88,7 @@
 #include "gta2_view3d_cam.h"
 #include "gta2_view3d_carfit.h"
 #include "gta2_view3d_cars.h"
+#include "gta2_view3d_fx.h"
 #include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
 #include "gta2_view3d_shaders.metal.h"
@@ -121,7 +122,7 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  uint16_t atlas_rect[4]; float uv[4][2]; uint32_t flags; float shade[4]; int blend;
                  float corner[4][3]; float part[4]; uint16_t over_rect[4]; float over_uv[4][2]; float over_shade[4];
                  uint32_t car; int key; uint8_t roof[3], roof_ok;
-                 int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage;
+                 int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage, car_a9;
                  uint32_t ped, owner; int anim_state, ped_set; int remap; float ped_pos[3];   /* a ped's: see ped_read */
                } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
@@ -161,9 +162,11 @@ enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
  * (a particle: smoke, fire, explosion) frame less the particles' first frame
  * BASE, -1 for any other sprite or a frame under BASE; flame, a type 4
  * sprite drawn from code object 0xC5's frames (the flames on a burning ped
- * or car); a car's car_damage, the word at car+0x74 (0..32000, 0x7D01 blown
- * up) and car_stage, the byte at car+0x8C (3 smoking, 4 on fire), both 0 when
- * the car could not be read. */
+ * or car): 1 + its frame within them, 0 for any other; a car's car_damage,
+ * the word at car+0x74 (0..32000, 0x7D01 blown up), car_stage, the byte at
+ * car+0x8C (3 smoking, 4 on fire), and car_a9, the byte at car+0xA9 (the
+ * countdown to the wreck's sprite: 50 at the explosion, 0 once GTA2 lights
+ * the wreck's fire), all 0 when the car could not be read. */
 #define V3D_MIRRORED 1u
 #define V3D_KEYED 2u
 #define V3D_OVERLAID 4u
@@ -1352,6 +1355,7 @@ static uint64_t g_fade_n;                            /* sprites drawn faded, for
  * INVSRCALPHA, far first) with its vertex alpha times the fade; an additive
  * one has its colour times the fade. Gone at 0. */
 static float g_fade[MAX_SPRITES];
+static float g_shade0[MAX_SPRITES][3];               /* each sprite's light before the fade (the effects' smoke takes it) */
 static void fade_sprites(const float eye[3]) {
     float fx = g_cam.look[0] - eye[0], fy = g_cam.look[1] - eye[1];
     if (hypotf(fx, fy) < 1e-3f) fx = sinf(g_cam.yaw), fy = -cosf(g_cam.yaw);   /* looking straight down */
@@ -1360,6 +1364,7 @@ static void fade_sprites(const float eye[3]) {
         v3d_sprite_t *s = &g_spr[i];
         float a = g_draw_rect_ok ? v3d_fade_alpha(g_draw_rect, s->pos[0], s->pos[1], fx, fy, FADE_BAND) : 1.0f;
         g_fade[i] = a;
+        memcpy(g_shade0[i], s->shade, sizeof g_shade0[i]);
         if (a >= 1.0f) continue;
         n++;
         int alpha_blend = !s->blend || s->blend == (5 | 6 << 8);
@@ -1377,6 +1382,7 @@ static int car_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s) {
     for (int k = 0; k < 3; k++) c.shade[k] = s->shade[k];
     c.alpha = s->blend == (5 | 6 << 8) ? s->shade[3] : 1.0f;
     memcpy(c.roof, s->roof, sizeof c.roof), c.roof_ok = s->roof_ok;
+    c.damage = s->car_damage, c.stage = s->car_stage, c.wreck_countdown = s->car_a9;
     return gta2_view3d_cars_draw(e, &c);
 }
 /* The sprite pass's encoder state (again after the cars' see-through parts, which set their own). */
@@ -1387,6 +1393,23 @@ static void spr_bind(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, const v3d_
     [e setFragmentBytes:u length:sizeof *u atIndex:0];
     [e setFragmentTexture:g_atlas atIndex:0];
     [e setFragmentSamplerState:g_smp[g_spr_bilinear != 0][0] atIndex:0];
+}
+/* The effects' time (gta2_view3d_fx.h): the game's, from the level's start (or the view's), so that a float
+ * keeps its resolution however long the game has run; g_fx_reset when the level or the view starts anew. */
+static double g_fx_t0;
+static int g_fx_reset = 1;
+/* A sprite the effects may take: a particle frame (type 8) or a burning ped's flame, with its size as the game draws it. */
+static int fx_take(const v3d_sprite_t *s, int i, const float eye[3]) {
+    v3d_fx_sprite_t f;
+    f.rel = s->fx_rel, f.flame = s->flame;
+    memcpy(f.pos, s->pos, sizeof f.pos);
+    f.w = hypotf(s->corner[1][0] - s->corner[0][0], s->corner[1][1] - s->corner[0][1]);   /* the image's top edge, */
+    f.h = hypotf(s->corner[3][0] - s->corner[0][0], s->corner[3][1] - s->corner[0][1]);   /* its left: as the game draws it */
+    f.px_w = (float)s->atlas_rect[2], f.px_h = (float)s->atlas_rect[3];
+    memcpy(f.shade, g_shade0[i], sizeof f.shade);
+    f.fade = g_fade[i];
+    f.d = hypotf(hypotf(s->pos[0] - eye[0], s->pos[1] - eye[1]), s->pos[2] - eye[2]);
+    return gta2_view3d_fx_sprite(&f);
 }
 static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], const float eye[3], const v3d_uni_t *u, double game_t) {
     if (!g_nspr || !g_atlas) return;
@@ -1401,7 +1424,14 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     static uint8_t model[MAX_SPRITES];
     memset(model, 0, sizeof model);
     int cars = gta2_view3d_cars_frame(e, u, sizeof *u, view, game_t, g_map_live ? &g_map : NULL);
+    /* GTA III's smoke, fire and explosions (gta2_view3d_fx.h): its time and pool before the cars give off theirs */
+    int reset = g_fx_reset;
+    if (reset) g_fx_t0 = game_t, g_fx_reset = 0;
+    int fx = gta2_view3d_fx_frame(e, u, sizeof *u, view, (float)(game_t - g_fx_t0), reset);
     if (cars) for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_CAR) model[i] = (uint8_t)car_model(e, &g_spr[i]);
+    if (fx)
+        for (int i = 0; i < g_nspr; i++)
+            if (!model[i] && (g_spr[i].fx_rel >= 0 || g_spr[i].flame)) model[i] = (uint8_t)fx_take(&g_spr[i], i, eye);
     id<MTLBuffer> vb = nil;
     int ncar = 0;
     for (int i = 0; i < g_nspr; i++) ncar += g_spr[i].kind == K_CAR;
@@ -1453,11 +1483,13 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         id<MTLRenderPipelineState> bp = spr_blend_pp(g_spr[far[k].i].blend);
         if (!bp) continue;
         if (cars && gta2_view3d_cars_glass(e, far[k].d)) spr_bind(e, vb, u), [e setDepthStencilState:g_ds_test];   /* farther glass first */
+        if (fx && gta2_view3d_fx_draw(e, far[k].d)) spr_bind(e, vb, u), [e setDepthStencilState:g_ds_test];      /* ...and effects */
         [e setRenderPipelineState:bp];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)start[k] vertexCount:(NSUInteger)(start[k + 1] - start[k])];
     }
 cars_end:
-    if (cars) gta2_view3d_cars_end(e);                /* the nearest see-through car parts, after every blended sprite */
+    if (fx) gta2_view3d_fx_end(e);                    /* the nearest effects, after every blended sprite */
+    if (cars) gta2_view3d_cars_end(e);                /* the nearest see-through car parts, likewise */
     [vb release];
 }
 
@@ -2471,6 +2503,7 @@ static void city_free(void) {
     memset(&g_cam, 0, sizeof g_cam), g_cam_t = -1;
     memset(&g_speed, 0, sizeof g_speed), g_src = -1;
     free(g_sv), g_sv = NULL, g_sv_cap = 0;
+    g_fx_reset = 1;                                  /* the view again later: the effects' time and pool anew */
 }
 
 /* ---- the fire: what a sprite tells of smoke, fire and explosions (reads only) ----
@@ -2506,6 +2539,7 @@ static void fx_level_update(void) {
     if (guest_read(OBJMGR_VA, &mgr, 4)) mgr = 0;
     uint32_t key[3] = { mgr, g_dmap_va, (uint32_t)g_level };
     if (g_fx_base > 0 && !memcmp(key, g_fx_key, sizeof key)) return;
+    if (memcmp(key, g_fx_key, sizeof key)) g_fx_reset = 1;   /* a level anew: the effects' time and pool too */
     memcpy(g_fx_key, key, sizeof key);
     g_fx_base = -1, g_flame0 = -1, g_flame_n = 0;
     uint16_t base = 0;
@@ -2518,6 +2552,9 @@ static void fx_level_update(void) {
     if (!guest_read(mgr + OBJ_INFO_OFF + FLAME_KIND * 4, &info, 4) && info && !guest_read(info + 0x1E, &f0, 2) &&
         !guest_read(info + 0x6C, &n, 1))
         n_ok = n >= 1 && n <= 64, g_flame0 = f0, g_flame_n = n_ok ? n : 8;
+    char lname[64];
+    fprintf(stderr, "[3d] fx: %s: the particles' frames from BASE %d, a burning ped's flames %d..%d\n", level_name(lname, sizeof lname),
+            g_fx_base, g_flame0, g_flame0 + g_flame_n - 1);
     if (fire_on()) {
         char name[64];
         fprintf(stderr, "[3d] fire: %s: BASE %d (particles' first code-object frame), flames (kind 0xC5) frames %d..%d (%s)\n",
@@ -2553,17 +2590,17 @@ static uint32_t g_fire_t0, g_fire_t5;
 
 /* At a sprite's call: its fire fields (always), and with the check on, the frame's note of it. */
 static void fx_read(uint32_t spr, uint32_t type, v3d_sprite_t *s) {
-    s->fx_rel = -1, s->flame = 0, s->car_damage = 0, s->car_stage = 0;
+    s->fx_rel = -1, s->flame = 0, s->car_damage = 0, s->car_stage = 0, s->car_a9 = 0;
     uint8_t a9 = 0;
     if (type == 8 || type == 4) {
         int f = MEM16(spr + 0x22);
         if (type == 8 && g_fx_base > 0 && f >= g_fx_base) s->fx_rel = f - g_fx_base;
         if (type == 8 && g_fx_base > 0 && f < g_fx_base) g_fp_under++;
-        if (type == 4 && g_flame0 >= 0 && f >= g_flame0 && f < g_flame0 + g_flame_n) s->flame = 1;
+        if (type == 4 && g_flame0 >= 0 && f >= g_flame0 && f < g_flame0 + g_flame_n) s->flame = (uint8_t)(1 + f - g_flame0);
     } else if (type == 2 && s->car) {
         uint8_t c[0xAA - 0x74];                      /* car+0x74 .. car+0xA9 in one read */
         if (!guest_read(s->car + 0x74, c, sizeof c))
-            s->car_damage = (uint16_t)(c[0] | c[1] << 8), s->car_stage = c[0x8C - 0x74], a9 = c[0xA9 - 0x74];
+            s->car_damage = (uint16_t)(c[0] | c[1] << 8), s->car_stage = c[0x8C - 0x74], s->car_a9 = a9 = c[0xA9 - 0x74];
     }
     if (!fire_on()) return;
     if (s->kind == K_CAR && s->car) {                /* every car once (a key script's targets): where, and its state */

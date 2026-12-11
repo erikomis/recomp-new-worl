@@ -179,7 +179,9 @@ static const char *k_v3d_src __attribute__((unused)) =
  * of the car (rgb) and its alpha, the sun's direction, light: x ambient, y
  * the sun, z textured, w the env map's strength; cam: the camera's right and
  * up (the env map's axes, as GTA III's MatFX env map follows the view);
- * misc.x 1: the fade's alpha cuts by an ordered dither (the solid pass).
+ * misc.x 1: the fade's alpha cuts by an ordered dither (the solid pass);
+ * misc.y the texture's factor, misc.z the prelight's, misc.w an untextured
+ * material's (all 1, less on a burnt car: gta2_view3d_cars.m's CHAR_*).
  * Lit as RenderWare lights a vehicle: prelight + ambient + the sun on the
  * normal, times the material and its texture, plus the env map, then the
  * game's light of the car, then the city's fog. */
@@ -203,10 +205,11 @@ static const char *k_v3d_cars_src __attribute__((unused)) =
 "fragment float4 v3d_car_fs(CO in [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> env [[texture(1)]],\n"
 "                           sampler s [[sampler(0)]], constant U &u [[buffer(0)]], constant CD &d [[buffer(1)]]) {\n"
 "    float4 c = d.col;\n"
-"    if (d.light.z > 0) c *= t.sample(s, in.uv);\n"
+"    if (d.light.z > 0) { float4 x = t.sample(s, in.uv); x.rgb *= d.misc.y; c *= x; }\n"
+"    else c.rgb *= d.misc.w;\n"
 "    float3 n = normalize(in.n);\n"
 "    if (dot(n, in.vd) > 0) n = -n;\n"
-"    float3 lit = in.pre + d.light.x + d.light.y * max(dot(n, d.sun.xyz), 0.0f);\n"
+"    float3 lit = in.pre * d.misc.z + d.light.x + d.light.y * max(dot(n, d.sun.xyz), 0.0f);\n"
 "    float3 rgb = c.rgb * lit;\n"
 "    if (d.light.w > 0) {\n"
 "        float2 e = float2(dot(n, d.camx.xyz), -dot(n, d.camy.xyz)) * 0.5f + 0.5f;\n"
@@ -222,6 +225,31 @@ static const char *k_v3d_cars_src __attribute__((unused)) =
 "    }\n"
 "    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
 "    return float4(rgb, a);\n"
+"}\n";
+
+/* GTA III's particles (gta2_view3d_fx.m), a library of their own: a quad's
+ * vertices already in the world (blocks), facing the camera; the texture is
+ * the cache's (particle.txd's smoke, flame and explosion images), times the
+ * vertex colour (rgb, and alpha the particle's fade). U is the city's
+ * (buffer 1 of the vertex, 0 of the fragment stage). The pipeline's blend
+ * says how it adds: fire and explosions SRCALPHA, ONE (light added, as GTA
+ * III draws them); smoke SRCALPHA, INVSRCALPHA. The city's fog thins both. */
+static const char *k_v3d_fx_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+"struct FV { packed_float3 p; packed_float2 uv; packed_float4 col; };\n"
+"struct FO { float4 pos [[position]]; float2 uv; float4 col; float dist; };\n"
+"vertex FO v3d_fx_vs(uint vid [[vertex_id]], const device FV *v [[buffer(0)]], constant U &u [[buffer(1)]]) {\n"
+"    FV a = v[vid]; float3 p = float3(a.p);\n"
+"    FO o; o.pos = u.vp * float4(p, 1); o.uv = float2(a.uv); o.col = float4(a.col); o.dist = distance(p, u.eye.xyz);\n"
+"    return o;\n"
+"}\n"
+"fragment float4 v3d_fx_fs(FO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float4 c = t.sample(s, in.uv) * in.col;\n"
+"    if (u.fog.z > 0) c.a *= 1 - saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x));\n"
+"    if (c.a < 0.5f / 255.0f) discard_fragment();\n"
+"    return c;\n"
 "}\n";
 
 #endif

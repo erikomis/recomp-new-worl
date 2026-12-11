@@ -18,6 +18,7 @@
 #define GTA2_VIEW3D_CARS_H
 
 #include <stdint.h>
+#include "gta2_cars3d.h"
 #include "gta2_view3d_map.h"
 
 /* A car as mode A captured it this frame. */
@@ -29,9 +30,11 @@ typedef struct {
     float alpha;             /* 1, or less while it fades out at the view's edge */
     uint8_t roof[3];         /* its image's commonest colour (v3d_roof_rgb) ... */
     int roof_ok;             /* ...if its texels were at hand */
+    uint16_t damage;         /* car+0x74 (0x7D01 blown up), car+0x8C its stage, car+0xA9 the countdown to the wreck's */
+    uint8_t stage, wreck_countdown;   /* sprite (50 at the explosion, 0 after): read this frame, all 0 if unread */
 } v3d_car_t;
 
-void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if the option says gta3 */
+void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D cars" or "3D effects" says gta3 */
 void gta2_view3d_cars_exit(void);       /* gta2_main.c's exit (any thread): everything freed on the drawing thread, else (or before
                                            any 3D frame) left to _exit */
 
@@ -54,6 +57,11 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> enc, const v3d_car_t *car)
  * again. */
 int gta2_view3d_cars_glass(id<MTLRenderCommandEncoder> enc, float d);
 void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> enc);   /* the see-through parts still queued (nearest), the 5 s line */
+/* For the effects (gta2_view3d_fx.m), on the drawing thread after gta2_view3d_cars_frame: the cache if it is
+ * open (it is kept while "3D cars" or "3D effects" wants it), else NULL; and its texture i on the GPU (nil if
+ * it cannot be made). Both valid until the next gta2_view3d_cars_frame. */
+const g3c_cache_t *gta2_view3d_cars_cache(void);
+id<MTLTexture> gta2_view3d_cars_texture(id<MTLDevice> dev, uint32_t i);
 #endif
 
 #endif

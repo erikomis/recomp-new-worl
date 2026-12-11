@@ -1,0 +1,422 @@
+/*
+ * gta2_view3d_fx.m - GTA2 in 3D: smoke, fire and explosions drawn with GTA
+ * III's particle textures. See gta2_view3d_fx.h.
+ *
+ * A taken sprite is one quad facing the camera (GTA III's particles face the
+ * view), its bottom middle at the sprite's place, its size the game's (the
+ * corners it puts the image on: the game grows its particles by scaling
+ * them, a fireball from 0.01 to 1.5 blocks and the ring from 1 to 4.7, not
+ * by their images alone; the image's pixels / V3D_PX_PER_BLOCK when there
+ * are no corners). Its phase, the frame within its range (gta2_fx3d.h),
+ * picks its texture from the role's list (the cache's index, in phase
+ * order) and its fade, and grows it a little:
+ *  - smoke (rel 0x60..0x6E): smokeII_1..4, grey times the game's light of
+ *    it, SMOKE_ALPHA falling to 0;
+ *  - fire (0x93..0xA2, "an orange flame growing into a dark cloud", the
+ *    runtime log): flame1 then flame5, added, for the first FIRE_TO_SMOKE of
+ *    its frames, then the smoke textures, dark, see-through, fading out;
+ *  - an explosion's fireball (0x14..0x24, and the ranges not seen in play)
+ *    and its ring (0x25..0x28, ONE sprite an explosion at the car's centre,
+ *    drawn as one GTA III explosion RING_SCALE of its size): explo01..13 by
+ *    phase, added, fading over the last 40%;
+ *  - a burning ped's flames (code object 0xC5): flame01..21 by the game's
+ *    own flame frame, added (the spec's decision 10: with or without 3D peds).
+ * Anything else (other type-8 frames: bullets, debris, the rocket's trail)
+ * is the game's sprite as before, counted in the 5 s line.
+ *
+ * The engine particles (gta2_fx3d.h's fixed pool of G3FX_POOL) are emitted
+ * by the cars' draw at g3fx_emit_rate a second, spread over the frame's time
+ * (born when they are due), aged by the level's game time: they stand while
+ * the game is paused and are dropped when the level or the view starts anew.
+ *
+ * Resources: two pipelines, a depth state and a sampler (made once), the
+ * textures the cars' cache keeps (never held past a frame), and the frame's
+ * vertices: a fixed array, put into one buffer a frame (as the sprites'),
+ * released at the frame's end. Nothing is allocated per particle.
+ */
+#import <Metal/Metal.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "win32hle.h"
+#include "gta2_cars3d.h"
+#include "gta2_fx3d.h"
+#include "gta2_view3d_cars.h"
+#include "gta2_view3d_fx.h"
+#include "gta2_view3d_shaders.metal.h"
+#include "gta2_view3d_spr.h"
+
+int gta_menu_gta2_fx3d(void);                        /* gta_menu.c: 1 GTA III's effects, 0 the game's sprites */
+
+enum { ROLE_SMOKE, ROLE_FIRE, ROLE_EXPLOSION, ROLE_FLAME };   /* the cache's fx_tex roles (gta2_cars3d.h) */
+static const char *const k_role[4] = { "smoke", "fire", "explosion", "flame" };
+
+/* The curves, by eye against GTA III (t: the phase, 0..1 over the range). */
+#define SMOKE_GREY 0.62f                             /* the game's smoke: light grey, times its light */
+#define SMOKE_ALPHA 0.9f                             /* at t 0, falling to 0 at 1 */
+#define SMOKE_GROW 0.3f                              /* the size times 1 + GROW t */
+#define FIRE_TO_SMOKE 0.55f                          /* the fire's frames drawn as flame; past it, the dark cloud */
+#define FIRE_ALPHA_END 0.6f                          /* the flame's alpha at FIRE_TO_SMOKE */
+#define FIRE_SMOKE_GREY 0.18f
+#define FIRE_SMOKE_ALPHA 0.55f
+#define FIRE_GROW 0.3f
+#define EXPLO_ALPHA 0.35f                            /* a fireball's (and the ring's, RING_ALPHA)... */
+#define EXPLO_CROWD 5.0f                             /* ...shared when more overlap: GTA2 keeps some 25 fireballs at
+                                                        one place, which added at full would be a white column; each
+                                                        then takes EXPLO_CROWD / (the explosion quads within a block) */
+#define EXPLO_FADE 0.6f                              /* full until then, then down to EXPLO_ALPHA_END of it */
+#define EXPLO_ALPHA_END 0.2f
+#define RING_ALPHA 0.6f
+#define EXPLO_GROW 0.2f
+#define EXPLO_LIFT 0.35f                             /* an explosion's quad: its middle this much of its side up (the rest
+                                                        is under the street, a dome rather than a column) */
+#define RING_SCALE 0.5f                              /* the ring's size (1 to 4.7 blocks) to one GTA III explosion */
+#define ENGINE_SMOKE_GREY 1.0f                       /* the engine's smoke, times the city's light (U.tint) */
+#define ENGINE_JITTER 0.05f                          /* blocks, each way, about the engine point */
+#define MAX_DT 0.25f                                 /* the most of the game's time a frame's emission covers */
+
+#define MAX_Q (2048 + G3FX_POOL)                     /* the sprites a frame (gta2_view3d.m's MAX_SPRITES) and the pool */
+typedef struct { float d; float c[3]; float w, h, rot; float col[4]; uint32_t tex; uint8_t add, explo; } fxq_t;
+typedef struct { float p[3]; float uv[2]; float col[4]; } fxv_t;   /* the shader's FV */
+
+static fxq_t g_q[MAX_Q];
+static fxv_t g_v[MAX_Q * 6];
+static int g_nq, g_next, g_built, g_lost;
+static id<MTLBuffer> g_vb;
+static g3fx_pool_t g_pool;
+static float g_now, g_prev;
+static int g_have_t;
+static uint32_t g_jit;
+static int g_on;                                     /* this frame draws the effects */
+static const g3c_cache_t *g_c;                       /* ...from this cache (gta2_view3d_cars_cache) */
+static uint8_t g_u[256];
+static size_t g_ulen;
+static float g_right[3], g_up[3];
+static int g_want_said = -1, g_why_said = -1;
+static uint32_t g_tex_said_key;
+static int g_exit;
+static pthread_t g_draw_thread;
+static int g_draw_thread_set;
+
+static id<MTLRenderPipelineState> g_pp[2];           /* 0 see-through (smoke), 1 added (fire, explosions) */
+static id<MTLDepthStencilState> g_ds;
+static id<MTLSamplerState> g_smp;
+static int g_gpu;                                    /* 1 made, -1 could not be */
+
+/* The 5 s line. */
+static uint32_t g_rep_t0, g_live_max;
+static uint64_t g_rep_frames, g_n_kind[6], g_n_unknown, g_n_live;
+static uint32_t g_replaced0;
+
+static uint32_t ntex(int role) {
+    if (!g_c || g_c->version < 2) return 0;
+    uint32_t n = g_c->nfx_tex[role] < G3C_MAX_FX_TEX ? g_c->nfx_tex[role] : G3C_MAX_FX_TEX;
+    for (uint32_t k = 0; k < n; k++) if (g_c->fx_tex[role][k] >= g_c->ntextures) return 0;   /* the loader checks; never trusted twice */
+    return n;
+}
+static uint32_t tex_of(int role, float t) {          /* the role's texture for phase t (0..1) */
+    uint32_t n = ntex(role), k = (uint32_t)(t * (float)n);
+    return g_c->fx_tex[role][k < n ? k : n - 1];
+}
+static float hash01(uint32_t x) {
+    x ^= x >> 16, x *= 0x7FEB352Du, x ^= x >> 15, x *= 0x846CA68Bu, x ^= x >> 16;
+    return (float)(x >> 8) * (1.0f / 16777216.0f);
+}
+
+static int gpu_init(id<MTLDevice> dev) {
+    if (g_gpu) return g_gpu > 0 ? 0 : -1;
+    g_gpu = -1;
+    @autoreleasepool {
+        NSError *err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:k_v3d_fx_src] options:nil error:&err];
+        if (!lib) {
+            fprintf(stderr, "[3d] fx: the shaders did not compile: %s; the game's sprites are drawn\n",
+                    err ? err.localizedDescription.UTF8String : "?");
+            return -1;
+        }
+        id<MTLFunction> v = [lib newFunctionWithName:@"v3d_fx_vs"], f = [lib newFunctionWithName:@"v3d_fx_fs"];
+        for (int a = 0; a < 2; a++) {
+            MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
+            d.vertexFunction = v, d.fragmentFunction = f;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d.colorAttachments[0].blendingEnabled = YES;
+            d.colorAttachments[0].sourceRGBBlendFactor = d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorSourceAlpha;
+            d.colorAttachments[0].destinationRGBBlendFactor = d.colorAttachments[0].destinationAlphaBlendFactor =
+                a ? MTLBlendFactorOne : MTLBlendFactorOneMinusSourceAlpha;
+            g_pp[a] = v && f ? [dev newRenderPipelineStateWithDescriptor:d error:&err] : nil;
+            if (!g_pp[a]) fprintf(stderr, "[3d] fx: pipeline: %s\n", err ? err.localizedDescription.UTF8String : "?");
+            [d release];
+        }
+        [v release], [f release], [lib release];
+        MTLDepthStencilDescriptor *dd = [[MTLDepthStencilDescriptor alloc] init];
+        dd.depthCompareFunction = MTLCompareFunctionLess, dd.depthWriteEnabled = NO;
+        g_ds = [dev newDepthStencilStateWithDescriptor:dd];
+        [dd release];
+        MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+        sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear, sd.mipFilter = MTLSamplerMipFilterLinear;
+        sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        g_smp = [dev newSamplerStateWithDescriptor:sd];
+        [sd release];
+    }
+    if (!g_pp[0] || !g_pp[1] || !g_ds || !g_smp) {
+        fprintf(stderr, "[3d] fx: no pipelines; the game's sprites are drawn\n");
+        return -1;
+    }
+    g_gpu = 1;
+    return 0;
+}
+
+/* Why the effects are off, said once a reason (0 the option, 1 no cache, 2 a v1 cache or no textures, 3 no GPU). */
+static void why(int r, uint32_t version) {
+    if (r == g_why_said) return;
+    g_why_said = r;
+    if (r == 1) fprintf(stderr, "[3d] fx: no GTA III cars folder open (see \"[3d] cars:\"); smoke, fire and explosions stay the game's sprites\n");
+    else if (r == 2)
+        fprintf(stderr, "[3d] fx: the GTA III cars folder is version %u, without particle textures: no dents, and smoke, fire and "
+                "explosions stay the game's sprites; convert your disc again for them (python3 tools/gta3_xbox_cars.py convert "
+                "<your GTA III Xbox iso> <the folder>)\n", version);
+}
+
+int gta2_view3d_fx_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, const float view[16], float level_t, int reset) {
+    g_on = 0, g_nq = 0, g_next = 0, g_built = 0, g_c = NULL;
+    if (g_vb) [g_vb release], g_vb = nil;            /* a frame that did not reach its end */
+    if (g_exit) return 0;
+    if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
+    if (reset || !g_have_t || level_t < g_now) g3fx_init(&g_pool), g_now = g_prev = level_t, g_have_t = 1, g_replaced0 = 0;
+    else g_prev = g_now, g_now = level_t;
+    int want = gta_menu_gta2_fx3d();
+    if (want != g_want_said) {
+        fprintf(stderr, "[3d] fx: %s (the option)\n", want ? "GTA III's smoke, fire and explosions" : "the game's sprites");
+        g_want_said = want, g_why_said = -1;
+    }
+    if (!want) return 0;
+    const g3c_cache_t *c = gta2_view3d_cars_cache();
+    if (!c) { why(1, 0); return 0; }
+    g_c = c;
+    uint32_t total = ntex(ROLE_SMOKE) + ntex(ROLE_FIRE) + ntex(ROLE_EXPLOSION) + ntex(ROLE_FLAME);
+    if (!total) { why(2, c->version), g_c = NULL; return 0; }
+    uint32_t key = c->version << 24 | total;         /* the textures said once a cache (again when it changes) */
+    if (key != g_tex_said_key) {
+        g_tex_said_key = key;
+        char buf[512];
+        size_t at = 0;
+        buf[0] = 0;
+        for (int r = 0; r < 4 && at + 64 < sizeof buf; r++) {
+            at += (size_t)snprintf(buf + at, sizeof buf - at, "%s%s %u", r ? "; " : "", k_role[r], ntex(r));
+            for (uint32_t k = 0; k < ntex(r) && at + 40 < sizeof buf; k++)
+                at += (size_t)snprintf(buf + at, sizeof buf - at, "%s%s", k ? ", " : " (", c->textures[c->fx_tex[r][k]].name);
+            if (ntex(r) && at + 2 < sizeof buf) at += (size_t)snprintf(buf + at, sizeof buf - at, ")");
+        }
+        fprintf(stderr, "[3d] fx: GTA III particle textures: %s%s\n", buf,
+                ntex(ROLE_FLAME) ? "" : "; burning peds keep the game's flames");
+    }
+    if (gpu_init(enc.device) != 0) { g_c = NULL; return 0; }
+    g_why_said = -1;
+    if (ulen > sizeof g_u) { g_c = NULL; return 0; }
+    memcpy(g_u, u, ulen), g_ulen = ulen;
+    for (int k = 0; k < 3; k++) g_right[k] = view[k * 4], g_up[k] = view[k * 4 + 1];   /* the view's rows: the camera's right, up */
+    g3fx_step(&g_pool, g_now);
+    g_on = 1;
+    return 1;
+}
+
+static fxq_t *q_add(float d) {
+    if (g_nq == MAX_Q) { g_lost++; return NULL; }
+    fxq_t *q = &g_q[g_nq++];
+    memset(q, 0, sizeof *q);
+    q->d = d;
+    return q;
+}
+
+int gta2_view3d_fx_sprite(const v3d_fx_sprite_t *s) {
+    if (!g_on || g_built) return 0;
+    int phase = 0, len = 0, kind = s->flame ? 5 : g3fx_classify(s->rel, &phase, &len);
+    if (kind == G3FX_NONE) { g_n_unknown += s->rel >= 0; return 0; }
+    float t = len ? ((float)phase + 0.5f) / (float)len : 0, grow = 1, w = s->w, h = s->h;
+    if (!(w > 1e-4f && h > 1e-4f)) w = s->px_w / V3D_PX_PER_BLOCK, h = s->px_h / V3D_PX_PER_BLOCK;
+    if (kind != 5) w = h = fmaxf(w, h);              /* GTA III's particle images are square */
+    float col[4] = { 1, 1, 1, 1 };
+    uint32_t tex;
+    int add = 1;
+    switch (kind) {
+    case 5:                                          /* a burning ped's flames, by the game's flame frame */
+        if (!ntex(ROLE_FLAME)) return 0;
+        tex = g_c->fx_tex[ROLE_FLAME][(uint32_t)(s->flame - 1) % ntex(ROLE_FLAME)];
+        break;
+    case G3FX_SMOKE:
+        if (!ntex(ROLE_SMOKE)) return 0;
+        tex = tex_of(ROLE_SMOKE, t), add = 0, grow = 1 + SMOKE_GROW * t;
+        for (int k = 0; k < 3; k++) col[k] = SMOKE_GREY * s->shade[k];
+        col[3] = SMOKE_ALPHA * (1 - t);
+        break;
+    case G3FX_FIRE:
+        if (!ntex(ROLE_FIRE)) return 0;
+        grow = 1 + FIRE_GROW * t;
+        if (t < FIRE_TO_SMOKE || !ntex(ROLE_SMOKE)) {
+            float f = fminf(t / FIRE_TO_SMOKE, 1);
+            tex = tex_of(ROLE_FIRE, f), col[3] = 1 - (1 - FIRE_ALPHA_END) * f;
+        } else {
+            float f = (t - FIRE_TO_SMOKE) / (1 - FIRE_TO_SMOKE);
+            tex = tex_of(ROLE_SMOKE, f), add = 0;
+            for (int k = 0; k < 3; k++) col[k] = FIRE_SMOKE_GREY * s->shade[k];
+            col[3] = FIRE_SMOKE_ALPHA * (1 - f);
+        }
+        break;
+    default:                                         /* G3FX_EXPLOSION, G3FX_RING */
+        if (!ntex(ROLE_EXPLOSION)) return 0;
+        tex = tex_of(ROLE_EXPLOSION, t), grow = 1 + EXPLO_GROW * t;
+        col[3] = (kind == G3FX_RING ? RING_ALPHA : EXPLO_ALPHA) *
+                 (t < EXPLO_FADE ? 1 : 1 - (1 - EXPLO_ALPHA_END) * (t - EXPLO_FADE) / (1 - EXPLO_FADE));
+        if (kind == G3FX_RING) w *= RING_SCALE, h *= RING_SCALE;
+        break;
+    }
+    fxq_t *q = q_add(s->d);
+    if (!q) return 0;                                /* full (said in the 5 s line): the game's sprite */
+    g_n_kind[kind]++;
+    col[3] *= s->fade;
+    w *= grow, h *= grow;
+    int explo = kind == G3FX_EXPLOSION || kind == G3FX_RING;
+    q->c[0] = s->pos[0], q->c[1] = s->pos[1], q->c[2] = s->pos[2] + (explo ? EXPLO_LIFT : 0.5f) * h;
+    q->w = w, q->h = h, q->tex = tex, q->add = (uint8_t)add, q->explo = (uint8_t)explo;
+    if (explo) {                                     /* each fireball turned its own way (its place stays put: a stable turn) */
+        uint32_t k;
+        memcpy(&k, &s->pos[0], 4), k ^= 0x9E3779B9u;
+        uint32_t k2;
+        memcpy(&k2, &s->pos[1], 4);
+        q->rot = 6.2831853f * hash01(k * 31u + k2);
+    }
+    memcpy(q->col, col, sizeof q->col);
+    return 1;
+}
+
+void gta2_view3d_fx_engine(uint32_t car, int state, const float pos[3]) {
+    if (!g_on || g_built) return;
+    static const int kinds[2] = { G3FX_SMOKE, G3FX_FIRE }, roles[2] = { ROLE_SMOKE, ROLE_FIRE };
+    for (int k = 0; k < 2; k++) {
+        int rate = g3fx_emit_rate(state, kinds[k]);
+        if (rate <= 0 || !ntex(roles[k])) continue;
+        float ph = hash01(car * 2654435761u + (uint32_t)k), t0 = fmaxf(g_prev, g_now - MAX_DT), r = (float)rate;
+        /* the particles due between the last frame and this one, each at its own time (a car's phase apart) */
+        int a = (int)floorf(r * t0 + ph), b = (int)floorf(r * g_now + ph);
+        for (int i = a + 1; i <= b; i++) {
+            float jx = 2 * hash01(++g_jit) - 1, jy = 2 * hash01(++g_jit) - 1;
+            float p[3] = { pos[0] + ENGINE_JITTER * jx, pos[1] + ENGINE_JITTER * jy, pos[2] };
+            g3fx_emit(&g_pool, kinds[k], p, ((float)i - ph) / r);
+        }
+    }
+}
+
+/* At the first draw: the pool's particles queued, every quad sorted far first and made vertices, in one buffer. */
+static int far_first(const void *a, const void *b) {
+    float x = ((const fxq_t *)a)->d, y = ((const fxq_t *)b)->d;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void build(id<MTLDevice> dev) {
+    g_built = 1;
+    const float *eye = (const float *)(const void *)(g_u + 64), *tint = (const float *)(const void *)(g_u + 160);   /* U.eye, U.tint */
+    uint32_t live = 0;
+    for (int i = 0; i < G3FX_POOL; i++) {
+        const g3fx_particle_t *p = &g_pool.p[i];
+        if (p->kind == G3FX_NONE) continue;
+        live++;
+        int smoke = p->kind == G3FX_SMOKE;
+        if (!ntex(smoke ? ROLE_SMOKE : ROLE_FIRE)) continue;
+        fxq_t *q = q_add(hypotf(hypotf(p->pos[0] - eye[0], p->pos[1] - eye[1]), p->pos[2] - eye[2]));
+        if (!q) break;
+        memcpy(q->c, p->pos, sizeof q->c);
+        q->w = q->h = p->size, q->rot = (float)p->seq * 2.39996f;
+        q->tex = tex_of(smoke ? ROLE_SMOKE : ROLE_FIRE, p->t), q->add = (uint8_t)!smoke;
+        for (int k = 0; k < 3; k++) q->col[k] = smoke ? ENGINE_SMOKE_GREY * tint[k] : 1;
+        q->col[3] = p->alpha;
+    }
+    g_n_live += live;
+    if (live > g_live_max) g_live_max = live;
+    if (!g_nq) return;
+    for (int i = 0; i < g_nq; i++) {                 /* the explosions' crowding (EXPLO_CROWD): a few a frame, so pairwise */
+        if (!g_q[i].explo) continue;
+        int n = 0;
+        for (int j = 0; j < g_nq; j++)
+            n += g_q[j].explo && fabsf(g_q[j].c[0] - g_q[i].c[0]) < 1 && fabsf(g_q[j].c[1] - g_q[i].c[1]) < 1;
+        if ((float)n > EXPLO_CROWD) g_q[i].col[3] *= EXPLO_CROWD / (float)n;
+    }
+    qsort(g_q, (size_t)g_nq, sizeof g_q[0], far_first);
+    for (int i = 0; i < g_nq; i++) {
+        const fxq_t *q = &g_q[i];
+        float cr = cosf(q->rot), sr = sinf(q->rot);
+        static const float corner[6][2] = { { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { 1, -1 }, { -1, -1 } };
+        for (int v = 0; v < 6; v++) {
+            float x = corner[v][0] * 0.5f * q->w, y = corner[v][1] * 0.5f * q->h;
+            float rx = x * cr - y * sr, ry = x * sr + y * cr;
+            fxv_t *o = &g_v[i * 6 + v];
+            for (int k = 0; k < 3; k++) o->p[k] = q->c[k] + g_right[k] * rx + g_up[k] * ry;
+            o->uv[0] = corner[v][0] > 0 ? 1 : 0, o->uv[1] = corner[v][1] > 0 ? 0 : 1;
+            memcpy(o->col, q->col, sizeof o->col);
+        }
+    }
+    g_vb = [dev newBufferWithBytes:g_v length:sizeof g_v[0] * 6 * (size_t)g_nq options:MTLResourceStorageModeShared];
+    if (!g_vb) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] fx: no vertex buffer for %d quads; that frame's effects left out\n", g_nq);
+        g_next = g_nq;
+    }
+}
+
+int gta2_view3d_fx_draw(id<MTLRenderCommandEncoder> e, float d) {
+    if (!g_on) return 0;
+    if (!g_built) build(e.device);
+    if (g_next >= g_nq || !(g_q[g_next].d > d) || !g_vb) return 0;
+    id<MTLDevice> dev = e.device;
+    [e setCullMode:MTLCullModeNone];
+    [e setDepthStencilState:g_ds];
+    [e setVertexBuffer:g_vb offset:0 atIndex:0];
+    [e setVertexBytes:g_u length:g_ulen atIndex:1];
+    [e setFragmentBytes:g_u length:g_ulen atIndex:0];
+    [e setFragmentSamplerState:g_smp atIndex:0];
+    int n = 0, pipe = -1;
+    while (g_next < g_nq && g_q[g_next].d > d) {
+        int i = g_next, j = i + 1;                   /* a run of the same texture and blend */
+        while (j < g_nq && g_q[j].d > d && g_q[j].tex == g_q[i].tex && g_q[j].add == g_q[i].add) j++;
+        g_next = j;
+        id<MTLTexture> t = gta2_view3d_cars_texture(dev, g_q[i].tex);
+        if (!t) continue;                            /* not made (said once by the cars): left out */
+        if (pipe != g_q[i].add) [e setRenderPipelineState:g_pp[g_q[i].add]], pipe = g_q[i].add;
+        [e setFragmentTexture:t atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)i * 6 vertexCount:(NSUInteger)(j - i) * 6];
+        n += j - i;
+    }
+    return n ? n : 1;                                /* the state was set either way */
+}
+
+void gta2_view3d_fx_end(id<MTLRenderCommandEncoder> e) {
+    if (!g_on) return;
+    gta2_view3d_fx_draw(e, -1.0f);                   /* what is left: nearer than every blended sprite */
+    if (g_vb) [g_vb release], g_vb = nil;
+    g_on = 0;
+    g_rep_frames++;
+    uint32_t t = hle_ticks_ms();
+    if (!g_rep_t0) g_rep_t0 = t;
+    if (t - g_rep_t0 < 5000) return;
+    double f = (double)g_rep_frames;
+    uint64_t taken = 0;
+    for (int k = 0; k < 6; k++) taken += g_n_kind[k];
+    fprintf(stderr, "[3d] fx: a frame over %llu frames: %.1f sprites drawn as GTA III's (smoke %.1f, fire %.1f, explosion %.1f, "
+            "ring %.1f, flames %.1f), %.1f particles not recognized (the game's sprites), engine particles %.1f live (most %u), "
+            "%u replaced (the pool full)%s\n", (unsigned long long)g_rep_frames, taken / f, g_n_kind[G3FX_SMOKE] / f,
+            g_n_kind[G3FX_FIRE] / f, g_n_kind[G3FX_EXPLOSION] / f, g_n_kind[G3FX_RING] / f, g_n_kind[5] / f, g_n_unknown / f,
+            g_n_live / f, g_live_max, g_pool.replaced - g_replaced0, g_lost ? "; quads left out (too many)" : "");
+    g_rep_t0 = t, g_rep_frames = g_n_unknown = g_n_live = 0, g_live_max = 0, g_lost = 0;
+    memset(g_n_kind, 0, sizeof g_n_kind);
+    g_replaced0 = g_pool.replaced;
+}
+
+void gta2_view3d_fx_exit(void) {
+    g_exit = 1;
+    if (g_draw_thread_set && pthread_equal(pthread_self(), g_draw_thread)) {
+        [g_vb release], g_vb = nil;
+        [g_pp[0] release], [g_pp[1] release], [g_ds release], [g_smp release];
+        g_pp[0] = g_pp[1] = nil, g_ds = nil, g_smp = nil, g_gpu = 0;
+    }
+}

@@ -32,11 +32,11 @@ int g3fx_classify(int rel, int *phase, int *len);
 #define G3FX_LIFE 1.0f              /* seconds */
 #define G3FX_SMOKE_RISE 0.3f        /* blocks a second, up (+z) */
 #define G3FX_FIRE_RISE 0.15f
-#define G3FX_SMOKE_SIZE0 0.12f      /* quad side, blocks, at birth and at death */
-#define G3FX_SMOKE_SIZE1 0.40f
-#define G3FX_FIRE_SIZE0 0.15f
-#define G3FX_FIRE_SIZE1 0.35f
-#define G3FX_SMOKE_ALPHA0 0.6f      /* at birth; falls linearly to 0 at death */
+#define G3FX_SMOKE_SIZE0 0.25f      /* quad side, blocks, at birth and at death (Task 5, by eye) */
+#define G3FX_SMOKE_SIZE1 0.90f
+#define G3FX_FIRE_SIZE0 0.20f
+#define G3FX_FIRE_SIZE1 0.45f
+#define G3FX_SMOKE_ALPHA0 0.9f      /* at birth; falls linearly to 0 at death */
 #define G3FX_FIRE_ALPHA0 1.0f
 
 typedef struct {
