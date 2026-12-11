@@ -569,8 +569,8 @@ static void test_pool_reuse(void)
     s = g3p_pool_get(&p, 0x1000, "cop", pos, 0);
     CHECK(s && s->clip == -1 && s->t == 0.0f);
     if (!s) return;
-    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f);
-    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f);
+    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
+    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
     CHECK(s->clip == G3P_WALK && s->t > 0.0f);
     /* a small move keeps it */
     pos[0] += 0.5f;
@@ -579,7 +579,7 @@ static void test_pool_reuse(void)
     s = g3p_pool_get(&p, 0x1000, "swat", pos, 2);
     CHECK(s && s->t == 0.0f && s->clip == -1 && !strcmp(s->model, "swat"));
     if (!s) return;
-    g3p_step(s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.05f);
+    g3p_step(s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
     CHECK(s->t > 0.0f);
     /* a 2-block jump resets it */
     pos[1] += 2.0f;
@@ -597,7 +597,7 @@ static void test_pool_gate_reentry(void)
     g3p_pool_init(&p, 30);
     s = g3p_pool_get(&p, 0x2000, "cop", pos, 100);
     if (!s) { CHECK(0); return; }
-    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f);
+    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
     t = s->t;
     /* gated off (drawn as a sprite) for 0.5 s, then back */
     CHECK(g3p_pool_get(&p, 0x2000, "cop", pos, 115) == s);
@@ -638,25 +638,25 @@ static void test_dt_clamp(void)
     if (!q) { CHECK(0); return; }
     s = *q;
     /* rate 1 (speed = stride * scale): at most 0.1 s */
-    g3p_step(&s, G3P_WALK, 2.0f, 1.0f, 2.0f, 5.0f);
+    g3p_step(&s, G3P_WALK, 2.0f, 1.0f, 2.0f, 5.0f, NULL);
     CHECK(s.t > 0.0f && s.t <= 0.1f * 1.0f + 1e-6f);
     /* rate clamped to 2 */
     s = *q;
-    g3p_step(&s, G3P_RUN, 100.0f, 1.0f, 1.0f, 5.0f);
+    g3p_step(&s, G3P_RUN, 100.0f, 1.0f, 1.0f, 5.0f, NULL);
     CHECK(NEAR(s.t, 0.2f));
     /* rate clamped to 0.5 */
     s = *q;
-    g3p_step(&s, G3P_WALK, 0.01f, 1.0f, 1.0f, 0.1f);
+    g3p_step(&s, G3P_WALK, 0.01f, 1.0f, 1.0f, 0.1f, NULL);
     CHECK(NEAR(s.t, 0.05f));
     /* idle plays at 1; no stride plays at 1; paused (dt 0 or less) stands still */
     s = *q;
-    g3p_step(&s, G3P_IDLE, 0.0f, 0.0f, 1.0f, 0.05f);
+    g3p_step(&s, G3P_IDLE, 0.0f, 0.0f, 1.0f, 0.05f, NULL);
     CHECK(NEAR(s.t, 0.05f));
     s = *q;
-    g3p_step(&s, G3P_WALK, 3.0f, 0.0f, 1.0f, 0.05f);
+    g3p_step(&s, G3P_WALK, 3.0f, 0.0f, 1.0f, 0.05f, NULL);
     CHECK(NEAR(s.t, 0.05f));
-    g3p_step(&s, G3P_WALK, 3.0f, 0.0f, 1.0f, 0.0f);
-    g3p_step(&s, G3P_WALK, 3.0f, 0.0f, 1.0f, -1.0f);
+    g3p_step(&s, G3P_WALK, 3.0f, 0.0f, 1.0f, 0.0f, NULL);
+    g3p_step(&s, G3P_WALK, 3.0f, 0.0f, 1.0f, -1.0f, NULL);
     CHECK(NEAR(s.t, 0.05f));
 }
 
@@ -668,16 +668,150 @@ static void test_crossfade(void)
     g3p_pool_init(&p, 30);
     s = g3p_pool_get(&p, 0x4000, "cop", pos, 0);
     if (!s) { CHECK(0); return; }
-    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f);
+    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
     CHECK(s->clip == G3P_WALK && s->prev_clip == -1 && s->blend == 0.0f);   /* the first clip: no fade */
-    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f);
-    g3p_step(s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.05f);
+    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
+    g3p_step(s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
     CHECK(s->clip == G3P_RUN && s->prev_clip == G3P_WALK);
     CHECK(NEAR(s->t, 0.05f) && NEAR(s->prev_t, 0.15f));
     CHECK(NEAR(s->blend, 1.0f - 0.05f / 0.15f));
-    g3p_step(s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.05f);
-    g3p_step(s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.05f);
+    g3p_step(s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
+    g3p_step(s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
     CHECK(s->blend == 0.0f && s->prev_clip == -1);
+}
+
+
+/* ---- Task 6's additions: the shared file, hysteresis, phase, the old clip's rate, speed ---- */
+
+/* two index lines naming the same .g3p: one load, both models usable, closed once (ASan sees a double free) */
+static void test_shared_file(void)
+{
+    char dir[1100], path[1200], why[256];
+    g3p_cache_t c;
+    const g3p_model_t *a, *b;
+    FILE *f;
+    char line[512], sha[80];
+    snprintf(dir, sizeof dir, "%s.shared", fix);
+    make_copy(dir, NULL, -1, -1, 0);
+    snprintf(path, sizeof path, "%s/index.txt", fix);
+    f = fopen(path, "r");
+    if (!f || !fgets(line, sizeof line, f)) { CHECK(0); if (f) fclose(f); return; }
+    fclose(f);
+    if (sscanf(line, "g3peds 1 %79s", sha) != 1) { CHECK(0); return; }
+    snprintf(path, sizeof path, "%s/index.txt", dir);
+    snprintf(line, sizeof line, "g3peds 1 %s\nped testped testped.g3p man\nped twin testped.g3p woman\nanims anims.bin\n", sha);
+    write_text(path, line);
+    if (g3p_open(&c, dir, why, sizeof why)) { printf("FAIL shared: %s\n", why); failures++; return; }
+    a = g3p_model(&c, "testped");
+    b = g3p_model(&c, "twin");
+    CHECK(c.nmodels == 2 && a && b);
+    if (a && b) {
+        CHECK(!a->shared && b->shared && a->parts == b->parts && b->nparts == a->nparts && b->nbones == a->nbones);
+        CHECK(!strcmp(b->group, "woman") && !strcmp(a->group, "man"));
+    }
+    g3p_close(&c);
+    CHECK(is_empty(&c));
+}
+
+static void test_choose_hyst(void)
+{
+    /* thresholds 0.25 and 1.2, margin 0.15: up at the threshold, down only margin under it */
+    CHECK(g3p_choose_hyst(-1, 0.2f, 0.25f, 1.2f, 0.15f) == G3P_IDLE);
+    CHECK(g3p_choose_hyst(G3P_IDLE, 0.25f, 0.25f, 1.2f, 0.15f) == G3P_WALK);
+    CHECK(g3p_choose_hyst(G3P_WALK, 0.2f, 0.25f, 1.2f, 0.15f) == G3P_WALK);
+    CHECK(g3p_choose_hyst(G3P_WALK, 0.09f, 0.25f, 1.2f, 0.15f) == G3P_IDLE);
+    CHECK(g3p_choose_hyst(G3P_WALK, 1.2f, 0.25f, 1.2f, 0.15f) == G3P_RUN);
+    CHECK(g3p_choose_hyst(G3P_RUN, 1.1f, 0.25f, 1.2f, 0.15f) == G3P_RUN);
+    CHECK(g3p_choose_hyst(G3P_RUN, 1.0f, 0.25f, 1.2f, 0.15f) == G3P_WALK);
+    CHECK(g3p_choose_hyst(G3P_RUN, 0.2f, 0.25f, 1.2f, 0.15f) == G3P_WALK);   /* one step down at a time... */
+    CHECK(g3p_choose_hyst(G3P_RUN, 0.05f, 0.25f, 1.2f, 0.15f) == G3P_IDLE);  /* ...unless under both */
+    CHECK(g3p_choose_hyst(G3P_RUN, 0.2f, 0.25f, 1.2f, 0.0f) == G3P_IDLE);    /* no margin: g3p_choose */
+}
+
+static void slot_new(g3p_slot_t *s)
+{
+    memset(s, 0, sizeof *s);
+    s->ped = 1, s->clip = s->prev_clip = -1, s->rate = s->prev_rate = 1.0f;
+}
+
+static void test_phase_and_rates(void)
+{
+    static const float dur[G3P_CLIPS] = { 2.0f, 1.0f, 0.5f, 0.4f };
+    g3p_slot_t s;
+    /* walk to run keeps the point of the cycle: walk 0.3 of 1 s -> run at 0.3 of 0.5 s */
+    slot_new(&s);
+    g3p_step(&s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.1f, dur);
+    g3p_step(&s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.1f, dur);
+    g3p_step(&s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.1f, dur);
+    CHECK(NEAR4(s.t, 0.3f));
+    g3p_step(&s, G3P_RUN, 2.0f, 1.0f, 1.0f, 0.0f, dur);
+    CHECK(s.clip == G3P_RUN && s.prev_clip == G3P_WALK && NEAR4(s.t, 0.15f) && NEAR4(s.prev_t, 0.3f));
+    /* the old clip goes on at its own rate (1), the new at its own (2) */
+    g3p_step(&s, G3P_RUN, 2.0f, 1.0f, 1.0f, 0.05f, dur);
+    CHECK(NEAR4(s.t, 0.25f) && NEAR4(s.prev_t, 0.35f));
+    /* back to walk mid-fade: walk takes over where it is, the fade turned round (no jump) */
+    {
+        float b = s.blend, wt = s.prev_t, rt = s.t;
+        g3p_step(&s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.0f, dur);
+        CHECK(s.clip == G3P_WALK && s.prev_clip == G3P_RUN && NEAR4(s.t, wt) && NEAR4(s.prev_t, rt));
+        CHECK(NEAR4(s.blend, 1.0f - b));
+    }
+    /* to idle: starts at 0 (not a cycle); the heavier of walk (now ~0.67) and run fades out */
+    g3p_step(&s, G3P_IDLE, 0.0f, 1.0f, 1.0f, 0.0f, dur);
+    CHECK(s.clip == G3P_IDLE && s.prev_clip == G3P_WALK && s.t == 0.0f && s.blend == 1.0f);
+    /* no durations: the new clip at 0, as before */
+    slot_new(&s);
+    g3p_step(&s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.1f, NULL);
+    g3p_step(&s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.0f, NULL);
+    CHECK(s.t == 0.0f);
+}
+
+static void test_pos_null_then_real(void)
+{
+    static g3p_pool_t p;
+    float pos[3] = { 50.0f, 60.0f, 2.0f };
+    g3p_slot_t *s;
+    g3p_pool_init(&p, 30);
+    s = g3p_pool_get(&p, 0x5000, "cop", NULL, 0);
+    if (!s) { CHECK(0); return; }
+    g3p_step(s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.05f, NULL);
+    /* the first real place after none is no jump */
+    CHECK(g3p_pool_get(&p, 0x5000, "cop", pos, 1) == s && s->clip == G3P_WALK && s->t > 0.0f && s->have_pos);
+    /* a NULL place keeps the last one */
+    CHECK(g3p_pool_get(&p, 0x5000, "cop", NULL, 2) == s && NEAR(s->pos[0], 50.0f) && s->t > 0.0f);
+    pos[0] += 3.0f;
+    CHECK(g3p_pool_get(&p, 0x5000, "cop", pos, 3) == s && s->clip == -1);   /* a real jump still resets */
+}
+
+static void test_speed_note(void)
+{
+    g3p_slot_t s;
+    float pos[3] = { 10.0f, 10.0f, 2.0f };
+    int i;
+    slot_new(&s);
+    CHECK(g3p_speed_note(&s, pos, 100, 30) == 0.0f && s.spd_n == 1);
+    CHECK(g3p_speed_note(&s, pos, 100, 30) == 0.0f);                 /* the same tick: nothing new */
+    pos[1] += 1.0f / 64.0f;                                         /* a walker's tick: 0.47 blocks/s */
+    CHECK(NEAR4(g3p_speed_note(&s, pos, 101, 30), 30.0f / 64.0f));   /* the first measure sets it */
+    pos[1] += 1.0f / 32.0f;
+    CHECK(NEAR4(g3p_speed_note(&s, pos, 102, 30), 30.0f / 64.0f + (30.0f / 32.0f - 30.0f / 64.0f) / 3.0f));
+    pos[2] += 5.0f;                                                 /* up or down is not over the ground */
+    {
+        float v = s.speed;
+        CHECK(NEAR4(g3p_speed_note(&s, pos, 103, 30), v - v / 3.0f));
+    }
+    pos[0] += 1.0f / 16.0f, pos[1] += 1.0f / 16.0f;                 /* two ticks apart: over both */
+    {
+        float v = s.speed, w = sqrtf(2.0f) / 16.0f * 30.0f / 2.0f;
+        CHECK(NEAR4(g3p_speed_note(&s, pos, 105, 30), v + (w - v) / 3.0f));
+    }
+    {
+        float v = s.speed;
+        pos[0] += 9.0f;                                             /* a gap of 3 ticks: starts again, speed kept */
+        CHECK(g3p_speed_note(&s, pos, 108, 30) == v && s.spd_n == 1);
+    }
+    for (i = 0; i < 40; i++) g3p_speed_note(&s, pos, 109 + (uint64_t)i, 30);
+    CHECK(s.speed < 1e-3f);                                         /* standing: down to 0 */
 }
 
 /* ---- the user's real cache (optional) ------------------------------------ */
@@ -810,6 +944,11 @@ int main(int argc, char **argv)
     test_pool_full();
     test_dt_clamp();
     test_crossfade();
+    test_shared_file();
+    test_choose_hyst();
+    test_phase_and_rates();
+    test_pos_null_then_real();
+    test_speed_note();
     if (argc > 4) test_real(argv[4], argv[3]);
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_peds3d: all tests passed\n");

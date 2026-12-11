@@ -280,18 +280,15 @@ static int gpu_init(id<MTLDevice> dev) {
     return 0;
 }
 
-/* The cache's texture i on the GPU, made at its first use; nil if it cannot be (said once a kind). */
-static id<MTLTexture> texture(id<MTLDevice> dev, uint32_t i) {
-    if (i >= g_c.ntextures) return nil;
-    if (g_tex_state[i]) return g_tex_state[i] > 0 ? g_tex[i] : nil;
-    g_tex_state[i] = -1;
-    const g3c_texture_t *t = &g_c.textures[i];
+/* A cache texture (textures.bin's G3TX, BGRA8 or BC1/2/3 with its mip chain) on the GPU, retained; nil if it
+ * cannot be (said once a kind, under who's prefix). The people's cache (gta2_view3d_peds.m) has the same format. */
+id<MTLTexture> gta2_view3d_g3_texture_make(id<MTLDevice> dev, const g3c_texture_t *t, const char *who) {
     static const MTLPixelFormat fmt[4] = { MTLPixelFormatBGRA8Unorm, MTLPixelFormatBC1_RGBA, MTLPixelFormatBC2_RGBA, MTLPixelFormatBC3_RGBA };
     static const uint32_t block[4] = { 0, 8, 16, 16 };
     if (t->format > 3) return nil;
     if (t->format && !dev.supportsBCTextureCompression) {
         static int said;
-        if (!said) said = 1, fprintf(stderr, "[3d] cars: this GPU has no BC textures; those materials are drawn untextured\n");
+        if (!said) said = 1, fprintf(stderr, "[3d] %s: this GPU has no BC textures; those materials are drawn untextured\n", who);
         return nil;
     }
     uint32_t full = 1;                               /* a full chain's levels: log2(max(w, h)) + 1 */
@@ -299,8 +296,8 @@ static id<MTLTexture> texture(id<MTLDevice> dev, uint32_t i) {
     uint32_t mips = t->mips ? t->mips : 1;
     if (mips > full) {                               /* more levels than the size has: the extra ones are not drawn */
         static int said;
-        if (!said) said = 1, fprintf(stderr, "[3d] cars: texture %s (%ux%u) has %u mip levels, %u at most; %u used\n",
-                                     t->name, t->w, t->h, mips, full, full);
+        if (!said) said = 1, fprintf(stderr, "[3d] %s: texture %s (%ux%u) has %u mip levels, %u at most; %u used\n",
+                                     who, t->name, t->w, t->h, mips, full, full);
         mips = full;
     }
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt[t->format] width:t->w height:t->h mipmapped:mips > 1];
@@ -309,7 +306,7 @@ static id<MTLTexture> texture(id<MTLDevice> dev, uint32_t i) {
     id<MTLTexture> x = [dev newTextureWithDescriptor:d];
     if (!x) {
         static int said;
-        if (!said) said = 1, fprintf(stderr, "[3d] cars: texture %s (%ux%u) could not be made; drawn untextured\n", t->name, t->w, t->h);
+        if (!said) said = 1, fprintf(stderr, "[3d] %s: texture %s (%ux%u) could not be made; drawn untextured\n", who, t->name, t->w, t->h);
         return nil;
     }
     const uint8_t *p = t->data;
@@ -321,6 +318,16 @@ static id<MTLTexture> texture(id<MTLDevice> dev, uint32_t i) {
         p += row * rows;
         w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1;
     }
+    return x;
+}
+
+/* The cache's texture i on the GPU, made at its first use; nil if it cannot be (said once a kind). */
+static id<MTLTexture> texture(id<MTLDevice> dev, uint32_t i) {
+    if (i >= g_c.ntextures) return nil;
+    if (g_tex_state[i]) return g_tex_state[i] > 0 ? g_tex[i] : nil;
+    g_tex_state[i] = -1;
+    id<MTLTexture> x = gta2_view3d_g3_texture_make(dev, &g_c.textures[i], "cars");
+    if (!x) return nil;
     g_tex[i] = x, g_tex_state[i] = 1;
     return x;
 }
@@ -575,7 +582,7 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     static uint8_t said_fit[1024];
     if (peds_check < 0) peds_check = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "peds");
     if (peds_check && mi < 1024 && !said_fit[mi])
-        said_fit[mi] = 1, fprintf(stderr, "[3d] peds car fit: key %d -> %s, %.5f blocks a GTA III unit (car length %.3f blocks, table scale %.2f)\n",
+        said_fit[mi] = 1, fprintf(stderr, "[3d] peds check: car fit: key %d -> %s, %.5f blocks a GTA III unit (car length %.3f blocks, table scale %.2f)\n",
                                   car->key, m->name, s, pl.len, en ? en->scale : 1.0f);
     float pitch = v3d_car_pitch(g_map, &pl);
     if (en && en->flip) fwd[0] = -fwd[0], fwd[1] = -fwd[1], pitch = -pitch;   /* half a turn: the model's front is the car's back */

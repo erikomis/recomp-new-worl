@@ -24,7 +24,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_PEDS3D = 967, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -139,6 +139,11 @@ static hle_menu_item_t g_cars3dm[2];
  * as the game's sprites, at once; the textures come from the same converted folder as the cars. */
 static int g_fx3d = 1;
 static hle_menu_item_t g_fx3dm[2];
+/* GTA2 in 3D: the people drawn with the user's GTA III ped models and animations (gta2_view3d_peds.m) or as the
+ * game's sprites, at once; the models' folder (the peds converter's output), gta3-peds/ beside the ini unless the ini says. */
+static int g_peds3d = 1;
+static char g_peds3d_dir[PATH_MAX];
+static hle_menu_item_t g_peds3dm[2];
 static char g_gview_label[4][32];
 int gta_menu_gta2_view(void) { return g_gta2 ? g_gview : 100; }
 void gta_menu_gta2_set_view(int pct) { if (pct >= 100 && pct <= 150) g_gview = pct; }   /* --view too: any step */
@@ -166,6 +171,19 @@ int gta_menu_gta2_fx3d(void) { return g_gta2 && g_fx3d; }
 void gta_menu_gta2_toggle_fx3d(void) {     /* the "3D effects" item flipped from a key script (host-fx3d), as the menu would */
     g_fx3d = !g_fx3d;
     save_all();
+}
+int gta_menu_gta2_peds3d(void) { return g_gta2 && g_peds3d; }
+void gta_menu_gta2_toggle_peds3d(void) {   /* the "3D people" item flipped from a key script (host-peds3d), as the menu would */
+    g_peds3d = !g_peds3d;
+    save_all();
+}
+/* The GTA III people's folder: [game] peds3d_dir (from the ini's folder when relative), else gta3-peds beside the ini. */
+const char *gta_menu_gta2_peds3d_dir(char *buf, size_t n) {
+    char dir[PATH_MAX];
+    if (g_peds3d_dir[0] == '/') { snprintf(buf, n, "%s", g_peds3d_dir); return buf; }
+    if (!gta_menu_gta2_dir(dir, sizeof dir)) return NULL;
+    snprintf(buf, n, "%s/%s", dir, g_peds3d_dir[0] ? g_peds3d_dir : "gta3-peds");
+    return buf;
 }
 /* The GTA III models' folder: [game] cars3d_dir (from the ini's folder when relative), else gta3-cars beside the ini. */
 const char *gta_menu_gta2_cars3d_dir(char *buf, size_t n) {
@@ -249,6 +267,7 @@ static void save_all(void) {
     if (g_gta2) ini_set("game", "mode3d", g_gta2_3d_want ? "on" : "off");
     if (g_gta2) ini_set("game", "cars3d", g_cars3d ? "gta3" : "boxes");
     if (g_gta2) ini_set("game", "fx3d", g_fx3d ? "gta3" : "sprites");
+    if (g_gta2) ini_set("game", "peds3d", g_peds3d ? "gta3" : "sprites");
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_gview); ini_set("game", "camera", v); }
     snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v);
     ini_set("present", "picture", k_pic[g_pic]);
@@ -291,6 +310,7 @@ static void menu_chosen(int id) {
     else if (id == ID_3D || id == ID_3D + 1) g_gta2_3d_want = id - ID_3D;
     else if (id == ID_CARS3D || id == ID_CARS3D + 1) g_cars3d = id - ID_CARS3D == 0;
     else if (id == ID_FX3D || id == ID_FX3D + 1) g_fx3d = id - ID_FX3D == 0;
+    else if (id == ID_PEDS3D || id == ID_PEDS3D + 1) g_peds3d = id - ID_PEDS3D == 0;
     else if (id >= ID_GVIEW && id < ID_GVIEW + 4) g_gview = k_gview[id - ID_GVIEW];
     else if (id >= ID_FPS && id < ID_FPS + 3) g_fps = k_fps[id - ID_FPS];
     else if (id >= ID_PIC && id < ID_PIC + 3) g_pic = id - ID_PIC;
@@ -408,6 +428,10 @@ static void menu_open(void) {
         g_fx3dm[1].label = "Sprites", g_fx3dm[1].id = ID_FX3D + 1, g_fx3dm[1].checked = !g_fx3d;
         g_main[n].label = "3D effects"; g_main[n].hint = "with the 3D view";   /* smoke, fire, explosions: GTA III's textures */
         g_main[n].sub = g_fx3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+        g_peds3dm[0].label = "GTA III models", g_peds3dm[0].id = ID_PEDS3D, g_peds3dm[0].checked = g_peds3d;
+        g_peds3dm[1].label = "Sprites", g_peds3dm[1].id = ID_PEDS3D + 1, g_peds3dm[1].checked = !g_peds3d;
+        g_main[n].label = "3D people"; g_main[n].hint = "with the 3D view";   /* the people from your own GTA III disc, converted */
+        g_main[n].sub = g_peds3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
         for (int k = 0; k < 4; k++) {   /* more of the city around the player; like Widescreen, more counts as on screen */
             snprintf(g_gview_label[k], sizeof g_gview_label[k], k ? "%d%%" : "%d%% (original)", k_gview[k]);
             g_gviewm[k].label = g_gview_label[k], g_gviewm[k].id = ID_GVIEW + k, g_gviewm[k].checked = g_gview == k_gview[k];
@@ -495,6 +519,15 @@ void gta_menu_start(void) {
                 g_fx3d = 1;
             }
         }
+        if (g_gta2 && ini_get("game", "peds3d", v, sizeof v)) {
+            if (!strcasecmp(v, "sprites")) g_peds3d = 0;
+            else if (!strcasecmp(v, "gta3")) g_peds3d = 1;
+            else {
+                fprintf(stderr, "[3d] peds: peds3d=%s is not gta3 or sprites; using gta3\n", v);
+                g_peds3d = 1;
+            }
+        }
+        if (g_gta2) ini_get("game", "peds3d_dir", g_peds3d_dir, sizeof g_peds3d_dir);
         if (g_gta2 && ini_get("game", "camera", v, sizeof v)) gta_menu_gta2_set_view(atoi(v));
         if (g_gta2 && ini_get("present", "fxaa", v, sizeof v)) g_aa = !strcmp(v, "1");   /* the older key */
         if (ini_get("present", "aa", v, sizeof v))

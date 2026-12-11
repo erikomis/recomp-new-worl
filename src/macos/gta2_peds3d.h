@@ -70,6 +70,7 @@ typedef struct {
     g3p_bone_t bones[G3P_MAX_BONES];
     uint32_t nparts;
     g3p_part_t *parts;
+    uint32_t shared;                /* 1: parts are an earlier model's (index lines naming the same file share one load) */
 } g3p_model_t;
 
 typedef struct {
@@ -154,6 +155,10 @@ const char *g3p_group_clip(const g3p_groups_t *g, const char *group, int clip); 
 /* G3P_IDLE below walk_min, G3P_WALK below run_min, else G3P_RUN (the
  * thresholds are the caller's). */
 int g3p_choose(float speed, float walk_min, float run_min);
+/* The same with hysteresis: from prev (the clip playing, -1 none) the step
+ * down to a slower clip waits until speed is margin under its threshold
+ * (a ped whose measured speed hovers at a threshold does not flip clips). */
+int g3p_choose_hyst(int prev, float speed, float walk_min, float run_min, float margin);
 
 /* The forward (+Y) travel per second of the clip's root (its first track with
  * a translation): (last key's y - first key's y) / (their time apart), in GTA
@@ -164,7 +169,8 @@ float g3p_anim_stride(const g3p_anim_t *a);
  * Samples a at time t and b at tb (each looping over its duration, slerp
  * between keys, the first/last key before/after them), mixes the rotations
  * by blend (0 = a only, 1 = b only; translations are mixed linearly), and
- * chains to model space. a or b may be NULL: the bind pose stands in.
+ * chains to model space. a NULL: the bind pose stands in for it. b NULL (or
+ * blend 0 or less): no mix, a alone (a fade whose old clip is gone ends).
  * Bones without a track (or with no keys) keep their bind local. The root's
  * track translation replaces the root's local translation; other bones keep
  * their bind translation. drop_root_xy zeroes the x and y of the root's
@@ -188,9 +194,16 @@ typedef struct {
     int clip;                       /* the current clip (G3P_IDLE..), -1 before the first step */
     int prev_clip;                  /* the clip being faded out, -1 none */
     float t, prev_t;                /* their play times, seconds (not wrapped: g3p_pose loops) */
+    float rate, prev_rate;          /* their play rates (the old clip keeps its own while it fades) */
     float blend;                    /* the weight of prev_clip: 1 at a change, down to 0 over 0.15 s */
-    float pos[3];                   /* the last position given, GTA2 blocks */
+    float pos[3];                   /* the last position given, GTA2 blocks ... */
+    int have_pos;                   /* ...if one was (a NULL pos leaves it, and is no jump) */
     uint64_t frame;                 /* the last frame it was seen */
+    /* the ped's speed over the ground, measured by g3p_speed_note between the game's ticks */
+    float spd_pos[3];               /* the place at spd_tick */
+    uint64_t spd_tick;
+    uint32_t spd_n;                 /* ticks measured since the slot was (re)set; 0: no place yet */
+    float speed;                    /* blocks/s, eased */
 } g3p_slot_t;
 
 typedef struct {
@@ -200,22 +213,39 @@ typedef struct {
 } g3p_pool_t;
 
 /* Empties the pool; frame numbers given to g3p_pool_get count at frames_per_s
- * (0 is taken as 30). */
+ * (0 is taken as 30) and must never go back (a counter that restarts, at a new
+ * level, calls g3p_pool_init again first). */
 void g3p_pool_init(g3p_pool_t *p, uint32_t frames_per_s);
 /* The slot of ped (non-zero), seen now at pos (GTA2 blocks) on frame. A slot
  * is (re)set (no clip, times 0, no blend) when it is new, when its model is
- * not model, when pos is more than 1 block from its last, or when it was not
+ * not model, when pos is more than 1 block from the last pos given (none yet,
+ * or pos NULL: no jump), or when it was not
  * seen for over 2 s (a reused ped pointer). A new ped takes a free slot; when
  * there is none, the slots unseen for over 2 s are freed first. NULL when the
  * pool is still full (counted in p->full) or ped is 0. */
 g3p_slot_t *g3p_pool_get(g3p_pool_t *p, uint32_t ped, const char *model, const float pos[3], uint64_t frame);
 
+/* The ped's speed (blocks/s over the ground, x and y) from its place pos at
+ * the game's tick `tick` (a counter that never goes back, ticks_per_s a
+ * second): on each new tick, the distance from the last tick's place over
+ * the ticks between, eased (a third of the way a tick: GTA2 moves a walker
+ * 1/64 block most ticks and 1/32 some); the first measured tick sets it.
+ * A gap of more than 2 ticks (unseen) measures nothing and starts again
+ * from pos. Returns s->speed (0 until a tick is measured). */
+float g3p_speed_note(g3p_slot_t *s, const float pos[3], uint64_t tick, uint32_t ticks_per_s);
+
 /* Advances the slot by dt seconds (clamped to 0..0.1) at the rate
  * speed / (stride * scale), clamped to 0.5..2.0 (1 for G3P_IDLE or no stride);
  * speed in GTA2 blocks/s, stride from g3p_anim_stride, scale in GTA2 blocks
- * per GTA III unit. A clip change starts the new clip at 0 and a 0.15 s
- * cross-fade from the old one (blend 1 -> 0); the first clip starts with none.
- * Draw with g3p_pose(m, clip's anim, s->t, prev's anim, s->prev_t, s->blend, ...). */
-void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, float dt);
+ * per GTA III unit. A clip change cross-fades over 0.15 s from the old clip
+ * (blend 1 -> 0; the old clip goes on at its own rate); the first clip starts
+ * with none. The new clip starts at 0, or, between the cycles G3P_WALK,
+ * G3P_RUN and G3P_SPRINT with dur (the clips' durations in seconds, may be
+ * NULL) given, at the old clip's phase (the same fraction of its cycle: the
+ * feet stay in step). A change back to the clip still fading out takes it
+ * back where it is (no jump); a change to a third clip mid-fade keeps the
+ * heavier of the two as the one fading out. Draw with g3p_pose(m, clip's
+ * anim, s->t, prev's anim, s->prev_t, s->blend, ...). */
+void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, float dt, const float dur[G3P_CLIPS]);
 
 #endif

@@ -91,6 +91,7 @@
 #include "gta2_view3d_fx.h"
 #include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
+#include "gta2_view3d_peds.h"
 #include "gta2_view3d_shaders.metal.h"
 #include "gta2_view3d_spr.h"
 #include "gta2_view3d_tiles.h"
@@ -124,6 +125,7 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  uint32_t car; int key; uint8_t roof[3], roof_ok;
                  int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage, car_a9;
                  uint32_t ped, owner; int anim_state, ped_set; int remap; float ped_pos[3];   /* a ped's: see ped_read */
+                 uint32_t ped_flags; uint8_t ped_in_car, ped_head_ok; float ped_heading;
                } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
 /* flags: the image is mirrored on screen (the game's corners map it with the
@@ -1385,6 +1387,21 @@ static int car_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s) {
     c.damage = s->car_damage, c.stage = s->car_stage, c.wreck_countdown = s->car_a9;
     return gta2_view3d_cars_draw(e, &c);
 }
+/* A ped for gta2_view3d_peds_draw: what ped_read took, the sprite's place (blended by --fps, as its quad), its
+ * light before the fade and the fade. The heading is the ped's ([ped+0x168]+0x40), else (no physics object) the
+ * sprite's own angle. */
+static int ped_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s, int i, uint32_t me) {
+    v3d_ped_t p;
+    p.ped = s->ped, p.remap = s->remap, p.set = s->ped_set, p.is_player = s->ped && s->ped == me;
+    p.state = s->anim_state, p.flags = s->ped_flags, p.in_car = s->ped_in_car;
+    memcpy(p.pos, s->pos, sizeof p.pos), memcpy(p.tick_pos, s->ped_pos, sizeof p.tick_pos);
+    p.heading = s->ped_head_ok ? s->ped_heading : s->heading;
+    memcpy(p.shade, g_shade0[i], sizeof p.shade);
+    p.alpha = g_fade[i];
+    return gta2_view3d_peds_draw(e, &p);
+}
+static uint32_t player_of(void);
+static uint32_t g_game_n;                            /* the game's world ticks, unwrapped (game_time, below) */
 /* The sprite pass's encoder state (again after the cars' see-through parts, which set their own). */
 static void spr_bind(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, const v3d_uni_t *u) {
     [e setCullMode:MTLCullModeNone];
@@ -1428,7 +1445,14 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     int reset = g_fx_reset;
     if (reset) g_fx_t0 = game_t, g_fx_reset = 0;
     int fx = gta2_view3d_fx_frame(e, u, sizeof *u, view, (float)(game_t - g_fx_t0), reset);
+    /* GTA III's people (gta2_view3d_peds.h): those that walk, run or stand, drawn now; the rest keep their sprites */
+    int peds = gta2_view3d_peds_frame(e, u, sizeof *u, game_t, (uint64_t)g_game_n, reset);
     if (cars) for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_CAR) model[i] = (uint8_t)car_model(e, &g_spr[i]);
+    if (peds) {
+        uint32_t player = player_of(), me = 0;
+        if (player && guest_read(player + 0x2C4, &me, 4)) me = 0;   /* the player's ped (0x004A7FA2) */
+        for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_PED) model[i] = (uint8_t)ped_model(e, &g_spr[i], i, me);
+    }
     if (fx)
         for (int i = 0; i < g_nspr; i++)
             if (!model[i] && (g_spr[i].fx_rel >= 0 || g_spr[i].flame)) model[i] = (uint8_t)fx_take(&g_spr[i], i, eye);
@@ -1488,6 +1512,7 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)start[k] vertexCount:(NSUInteger)(start[k + 1] - start[k])];
     }
 cars_end:
+    if (peds) gta2_view3d_peds_end();
     if (fx) gta2_view3d_fx_end(e);                    /* the nearest effects, after every blended sprite */
     if (cars) gta2_view3d_cars_end(e);                /* the nearest see-through car parts, likewise */
     [vb release];
@@ -2888,51 +2913,51 @@ static void car_key_note(uint32_t spr) {
     }
 }
 
-/* The animation states a ped may be drawn as a GTA III model in: walk, run
- * and stand, each confirmed with GTA2_3D_CHECK=peds (wil, ste, bil: walking,
- * driving, shooting with the police after the player) against its speed and
- * the frames sub_00497DF0 picks for it (frame = set base + offset + [owner+0x68]):
- *  - 0 walk: frames 0..7 (0x25.. with a weapon); 0.47 blocks/s a tick (1/64
- *    block), some 0.94; upright, legs apart, in the ped sheet.
- *  - 1 run: frames 8..15 (0x2D.. with a weapon); 1.875 blocks/s (1/16 block a
- *    tick), cops after the player 1.4..1.9; also 0 against a wall.
- *  - 2 stand: frames 0x35..0x38, 0x8B with a weapon (ped+0x21C & 0x800); still.
- * Out: 3 (never seen), 4 (frames 0x73..0x82: aiming and shooting, upright but
- * an attack: GTA III's idle would be the wrong pose), 5 and 6 (punching,
- * getting into a car), 7, 8 and 9 (thrown, getting out), 10..16 (falling,
- * lying 0x48, getting up), 17 and 18, 19..21 (dead, 0x9B..0x9D). Nothing uses
- * it yet (the people's draw will). */
-static const uint8_t k_ped_gate[22] __attribute__((unused)) = { 1, 1, 1 };
-/* A person's size: GTA III units to blocks, one scale for everyone, so that
- * people and cars keep GTA III's proportion. The median of the GTA III car
- * models' fit (g3c_fit's uniform scale, blocks a GTA III unit, the table's
- * scale applied) over the 31 models drawn in wil, ste and bil with
- * GTA2_3D_CHECK=peds (each said once by gta2_view3d_cars.m): 0.139 (yankee)
- * to 0.268 (mule), mean 0.190, median 0.1888 (mafia). Nothing uses it yet. */
-#define V3D_PED_BLOCKS_PER_UNIT 0.1888f
+/* The animation states a ped is drawn as a GTA III model in (walk, run, stand) and a person's size are
+ * gta2_view3d_peds.h's (v3d_ped_gate, V3D_PED_BLOCKS_PER_UNIT), with their evidence. */
 
 /* ---- the GTA2 ped, read (v3d_sprite_t's ped fields) ----
- * A ped sprite (type 3) has its owner at [sprite+8] (sub_0040FEA0), the
- * object the animation picker sub_00497DF0 runs on (this = the owner; called
- * every tick from sub_0049C460, 0x0049C5D7): +0x6C its animation state
- * (0..0x15, the jump table at 0x004992BC), +0x7C the ped (sub_00433A20, as
- * sub_004BE060 takes it at 0x004BE2F8), +0x80 the sprite, +0x68 the frame in
- * the cycle, +0x10 a sub-state. The ped: +0x1AC, +0x1B0, +0x1B4 its place
- * (Q14), +0x244 the byte of its clothes' remap (0xFF none: sub_00435720 at
- * 0x00435762, the getter sub_00433BA0), +0x26C its sprite set 0, 1 or 2 (the
- * frame base 0, 0x9E or 0x13C, 0x00497E1C..0x00497E44). Each read with
- * guest_read; nothing written. -1: not read. */
+ * A ped sprite (type 3) has its owner at [sprite+8], the object the
+ * animation picker sub_00497DF0 runs on (this = the owner; called every tick
+ * from sub_0049C460, 0x0049C5D7): +0x6C its animation state (0..0x15, the
+ * jump table at 0x004992BC), +0x7C the ped, +0x80 the sprite, +0x68 the
+ * frame in the cycle, +0x10 a sub-state. Both are read as the game itself
+ * reads them for this very sprite, unchecked (as the cars' [sprite+8]):
+ * sub_004BE060 takes [sprite+8] through sub_0040FEA0 (0x004BE2ED, type 3)
+ * and the ped [owner+0x7C] through sub_00433A20 (0x004BE2F8), then reads the
+ * ped's +0x15C and +0x21C (0x004BE301, 0x004BE30B). The ped's fields come in
+ * one checked read, +0x168..+0x26F (a page not mapped is not read; then the
+ * ped is not read at all and stays a sprite): +0x168 its physics object
+ * (whose word +0x40 is its heading, Ang16: place_of_ped), +0x16C its car,
+ * +0x1AC, +0x1B0, +0x1B4 its place (Q14), +0x21C its flags (0x2000000 hidden,
+ * 0x1000000 burning, 0x800 armed), +0x244 the byte of its clothes' remap
+ * (0xFF none: sub_00435720 at 0x00435762, the getter sub_00433BA0), +0x26C
+ * its sprite set 0, 1 or 2 (the frame base 0, 0x9E or 0x13C, 0x00497E1C..
+ * 0x00497E44). The heading, a second checked read, only for a ped the 3D
+ * people may draw (its state gated in, not hidden, not in a car). Nothing is
+ * written. ped 0 and -1s: not read. */
 static void ped_read(uint32_t spr, v3d_sprite_t *s) {
-    s->anim_state = s->ped_set = s->remap = -1;
-    uint32_t own = 0, o[5], p[3], q[11];
-    if (guest_read(spr + 8, &own, 4) || !own) return;
-    s->owner = own;
-    if (guest_read(own + 0x6C, o, sizeof o)) return;   /* +0x6C .. +0x7C */
-    s->anim_state = (int)o[0], s->ped = o[4];
-    if (!s->ped) return;
-    if (!guest_read(s->ped + 0x1AC, p, sizeof p))
-        for (int i = 0; i < 3; i++) s->ped_pos[i] = (float)(int32_t)p[i] / 16384.0f;
-    if (!guest_read(s->ped + 0x244, q, sizeof q)) s->remap = (int)(q[0] & 0xFF), s->ped_set = (int)q[10];   /* +0x244, +0x26C */
+    s->anim_state = s->ped_set = s->remap = -1, s->ped = s->owner = 0;
+    s->ped_flags = 0, s->ped_in_car = 0, s->ped_head_ok = 0, s->ped_heading = 0;
+    uint32_t own = MEM32(spr + 8);
+    if (!own) return;
+    uint32_t ped = MEM32(own + 0x7C);
+    if (!ped) return;
+    uint8_t b[0x270 - 0x168];                        /* ped+0x168 .. ped+0x26F */
+    if (guest_read(ped + 0x168, b, sizeof b)) return;
+#define PED_U32(off) ((uint32_t)b[(off) - 0x168] | (uint32_t)b[(off) - 0x167] << 8 | (uint32_t)b[(off) - 0x166] << 16 | \
+                      (uint32_t)b[(off) - 0x165] << 24)
+    s->owner = own, s->ped = ped;
+    s->anim_state = (int)MEM32(own + 0x6C);
+    for (int i = 0; i < 3; i++) s->ped_pos[i] = (float)(int32_t)PED_U32(0x1AC + 4 * i) / 16384.0f;
+    s->ped_flags = PED_U32(0x21C);
+    s->ped_in_car = PED_U32(0x16C) != 0;
+    s->remap = b[0x244 - 0x168], s->ped_set = (int)PED_U32(0x26C);
+    uint32_t phys = PED_U32(0x168);
+#undef PED_U32
+    uint16_t a16 = 0;
+    if (v3d_ped_gate(s->anim_state) && !(s->ped_flags & 0x02000000u) && !s->ped_in_car && phys && !guest_read(phys + 0x40, &a16, 2))
+        s->ped_heading = v3d_heading_of_ang16(a16), s->ped_head_ok = 1;
 }
 
 /* GTA2_3D_CHECK=peds: the ped read against how it moves (a diagnostic).
@@ -2966,7 +2991,7 @@ static ped_track_t *ped_track(uint32_t ped) {
     return old;
 }
 static void ped_hist_say(uint32_t tick) {
-    fprintf(stderr, "[3d] peds hist (tick %u): state, ticks seen, speed blocks/s p10 p50 p90 max-bucket, share under 0.25\n", tick);
+    fprintf(stderr, "[3d] peds check: hist (tick %u): state, ticks seen, speed blocks/s p10 p50 p90 max-bucket, share under 0.25\n", tick);
     for (int s = 0; s < PT_STATES; s++) {
         uint64_t n = 0, c = 0;
         for (int b = 0; b < PT_BUCKETS; b++) n += g_pt_hist[s][b];
@@ -2978,7 +3003,7 @@ static void ped_hist_say(uint32_t tick) {
             if (g_pt_hist[s][b]) top = b;
             for (int k = 0; k < 3; k++) if (p[k] < 0 && (double)c >= q[k] * (double)n) p[k] = (float)b * 0.25f + 0.125f;
         }
-        fprintf(stderr, "[3d] peds hist: st %d n %llu p10 %.2f p50 %.2f p90 %.2f max %.2f still %.0f%%\n", s == 22 ? -1 : s,
+        fprintf(stderr, "[3d] peds check: hist: st %d n %llu p10 %.2f p50 %.2f p90 %.2f max %.2f still %.0f%%\n", s == 22 ? -1 : s,
                 (unsigned long long)n, p[0], p[1], p[2], (float)top * 0.25f, 100.0 * g_pt_hist[s][0] / (double)n);
     }
 }
@@ -2996,8 +3021,33 @@ static void ped_driver_note(uint32_t car) {
     for (int i = 0; i < nsaid; i++) if (said[i] == key) return;
     if (nsaid == 1024) return;
     said[nsaid++] = key;
-    fprintf(stderr, "[3d] peds driver: car model %d driver %08X remap %u w238 %d w240 %d set %u gang %08X\n", model, drv, d[3] & 0xFF,
+    fprintf(stderr, "[3d] peds check: driver: car model %d driver %08X remap %u w238 %d w240 %d set %u gang %08X\n", model, drv, d[3] & 0xFF,
             (int)d[0], (int)d[2], set, gang);
+}
+/* The facing (the people's yaw offset, gta2_view3d_peds.m's V3D_PED_YAW): for a walking or running ped that moved
+ * in a tick, the angle from its heading ([ped+0x168]+0x40) to the way it moved, as a circular mean; and its
+ * sprite's own angle (+0x00, as --fps blends it) against that heading. Said every 10 s with the histograms. */
+static double g_face_c, g_face_s, g_sa_abs;
+static uint64_t g_face_n, g_face_in30, g_sa_n, g_sa_same;
+static void ped_facing_note(const v3d_sprite_t *s, float dx, float dy) {
+    if (!s->ped_head_ok) return;
+    float d = hypotf(dx, dy);
+    if (d > 0.005f && (s->anim_state == 0 || s->anim_state == 1)) {
+        float fx = sinf(s->ped_heading), fy = -cosf(s->ped_heading);
+        float a = atan2f(fx * dy - fy * dx, fx * dx + fy * dy);    /* from the heading to the motion */
+        g_face_c += cos(a), g_face_s += sin(a), g_face_n++;
+        g_face_in30 += fabsf(a) < 30.0f * 3.14159265f / 180.0f;
+    }
+    float b = remainderf(s->heading - s->ped_heading, 2.0f * 3.14159265f);
+    g_sa_abs += fabsf(b), g_sa_n++, g_sa_same += fabsf(b) < 0.01f;
+}
+static void ped_facing_say(void) {
+    if (!g_face_n && !g_sa_n) return;
+    fprintf(stderr, "[3d] peds check: facing: %llu moves of walkers and runners: the motion is %.1f deg from the heading "
+            "(circular mean; %.0f%% within 30 deg); the sprite's angle against the heading: mean %.2f deg, the same in %.0f%% "
+            "of %llu draws\n", (unsigned long long)g_face_n, atan2(g_face_s, g_face_c) * 180.0 / 3.14159265,
+            g_face_n ? 100.0 * g_face_in30 / g_face_n : 0.0, g_sa_n ? g_sa_abs / g_sa_n * 180.0 / 3.14159265 : 0.0,
+            g_sa_n ? 100.0 * g_sa_same / g_sa_n : 0.0, (unsigned long long)g_sa_n);
 }
 static void ped_log(void) {
     if (!peds_check_on()) return;
@@ -3019,6 +3069,7 @@ static void ped_log(void) {
             if (e->tick && dt <= 2) {
                 float d = hypotf(s->ped_pos[0] - e->pos[0], s->ped_pos[1] - e->pos[1]);
                 e->v = d * 30.0f / (float)dt, e->path += d, e->ticks += dt;
+                ped_facing_note(s, s->ped_pos[0] - e->pos[0], s->ped_pos[1] - e->pos[1]);
                 int b = (int)(e->v / 0.25f);
                 g_pt_hist[st][b < PT_BUCKETS ? b : PT_BUCKETS - 1]++;
             } else e->path = 0, e->ticks = 0, e->states = 0, e->v = -1;
@@ -3039,7 +3090,7 @@ static void ped_log(void) {
         uint8_t grm = 0xFF;
         if (!guest_read(s->ped + 0x17C, &gang, 4) && gang) guest_read(gang + 0x101, &grm, 1);
         const uint8_t *pb = (const uint8_t *)p;
-        fprintf(stderr, "[3d] peds: tick %u wt %u ped %08X%s st %d sub %d f %u fr %d rel %d set %d remap %d flags %08X w20A %d w238 %d b23C %u "
+        fprintf(stderr, "[3d] peds check: tick %u wt %u ped %08X%s st %d sub %d f %u fr %d rel %d set %d remap %d flags %08X w20A %d w238 %d b23C %u "
                         "w240 %d w248 %d w24C %d w270 %d b225 %u %u %u %u gang %08X grm %d car %d tgt %d pos %.2f %.2f %.2f v %.2f mean %.2f states %06X\n",
                 tick, t16, s->ped, s->ped == me ? " (player)" : "", s->anim_state, (int)o[4], of[0], fr == 0xFFFF ? -1 : fr,
                 fr == 0xFFFF || s->ped_set < 0 ? -1 : (int)fr - 0x9E * s->ped_set, s->ped_set, s->remap, p[0x1C / 4],
@@ -3050,7 +3101,7 @@ static void ped_log(void) {
     }
     if (say) log_tick = tick;
     if (tick - hist_tick >= 300) {
-        hist_tick = tick, ped_hist_say(tick);
+        hist_tick = tick, ped_hist_say(tick), ped_facing_say();
         /* the gangs: 10 records of 0x144 bytes at [0x5EB898] (sub_0045D0AC..0x0045D0DA: new 0xCA8, sub_0045AE60
          * builds 10 x 0x144), a ped's +0x17C points at one, its remap the byte at +0x101; said when they change */
         static uint32_t said_hash;
@@ -3067,7 +3118,7 @@ static void ped_log(void) {
                     int n = 0;
                     for (; n < 16 && g[i][n] >= 0x20 && g[i][n] < 0x7F; n++) name[n] = (char)g[i][n];
                     name[n] = 0;
-                    fprintf(stderr, "[3d] peds gang %d at %08X: name \"%s\" remap %u\n", i, arr + 0x144u * (uint32_t)i, name, g[i][0x101]);
+                    fprintf(stderr, "[3d] peds check: gang %d at %08X: name \"%s\" remap %u\n", i, arr + 0x144u * (uint32_t)i, name, g[i][0x101]);
                 }
             }
         }

@@ -252,4 +252,62 @@ static const char *k_v3d_fx_src __attribute__((unused)) =
 "    return c;\n"
 "}\n";
 
+
+/* GTA III's people (gta2_view3d_peds.m), a library of their own, next to the
+ * cars'. A vertex is the peds cache's (gta2_peds3d.h's g3p_vertex_t, 44
+ * bytes: place, normal, uv, prelight, 4 weights summing 255 and 4 matrix
+ * indices); the body's in the skeleton's space, a rigid part's (head, hands)
+ * in its own, its indices rewritten when the buffer is made to its own
+ * matrix (16 + its number among the rigid parts) with all the weight. The
+ * palette (buffer 3, a 3x4 a matrix as three float4 rows) is the ped's, made
+ * on the CPU each frame: matrix i < 16 is the model-to-world times bone i's
+ * world times its inverse bind (the skin), 16 + r the model-to-world times
+ * the rigid part's bone world times its part-to-bone (never through the
+ * inverse bind). U is the city's (buffer 1 of the vertex, 0 of the fragment
+ * stage); PD the draw's (buffer 1 of the fragment stage): the material's colour, the game's
+ * light of the ped (rgb) and its fade (a), the sun's direction (the cars'),
+ * light: x ambient, y the sun, z textured. Lit as the cars are: prelight +
+ * ambient + the sun on the normal, times the material and its texture (its
+ * see-through texels cut), then the game's light of the ped, then the city's
+ * fog; a fading ped cut by the cars' ordered dither. */
+static const char *k_v3d_peds_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+"struct PV { packed_float3 p; packed_float3 n; packed_float2 uv; uchar4 pre; uchar4 w; uchar4 b; };\n"
+"struct PM { float4 r0, r1, r2; };\n"
+"struct PD { float4 col; float4 shade; float4 sun; float4 light; };\n"
+"struct PO { float4 pos [[position]]; float2 uv; float3 n; float3 pre; float dist; };\n"
+"vertex PO v3d_ped_vs(uint vid [[vertex_id]], const device PV *v [[buffer(0)]], constant U &u [[buffer(1)]],\n"
+"                     constant PM *pal [[buffer(3)]]) {\n"
+"    PV a = v[vid];\n"
+"    float4 p = float4(float3(a.p), 1), q = float4(float3(a.n), 0);\n"
+"    float3 w = float3(0), n = float3(0);\n"
+"    for (int k = 0; k < 4; k++) {\n"
+"        float f = float(a.w[k]) / 255.0f;\n"
+"        if (f <= 0) continue;\n"
+"        PM m = pal[a.b[k]];\n"
+"        w += f * float3(dot(m.r0, p), dot(m.r1, p), dot(m.r2, p));\n"
+"        n += f * float3(dot(m.r0, q), dot(m.r1, q), dot(m.r2, q));\n"
+"    }\n"
+"    PO o; o.pos = u.vp * float4(w, 1); o.uv = float2(a.uv); o.n = n;\n"
+"    o.pre = float3(a.pre.rgb) / 255.0f; o.dist = distance(w, u.eye.xyz);\n"
+"    return o;\n"
+"}\n"
+"fragment float4 v3d_ped_fs(PO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],\n"
+"                           constant U &u [[buffer(0)]], constant PD &d [[buffer(1)]]) {\n"
+"    float4 c = d.col;\n"
+"    if (d.light.z > 0) c *= t.sample(s, in.uv);\n"
+"    if (c.a < 0.5f) discard_fragment();\n"
+"    float3 n = normalize(in.n);\n"
+"    float3 rgb = c.rgb * (in.pre + d.light.x + d.light.y * max(dot(n, d.sun.xyz), 0.0f)) * d.shade.rgb;\n"
+"    if (d.shade.a < 0.999f) {\n"
+"        const float bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };\n"
+"        uint2 g = uint2(in.pos.xy) & 3u;\n"
+"        if (d.shade.a * 16.0f <= bayer[g.y * 4u + g.x] + 0.5f) discard_fragment();\n"
+"    }\n"
+"    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
+"    return float4(rgb, 1);\n"
+"}\n";
+
 #endif

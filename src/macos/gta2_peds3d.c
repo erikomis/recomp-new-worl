@@ -198,7 +198,7 @@ static int load_textures(g3p_cache_t *c, const char *dir, char *why, size_t wn)
 static void free_model(g3p_model_t *m)
 {
     uint32_t i;
-    if (m->parts) {
+    if (m->parts && !m->shared) {
         for (i = 0; i < m->nparts; i++) {
             free(m->parts[i].verts);
             free(m->parts[i].idx);
@@ -630,8 +630,13 @@ int g3p_open(g3p_cache_t *c, const char *dir, char *why, size_t n)
     }
     for (i = 0; i < count; i++) {
         g3p_model_t *m = &c->models[i];
+        uint32_t j;
         c->nmodels = i + 1;
-        if (load_model(m, dir, list[i].file, c->ntextures, why, n)) goto bad;
+        for (j = 0; j < i && strcmp(list[j].file, list[i].file); j++) {}
+        if (j < i) {                                /* a file an earlier line named: read once, its parts shared */
+            *m = c->models[j];
+            m->shared = 1;
+        } else if (load_model(m, dir, list[i].file, c->ntextures, why, n)) goto bad;
         memcpy(m->name, list[i].name, sizeof m->name);
         memcpy(m->group, list[i].group, sizeof m->group);
     }
@@ -874,6 +879,15 @@ int g3p_choose(float speed, float walk_min, float run_min)
     return G3P_RUN;
 }
 
+int g3p_choose_hyst(int prev, float speed, float walk_min, float run_min, float margin)
+{
+    int c = g3p_choose(speed, walk_min, run_min);
+    if (!(margin > 0.0f)) return c;
+    if (prev == G3P_RUN && c != G3P_RUN && speed >= run_min - margin) return G3P_RUN;
+    if (prev >= G3P_WALK && c == G3P_IDLE && speed >= walk_min - margin) return G3P_WALK;
+    return c;
+}
+
 float g3p_anim_stride(const g3p_anim_t *a)
 {
     uint32_t i;
@@ -1085,6 +1099,7 @@ static void slot_reset(g3p_slot_t *s, uint32_t ped, const char *model)
     snprintf(s->model, sizeof s->model, "%s", model);
     s->clip = -1;
     s->prev_clip = -1;
+    s->rate = s->prev_rate = 1.0f;
 }
 
 static int stale(const g3p_pool_t *p, const g3p_slot_t *s, uint64_t frame)
@@ -1104,7 +1119,7 @@ g3p_slot_t *g3p_pool_get(g3p_pool_t *p, uint32_t ped, const char *model, const f
     }
     if (s) {
         int reset = strncmp(s->model, model, sizeof s->model - 1) || stale(p, s, frame);
-        if (!reset && pos) {
+        if (!reset && pos && s->have_pos) {
             float dx = pos[0] - s->pos[0], dy = pos[1] - s->pos[1], dz = pos[2] - s->pos[2];
             reset = dx * dx + dy * dy + dz * dz > 1.0f;
         }
@@ -1124,12 +1139,36 @@ g3p_slot_t *g3p_pool_get(g3p_pool_t *p, uint32_t ped, const char *model, const f
         s = freeslot;
         slot_reset(s, ped, model);
     }
-    if (pos) memcpy(s->pos, pos, sizeof s->pos);
+    if (pos) memcpy(s->pos, pos, sizeof s->pos), s->have_pos = 1;
     s->frame = frame;
     return s;
 }
 
-void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, float dt)
+#define SPEED_EASE (1.0f / 3.0f)
+
+float g3p_speed_note(g3p_slot_t *s, const float pos[3], uint64_t tick, uint32_t ticks_per_s)
+{
+    uint64_t d;
+    if (!s || !pos) return s ? s->speed : 0.0f;
+    if (!ticks_per_s) ticks_per_s = 30;
+    if (s->spd_n && tick == s->spd_tick) return s->speed;
+    d = tick - s->spd_tick;
+    if (s->spd_n && tick > s->spd_tick && d <= 2) {
+        float dx = pos[0] - s->spd_pos[0], dy = pos[1] - s->spd_pos[1];
+        float v = sqrtf(dx * dx + dy * dy) * (float)ticks_per_s / (float)d;
+        if (isfinite(v)) s->speed = s->spd_n == 1 ? v : s->speed + (v - s->speed) * SPEED_EASE;
+        s->spd_n++;
+    } else {
+        s->spd_n = 1;                               /* a first place, or a gap: measured from here */
+    }
+    memcpy(s->spd_pos, pos, sizeof s->spd_pos);
+    s->spd_tick = tick;
+    return s->speed;
+}
+
+static int is_cycle(int clip) { return clip == G3P_WALK || clip == G3P_RUN || clip == G3P_SPRINT; }
+
+void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, float dt, const float dur[G3P_CLIPS])
 {
     float rate = 1.0f, d = stride * scale;
     if (!s) return;
@@ -1141,21 +1180,38 @@ void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, f
         if (rate > 2.0f) rate = 2.0f;
     }
     if (clip != s->clip) {
-        if (s->clip >= 0) {
-            s->prev_clip = s->clip;
-            s->prev_t = s->t;
-            s->blend = 1.0f;
-        } else {
+        if (s->clip < 0) {                          /* the first clip: no fade */
             s->prev_clip = -1;
             s->prev_t = 0.0f;
             s->blend = 0.0f;
+            s->t = 0.0f;
+        } else if (s->prev_clip >= 0 && clip == s->prev_clip) {
+            /* back to the clip still fading out: it takes over where it is, the fade turned round */
+            int c = s->clip;
+            float t = s->t, r = s->rate;
+            s->clip = s->prev_clip, s->t = s->prev_t, s->rate = s->prev_rate;
+            s->prev_clip = c, s->prev_t = t, s->prev_rate = r;
+            s->blend = 1.0f - s->blend;
+        } else {
+            float t = 0.0f;
+            if (s->prev_clip < 0 || s->blend < 0.5f) {  /* the current clip fades out (mid-fade: the heavier one) */
+                s->prev_clip = s->clip, s->prev_t = s->t, s->prev_rate = s->rate;
+            }
+            s->blend = 1.0f;
+            if (dur && is_cycle(clip) && is_cycle(s->prev_clip) && dur[s->prev_clip] > 0.0f && dur[clip] > 0.0f
+                && isfinite(s->prev_t)) {
+                float f = fmodf(s->prev_t / dur[s->prev_clip], 1.0f);
+                if (f < 0.0f) f += 1.0f;
+                t = f * dur[clip];                  /* the same point of the cycle: the feet stay in step */
+            }
+            s->t = t;
         }
         s->clip = clip;
-        s->t = 0.0f;
     }
+    s->rate = rate;
     s->t += dt * rate;
     if (s->prev_clip >= 0) {
-        s->prev_t += dt * rate;
+        s->prev_t += dt * s->prev_rate;
         s->blend -= dt / FADE_S;
         if (s->blend <= 1e-4f) {
             s->blend = 0.0f;
