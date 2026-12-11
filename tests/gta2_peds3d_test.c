@@ -329,7 +329,7 @@ static void test_table_pick(void)
     CHECK(g3p_table_load(&t, "/nonexistent/table.txt", why, sizeof why) == -1 && why[0]);
 }
 
-static void test_shipped_table(const char *path)
+static void test_shipped_table(const char *path, const char *namesfile)
 {
     g3p_table_t t;
     char why[256];
@@ -337,6 +337,37 @@ static void test_shipped_table(const char *path)
     CHECK(g3p_table_load(&t, path, why, sizeof why) == 0);
     if (why[0]) printf("  why: %s\n", why);
     CHECK(eq(g3p_table_pick(&t, 0, 1, 0x1000), "player"));
+    CHECK(eq(g3p_table_pick(&t, 0, 0, 0x1000), "cop"));
+    CHECK(g3p_table_pick(&t, 40, 0, 0x1000) != NULL);          /* a civilian: the default */
+
+    /* every model the table names is a GTA III ped (tools/gta3_xbox/pednames.txt) */
+    {
+        FILE *f = fopen(namesfile, "r");
+        static char names[256][40];
+        int nn = 0, key, found = 0;
+        char line[256];
+        CHECK(f != NULL);
+        while (f && fgets(line, sizeof line, f) && nn < 256) {
+            if (line[0] == '#' || line[0] == '\n') continue;
+            line[strcspn(line, "\r\n")] = 0;
+            snprintf(names[nn++], sizeof names[0], "%s", line);
+        }
+        if (f) fclose(f);
+        CHECK(nn > 50);
+        /* every pick of every key, over many ped pointers, is a listed name */
+        for (key = -1; key <= 255; key++) {
+            uint32_t p;
+            for (p = 0; p < 64; p++) {
+                const char *m = g3p_table_pick(&t, key == 255 ? 255 : key, 0, 0x01000000u + 0x300u * p);
+                int k, ok = 0;
+                if (!m) continue;
+                found++;
+                for (k = 0; k < nn; k++) if (!strcmp(names[k], m)) { ok = 1; break; }
+                if (!ok) printf("FAIL table model '%s' (key %d) is not in pednames.txt\n", m, key), failures++;
+            }
+        }
+        CHECK(found > 0);
+    }
 }
 
 static void test_groups(const char *shipped)
@@ -736,7 +767,7 @@ int main(int argc, char **argv)
     test_open_truncated();
     test_open_bad_version();
     test_table_pick();
-    test_shipped_table(argv[2]);
+    test_shipped_table(argv[2], argc > 5 ? argv[5] : "tools/gta3_xbox/pednames.txt");
     test_groups(argv[3]);
     test_choose();
     if (g3p_open(&c, fix, why, sizeof why) == 0) {

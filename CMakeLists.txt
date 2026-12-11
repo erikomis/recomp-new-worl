@@ -316,7 +316,8 @@ if(APPLE)
                 "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_peds.py" fixture "${CMAKE_BINARY_DIR}/peds3d-fixture")
             add_test(NAME gta2_peds3d COMMAND gta2_peds3d_test "${CMAKE_BINARY_DIR}/peds3d-fixture"
                 "${CMAKE_SOURCE_DIR}/config/gta2-gta3-peds.txt" "${CMAKE_SOURCE_DIR}/config/gta3-ped-animgroups.txt"
-                "${CMAKE_BINARY_DIR}/bin/gta3-peds")
+                "${CMAKE_BINARY_DIR}/bin/gta3-peds"
+                "${CMAKE_SOURCE_DIR}/tools/gta3_xbox/pednames.txt")
             set_tests_properties(gta2_peds3d_fixture_write PROPERTIES FIXTURES_SETUP peds3d_fixture)
             set_tests_properties(gta2_peds3d PROPERTIES FIXTURES_REQUIRED peds3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
