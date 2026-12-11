@@ -92,6 +92,7 @@
 #include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
 #include "gta2_view3d_peds.h"
+#include "gta2_view3d_shadow.h"
 #include "gta2_view3d_shaders.metal.h"
 #include "gta2_view3d_spr.h"
 #include "gta2_view3d_tiles.h"
@@ -1446,6 +1447,8 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     static uint8_t model[MAX_SPRITES];
     memset(model, 0, sizeof model);
     int cars = gta2_view3d_cars_frame(e, u, sizeof *u, view, game_t, g_map_live ? &g_map : NULL);
+    /* GTA III's blob shadows (gta2_view3d_shadow.h), queued by the cars and people below, drawn once they are; 0: a cache without them, or "3D effects" on sprites */
+    int shadows = gta2_view3d_shadow_frame(e, u, sizeof *u, g_map_live ? &g_map : NULL);
     /* GTA III's smoke, fire and explosions (gta2_view3d_fx.h): its time and pool before the cars give off theirs */
     int reset = g_fx_reset;
     if (reset) g_fx_t0 = game_t, g_fx_reset = 0;
@@ -1458,6 +1461,7 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         if (player && guest_read(player + 0x2C4, &me, 4)) me = 0;   /* the player's ped (0x004A7FA2) */
         for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_PED) model[i] = (uint8_t)ped_model(e, &g_spr[i], i, me);
     }
+    if (shadows) gta2_view3d_shadow_flush(e);
     if (fx)
         for (int i = 0; i < g_nspr; i++)
             if (!model[i] && (g_spr[i].fx_rel >= 0 || g_spr[i].flame)) model[i] = (uint8_t)fx_take(&g_spr[i], i, eye);
@@ -1479,7 +1483,7 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         else far[nb].d = hypotf(hypotf(g_spr[i].pos[0] - eye[0], g_spr[i].pos[1] - eye[1]), g_spr[i].pos[2] - eye[2]), far[nb++].i = i;
     int nsolid = (int)(p - o);
     for (int i = 0; i < g_nspr; i++)
-        if (g_spr[i].kind == K_CAR) {
+        if (g_spr[i].kind == K_CAR && !(shadows && model[i])) {   /* a GTA III model with its blob shadow has no rectangle too */
             float c[4][3], uv[4][2];
             float shadow[4] = { 0, 0, 0, 0.35f * g_fade[i] };   /* the cars' (Task 6: alpha 0.35), a little past the box so that it shows */
             v3d_spr_part(g_spr[i].corner, g_spr[i].uv, g_spr[i].part, c, uv);

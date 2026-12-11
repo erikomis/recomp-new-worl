@@ -190,7 +190,7 @@ end
 """
 
 
-def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", "coronastar")):
+def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", "coronastar", "shad_car", "shad_ped")):
     """The hand-built disc. extra_cars: more ide car lines; damaged: a model
     whose .dff in the archive overruns its clump; particle: the textures of
     models/particle.txd (None: no such file)."""
@@ -412,7 +412,7 @@ class Convert(unittest.TestCase):
         r = run_tool("convert", iso, out)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
-        self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 4 textures; skipped: testboat (boat), "
+        self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 6 textures; skipped: testboat (boat), "
                                    "ghostcar (no ghostcar.dff in gta3.img)\n"
                                    "env map: Reflection01 from particle.txd\n"
                                    "fx textures: smoke 0, fire 0, explosion 0, flame 0; not in particle.txd: "
@@ -425,8 +425,8 @@ class Convert(unittest.TestCase):
         self.assertEqual(c.sha256, hashlib.sha256(iso.read_bytes()).hexdigest())
         self.assertEqual((c.cars, c.wheels), ([("testcar", "testcar.g3m")], [("wheel_test", "wheel_test.g3m")]))
         names = [t.name for t in c.textures]
-        # "unused" is not stored; of particle.txd only the env map.
-        self.assertEqual(sorted(names), ["Reflection01", "bodytex", "gentex", "wheeltex"])
+        # "unused" is not stored; of particle.txd only the env map and the two blob shadows.
+        self.assertEqual(sorted(names), ["Reflection01", "bodytex", "gentex", "shad_car", "shad_ped", "wheeltex"])
         tex = {t.name: t for t in c.textures}
         self.assertEqual((tex["bodytex"].format, tex["bodytex"].w, tex["bodytex"].mips),
                          (cache.FORMATS["BC1"], 4, [bytes([7]) * 8]))
@@ -602,6 +602,7 @@ class RealConvert(unittest.TestCase):
                 self.assertLessEqual(len(m.colpairs), 8)
                 self.assertEqual([n for n, _ in m.fx_points], ["engine", "exhaust"])
             names = {t.name for t in c.textures}
+            self.assertLessEqual({"shad_car", "shad_ped"}, names)     # GTA III's blob shadows
             for role in cache.FX_ROLES:
                 lines_of_role = [t for r, t in c.fx if r == role]
                 self.assertGreaterEqual(len(lines_of_role), 1, role)

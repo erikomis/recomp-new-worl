@@ -82,6 +82,8 @@ FX_TEXTURES = (("smoke", ("smokeII_1", "smokeII_2", "smokeII_3", "smokeII_4")),
                ("fire", ("flame1", "flame5")),
                ("explosion", ("explo01", "explo04", "explo07", "explo10", "explo13")),
                ("flame", ("flame01", "flame05", "flame09", "flame13", "flame17", "flame21")))
+# GTA III's blob shadows of models/particle.txd (re3's CShadows loads them by name): under cars, under people.
+SHADOW_TEXTURES = ("shad_car", "shad_ped")
 LIGHT_DUMMIES = ("headlights", "taillights")
 ENV_MAP = "reflection01"            # the cars' env map, in particle.txd (lower case: the dicts' keys)
 CARCOLS_SECTIONS = ("col", "car")
@@ -314,7 +316,9 @@ def env_map(disc, textures):
     """GTA III's vehicle env map, "reflection01" of models/particle.txd (re3's
     CVehicleModelInfo loads it from there by name for the cars' env-mapped
     materials), stored in textures.bin under its own name like any texture.
-    Also stores the particle sprites (FX_TEXTURES) of the same file.
+    Also stores the particle sprites (FX_TEXTURES) and the blob shadows
+    (SHADOW_TEXTURES, by name, no index line: the 3D view finds them in
+    textures.bin) of the same file.
     Returns (what the summary says of the env map, the index's fx lines,
     what the summary says of the sprites)."""
     if not any(p.lower() == "models/particle.txd" for p, _ in disc.list()):
@@ -330,6 +334,9 @@ def env_map(disc, textures):
                 absent.append(n)
     counts = ", ".join("%s %d" % (role, sum(1 for r, _ in fx if r == role)) for role, _ in FX_TEXTURES)
     fx_say = counts + ("; not in particle.txd: " + ", ".join(absent) if absent else "")
+    for n in SHADOW_TEXTURES:
+        if n in particle:
+            textures.index(n, (particle,), "particle")
     if ENV_MAP not in particle:
         return "none (no %s in particle.txd)" % ENV_MAP, fx, fx_say
     textures.index(ENV_MAP, (particle,), "env map")

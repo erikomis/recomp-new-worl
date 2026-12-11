@@ -77,6 +77,7 @@
 #include "gta2_view3d.h"
 #include "gta2_view3d_cars.h"
 #include "gta2_view3d_fx.h"
+#include "gta2_view3d_shadow.h"
 #include "gta2_view3d_shaders.metal.h"
 
 int gta_menu_gta2_cars3d(void);                                   /* gta_menu.c: 1 GTA III models, 0 boxes */
@@ -604,6 +605,9 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     int burnt = en && en->burnt, state = g3c_car_state(car->damage, car->stage), charred = g3c_charred(state, burnt);
     int dent = g3c_dent_state(state, burnt), emit = g3c_emit_state(state, burnt, car->wreck_countdown);
     draw_model(e, dev, mi, mat, col, shade, extra, dist, dent, charred);
+    /* GTA III's blob shadow (gta2_view3d_shadow.h) on the ground under the model's box: half its length and width at the fit scale */
+    gta2_view3d_shadow_car(pl.centre[0], pl.centre[1], pl.centre[2], yaw, 0.5f * (m->bbox_max[1] - m->bbox_min[1]) * s,
+                           0.5f * (m->bbox_max[0] - m->bbox_min[0]) * s, car->alpha);
     if (emit != G3C_INTACT) {
         /* the engine point (v2's; else, a v1 cache, the converter's bbox rule), into the world by the car's matrix */
         float ep[3] = { 0, 0.75f * m->bbox_max[1], 0.6f * m->bbox_max[2] }, w[3];
@@ -677,6 +681,7 @@ void gta2_view3d_cars_exit(void) {
     if (g_draw_thread_set && pthread_equal(pthread_self(), g_draw_thread)) {
         cache_close();
         free(g_trans), g_trans = NULL;
+        gta2_view3d_shadow_exit();
         [g_pp_solid release], [g_pp_trans release], [g_ds_write release], [g_ds_test release], [g_smp release], [g_white release];
         g_pp_solid = g_pp_trans = nil, g_ds_write = g_ds_test = nil, g_smp = nil, g_white = nil, g_gpu = 0;
     } else {

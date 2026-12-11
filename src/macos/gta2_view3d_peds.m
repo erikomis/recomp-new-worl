@@ -46,6 +46,7 @@
 #include "gta2_view3d.h"
 #include "gta2_view3d_cars.h"
 #include "gta2_view3d_peds.h"
+#include "gta2_view3d_shadow.h"
 #include "gta2_view3d_shaders.metal.h"
 
 extern int g_gta2_3d_want;                                        /* gta_menu.c */
@@ -512,6 +513,7 @@ int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p) {
         [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:it->count indexType:MTLIndexTypeUInt32 indexBuffer:g->ib
                indexBufferOffset:(NSUInteger)it->first * 4];
     }
+    gta2_view3d_shadow_ped(p->pos, p->heading, p->alpha);      /* GTA III's blob under the feet (gta2_view3d_shadow.h) */
     g_n_model++;
     return 1;
 }
