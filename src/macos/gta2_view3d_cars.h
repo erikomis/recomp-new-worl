@@ -61,8 +61,8 @@ typedef struct {
  * (a box, not drawn yet, or more cars than the pose table keeps, said once). */
 int gta2_view3d_cars_pose(uint32_t car, v3d_car_pose_t *out);
 
-void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D cars", "3D effects" or "3D water"
-                                           says gta3 */
+void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D cars", "3D effects", "3D water" or
+                                           "3D people" says gta3 */
 void gta2_view3d_cars_exit(void);       /* gta2_main.c's exit (any thread): everything freed on the drawing thread, else (or before
                                            any 3D frame) left to _exit */
 
@@ -86,10 +86,20 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> enc, const v3d_car_t *car)
 int gta2_view3d_cars_glass(id<MTLRenderCommandEncoder> enc, float d);
 void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> enc);   /* the see-through parts still queued (nearest), the 5 s line */
 /* For the effects (gta2_view3d_fx.m), on the drawing thread after gta2_view3d_cars_frame: the cache if it is
- * open (it is kept while "3D cars", "3D effects" or "3D water" wants it), else NULL; and its texture i on the GPU (nil if
+ * open (it is kept while "3D cars", "3D effects", "3D water" or "3D people" wants it), else NULL; and its texture i on the GPU (nil if
  * it cannot be made). Both valid until the next gta2_view3d_cars_frame. */
 const g3c_cache_t *gta2_view3d_cars_cache(void);
 id<MTLTexture> gta2_view3d_cars_texture(id<MTLDevice> dev, uint32_t i);
+/* For the people's weapons (gta2_view3d_peds.m), likewise: the weapon model of the open cache by its exact name (the
+ * item's name in default.ide), NULL if none or no cache open; and what the cache has: 0 not open, -1 open but a v1 or v2
+ * cache (no weapons), 1 a v3. */
+const g3c_model_t *gta2_view3d_cars_weapon_model(const char *name);
+int gta2_view3d_cars_weapons_state(void);
+/* The weapon name at the model-to-world matrix m (3 rows of 4, row-major, as the people's), lit by shade (rgb) and drawn
+ * with alpha, using the frame uniforms u (the people's; it does not need the cars' frame). 1 drawn, 0 not (no such
+ * weapon, no cache, no GPU model). After it the encoder holds the cars' pipeline and buffers, not the caller's. */
+int gta2_view3d_cars_weapon(id<MTLRenderCommandEncoder> e, const void *u, size_t ulen, const char *name, const float m[12],
+                            const float shade[3], float alpha);
 /* For the shadows (gta2_view3d_shadow.m), likewise: GTA III's blob shadows of the open cache, looked up by name
  * when it opened: idx[0] shad_car's texture, idx[1] shad_ped's, -1 each one it has not (an old cache). 0: no cache open. */
 int gta2_view3d_cars_shadow_textures(int idx[2]);

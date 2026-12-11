@@ -134,7 +134,7 @@ static g3c_table_t g_t;
 static int g_open;                                   /* the cache and the table read */
 static int g_failed;                                 /* ...could not be, said; tried again when an option (cars, effects, water) changes (g3c_retry_latch) */
 static int g_want_said = -1;
-static int g_seen_cars = -1, g_seen_fx = -1;         /* the options g_failed was last judged against (fx: effects or water) */
+static int g_seen_cars = -1, g_seen_fx = -1;         /* the options g_failed was last judged against (cars: cars or people; fx: effects or water) */
 static int g_exit;                                   /* the process is leaving: nothing more is drawn */
 static pthread_t g_draw_thread;
 static int g_draw_thread_set;
@@ -257,10 +257,10 @@ static void cache_open(void) {
 
 void gta2_view3d_cars_start(void) {
     if (!g_gta2_3d_want) return;                     /* read at the first 3D frame, if F9 turns the view on */
-    if (gta_menu_gta2_cars3d() || gta_menu_gta2_fx3d() || gta_menu_gta2_water3d()) cache_open();
+    if (gta_menu_gta2_cars3d() || gta_menu_gta2_fx3d() || gta_menu_gta2_water3d() || gta_menu_gta2_peds3d()) cache_open();
     if (!gta_menu_gta2_cars3d()) fprintf(stderr, "[3d] cars: boxes (the option: [game] cars3d=boxes)\n");
     g_want_said = gta_menu_gta2_cars3d();
-    g_seen_cars = gta_menu_gta2_cars3d(), g_seen_fx = gta_menu_gta2_fx3d() || gta_menu_gta2_water3d();   /* a failure just said is not tried again at once */
+    g_seen_cars = gta_menu_gta2_cars3d() || gta_menu_gta2_peds3d(), g_seen_fx = gta_menu_gta2_fx3d() || gta_menu_gta2_water3d();   /* a failure just said is not tried again at once */
 }
 
 /* ---- the GPU ---- */
@@ -559,18 +559,18 @@ int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_
     g_frame_ok = 0, g_ntrans = 0, g_trans_next = 0, g_trans_sorted = 0, g_npose = 0;
     if (g_exit) return 0;
     if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
-    int want = gta_menu_gta2_cars3d(), fx = gta_menu_gta2_fx3d(), water = gta_menu_gta2_water3d();
+    int want = gta_menu_gta2_cars3d(), fx = gta_menu_gta2_fx3d(), water = gta_menu_gta2_water3d(), people = gta_menu_gta2_peds3d();
     if (want != g_want_said) {
         fprintf(stderr, "[3d] cars: %s (the option)\n", want ? "GTA III models" : "boxes");
         g_want_said = want;
     }
-    g_failed = g3c_retry_latch(g_failed, &g_seen_cars, &g_seen_fx, want, fx || water);   /* an option changed: tried again */
-    if (!want && !fx && !water) {                    /* the effects and the water take their textures from the cache too */
+    g_failed = g3c_retry_latch(g_failed, &g_seen_cars, &g_seen_fx, want || people, fx || water);   /* an option changed: tried again */
+    if (!want && !fx && !water && !people) {         /* the effects, the water and the people (their weapons) use the cache too */
         if (g_open) cache_close(), fprintf(stderr, "[3d] cars: the GTA III models freed\n");
         return 0;
     }
     if (!g_open && !g_failed) cache_open();
-    if (!g_open || !want) return 0;                  /* boxes: the cache kept for the effects or the water alone */
+    if (!g_open || !want) return 0;                  /* boxes: the cache kept for the effects, the water or the people alone */
     id<MTLDevice> dev = enc.device;
     if (gpu_init(dev) != 0) return 0;
     if (!g_trans && !(g_trans = malloc(sizeof *g_trans * MAX_TRANS))) return 0;
@@ -861,6 +861,43 @@ void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
 }
 
 const g3c_cache_t *gta2_view3d_cars_cache(void) { return g_open && !g_exit ? &g_c : NULL; }
+const g3c_model_t *gta2_view3d_cars_weapon_model(const char *name) { return g3c_weapon(gta2_view3d_cars_cache(), name); }
+int gta2_view3d_cars_weapons_state(void) {
+    const g3c_cache_t *c = gta2_view3d_cars_cache();
+    return !c ? 0 : c->version >= 3 ? 1 : -1;
+}
+
+/* A weapon of the open cache at the model-to-world matrix m (3 rows of 4, row-major, the people's), for the people's
+ * hands (gta2_view3d_peds.m): the people's frame uniforms u, the cars' light, its own pipelines and buffers (it does not
+ * need the cars' frame). Solid items first, then the see-through ones at once with the blended pipeline (no queue). */
+int gta2_view3d_cars_weapon(id<MTLRenderCommandEncoder> e, const void *u, size_t ulen, const char *name, const float m[12],
+                            const float shade[3], float alpha) {
+    const g3c_model_t *w = gta2_view3d_cars_weapon_model(name);
+    if (!w || !u || ulen > sizeof g_u) return 0;
+    id<MTLDevice> dev = e.device;
+    if (gpu_init(dev) != 0) return 0;
+    int mi = (int)(w - g_c.models);
+    if (model_make(dev, mi) != 0) return 0;
+    const gmodel_t *g = &g_gm[mi];
+    float m44[16], sh[4] = { shade[0], shade[1], shade[2], alpha };
+    static const float white[2][4] = { { 1, 1, 1, 1 }, { 1, 1, 1, 1 } };
+    mat44_of_rows34(m, m44);
+    cd_t d;
+    cd_base(&d, m44, sh, alpha < 0.999f);
+    [e setCullMode:MTLCullModeNone];
+    [e setVertexBytes:u length:ulen atIndex:1];
+    [e setFragmentBytes:u length:ulen atIndex:0];
+    [e setFragmentSamplerState:g_smp atIndex:0];
+    [e setVertexBuffer:g->vb offset:0 atIndex:0];
+    for (int pass = 0; pass < 2; pass++) {
+        [e setRenderPipelineState:pass ? g_pp_trans : g_pp_solid];
+        [e setDepthStencilState:pass ? g_ds_test : g_ds_write];
+        d.misc[0] = pass || alpha >= 0.999f ? 0.0f : 1.0f;   /* the dither cuts the solid parts; the see-through ones take the alpha */
+        for (int i = 0; i < g->nitems; i++)
+            if (g->items[i].trans == pass) draw_item(e, dev, g, &g->items[i], &d, white, 0);
+    }
+    return 1;
+}
 id<MTLTexture> gta2_view3d_cars_texture(id<MTLDevice> dev, uint32_t i) { return g_open && !g_exit ? texture(dev, i) : nil; }
 int gta2_view3d_cars_water_texture(void) { return !g_open || g_exit ? -2 : g_water; }
 int gta2_view3d_cars_shadow_textures(int idx[2]) {
