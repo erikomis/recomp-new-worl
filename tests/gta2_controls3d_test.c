@@ -96,9 +96,17 @@ static int g_next_a(const game_t *g) {
     return ((g->a + (turn == C3_LEFT ? s : turn == C3_RIGHT ? -s : 0)) % 1440 + 1440) % 1440;
 }
 
+/* C19: while acting, every up a tick needs but at most one down, and no down with an up. */
+static void check_acting_shape(const c3_key_t *out, int n) {
+    int ups = 0, downs = 0;
+    for (int i = 0; i < n; i++) { if (out[i].down) downs++; else ups++; }
+    CHECK(downs <= 1 && !(downs && ups), "acting: %d ups and %d downs in one tick", ups, downs);
+}
+
 static int tick(c3_t *c, game_t *g, int may_act, float yaw) {
     c3_key_t out[8];
     int n = c3_tick(c, may_act, (uint16_t)g->a, yaw, out);
+    if (may_act) check_acting_shape(out, n);
     g_send(g, out, n, may_act ? 0 : c->phys | c->pad_keys, may_act ? "tick" : "tick off");
     g_tick(g);
     return n;
@@ -501,6 +509,62 @@ static void test_wrap_and_reverse(void) {
     CHECK((g.keys & LR) == C3_LEFT, "30 further on the same side: turned: %#x", g.keys);
 }
 
+/* C20's wrap band: the target starts 715 to one side and, a tick after the turn key
+ * goes down, jumps a further 40..96 the same way (a camera swinging past the half
+ * turn). The error crosses the +-720 wrap with the key held: it keeps its side, no
+ * flip, and the long way round is finished. */
+static void test_wrap_band(void) {
+    static const int jump[] = { 40, 60, 80, 96 };
+    for (int one = 0; one < 2; one++)
+        for (int dir = -1; dir <= 1; dir += 2)
+            for (unsigned j = 0; j < sizeof jump / sizeof jump[0]; j++)
+                for (int a0 = 0; a0 < 1440; a0 += 45) {
+                    c3_t c = { 0 };
+                    game_t g;
+                    g_init(&g, a0, one);
+                    c.script = C3_UP;
+                    int r = ((a0 + dir * 715) % 1440 + 1440) % 1440, before = fails;
+                    unsigned side = 0, want = dir > 0 ? C3_LEFT : C3_RIGHT;
+                    int k = steps_to(715 + jump[j] - C3_SETTLE);
+                    for (int t = 0; t <= k + 12 && fails == before; t++) {
+                        if (t == 1) r = ((r + dir * jump[j]) % 1440 + 1440) % 1440;
+                        tick(&c, &g, 1, v3d_heading_of_ang16((uint16_t)r));
+                        unsigned turn = g.keys & LR;
+                        CHECK(!turn || turn == want, "one %d dir %d jump %d a0 %d tick %d: turned %#x", one, dir, jump[j], a0, t, turn);
+                        if (turn) side = turn;
+                        if (t >= k + 2)
+                            CHECK(abs(wrap(r - g.a)) <= C3_SETTLE, "one %d dir %d jump %d a0 %d: |e| %d at tick %d",
+                                  one, dir, jump[j], a0, abs(wrap(r - g.a)), t);
+                    }
+                    CHECK(side == want, "one %d dir %d jump %d a0 %d: the last turn %#x", one, dir, jump[j], a0, side);
+                }
+}
+
+/* C19 directly: the hand's DOWN and RIGHT are down when the translator takes over, and it wants UP and LEFT. */
+static void test_acting_shape(void) {
+    for (int one = 0; one < 2; one++) {
+        c3_t c = { 0 };
+        game_t g;
+        g_init(&g, 720, one);
+        hand(&c, &g, C3_DOWN, C3_DOWN, 1);
+        hand(&c, &g, C3_RIGHT, C3_RIGHT, 1);
+        g_tick(&g); g_tick(&g);
+        c.keys = 0; c.script = C3_UP;
+        float yaw = v3d_heading_of_ang16(720 + 120);   /* 120 to the left: UP and LEFT */
+        c3_key_t out[8];
+        int n = c3_tick(&c, 1, (uint16_t)g.a, yaw, out);
+        CHECK(n == 2 && !out[0].down && !out[1].down, "one %d: the first tick, the two ups alone: %d", one, n);
+        g_send(&g, out, n, 0, "shape 1"); g_tick(&g);
+        n = c3_tick(&c, 1, (uint16_t)g.a, yaw, out);
+        CHECK(n == 1 && out[0].down && out[0].ctrl == C3_UP, "one %d: then UP alone: %d", one, n);
+        g_send(&g, out, n, 0, "shape 2"); g_tick(&g);
+        n = c3_tick(&c, 1, (uint16_t)g.a, yaw, out);
+        CHECK(n == 1 && out[0].down && out[0].ctrl == C3_LEFT, "one %d: then LEFT: %d", one, n);
+        g_send(&g, out, n, 0, "shape 3"); g_tick(&g);
+        CHECK(g.keys == (C3_UP | C3_LEFT), "one %d: %#x", one, g.keys);
+    }
+}
+
 /* "Left" held 600 ticks with GTA III's tether camera following the ped: a wide circle. */
 static void test_tether_circle(void) {
     c3_t c = { 0 };
@@ -547,14 +611,17 @@ static void test_tether_circle(void) {
            up, laps, end, rmin, rmax, worst);
     CHECK(laps >= 1, "no whole lap: turned %d", turned[599] - turned[100]);
     CHECK(up >= 480, "UP in %d of 600 ticks", up);
-    CHECK(rmin >= 2.0, "the path came %.2f from its centroid", rmin);
+    /* The circle's radius is the rope, D (the ped walks across it round the camera's eye): the brief's
+     * "at least 2 blocks" is D itself, so the bound is D within 10% either way. A spin in place would be
+     * (1/16) / (48 * 2pi / 1440) = 0.30 block. */
+    CHECK(rmin >= 0.9 * D && rmax <= 1.1 * D, "the path %.2f..%.2f from its centroid, the rope %.2f", rmin, rmax, D);
     CHECK(worst <= 0.15f, "the camera's distance off by %.3f", worst);
 }
 
 int main(void) {
     test_step(); test_intent(); test_reach_every_heading(); test_half_turn_one_side(); test_walk_rule();
     test_intent_zero_releases(); test_release_on_every_change(); test_hand_keys_back(); test_no_double_key();
-    test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_tether_circle();
+    test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_wrap_band(); test_acting_shape(); test_tether_circle();
     if (fails) { printf("gta2_controls3d: %d failures\n", fails); return 1; }
     printf("gta2_controls3d: all passed\n");
     return 0;

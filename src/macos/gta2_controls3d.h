@@ -68,9 +68,14 @@ int      c3_pad(c3_t *c, int16_t lx, int16_t ly, unsigned dpad, c3_key_t out[8])
  *   while e is within C3_WRAP_BAND of the half-turn wrap. The turn key is none
  *   within C3_SETTLE, and none for a turn against the last one within
  *   C3_REVERSE; else LEFT for e > 0, RIGHT for e < 0. UP while |e| < C3_WALK_MAX.
- * - It sends every up a tick needs but at most one down, and none with an up:
- *   GTA2 reads one event a tick, so the keys it holds are the keys the game
- *   has (C18), and the prediction stays exact. */
+ * - It sends every up a tick needs but at most one down, and none with an up
+ *   (C19): GTA2 reads one event a tick (C18), so a single change lands in the
+ *   tick it is sent and the one-tick prediction holds. A tick that sends two
+ *   ups (the intent gone, or swung past C3_WALK_MAX) is not exact: the second
+ *   up, and a down sent the tick after, reach the game a tick late, so the
+ *   ramp runs a tick ahead of the game's for that turn. The cost is an early
+ *   release and a press again on the same side; C3_REVERSE keeps it from
+ *   becoming a flip. */
 int      c3_tick(c3_t *c, int may_act, uint16_t a, float cam_yaw, c3_key_t out[8]);
 /* The host's own view of the keys after something the hooks did not see (the
  * option turned on, the F10 menu closed, focus regained): `keys` and `phys`
