@@ -4065,3 +4065,61 @@ a força do meio-dia do GTA III); carro em salto só coberto por teste de
 unidade, sem captura (nenhum foi alcançado); margem e tamanho da pessoa
 ajustados a olho contra as capturas. (`work/s1/` e `work/s1/fix/`, evidência
 local, não versionada.)
+
+## Vista 3D com pessoas do GTA III, etapa 2: cada estado da pessoa, rastreado (11 de dezembro de 2026)
+
+**O registro.** `GTA2_3D_CHECK=peds2` (`gta2_view3d.m`, `peds2_log`) escreve,
+uma vez por tick do mundo, só com leituras conferidas (`guest_read`) e
+tabelas estáticas, sem escrever nada no jogo: uma linha por pessoa a até 10
+blocos do jogador quando algo muda (o `Char` `[ped+0x168]` com estado
+`+0x6C`, quadro e contador em bytes `+0x68`/`+0x70`, a duração do quadro
+`+0x71`, o carro em que entra `+0x154`, a porta `+0x24C`, o carro em que
+está `+0x16C`, as flags `+0x21C`, a vida `+0x216`, `+0x238`/`+0x240`,
+`+0x278`/`+0x27C`, a arma, e o lugar da pessoa no referencial do carro);
+uma linha por carro dessas pessoas (as quatro portas, motorista,
+passageiros, posição e rumo); quem é quem uma vez por tipo; a arma, os
+pontos de procurado (`ped+0x20A`, 600 por estrela) e o nível de polícia do
+jogador quando mudam. A palavra é inteira: `peds` (etapa 1) e `peds2` não
+ligam uma à outra (`check_word`).
+
+**O que se viu** (wil; carro, roubo de carro, policial tirando o jogador do
+carro, cada arma, atropelamento, 10 minutos procurado; tabela completa em
+`.superpowers/sdd/peds2-research/trace-findings.md`):
+- todo sprite de pessoa desenhado tem `[spr+8] == [ped+0x168]` (0 exceções);
+- estados: 4 soco ou arremesso (armas de fogo atiram no 2 com a flag
+  0x800), 5 um pulo de 9 quadros antes de parar ou da porta, 6 entrar
+  (quadros 0..4 junto com a porta, 9..12 o puxão num roubo), 7 sair, 8
+  arremessado do carro, 9 o policial puxando o motorista, 10 caído, 12
+  tropeço ou mergulho (e queimando), 13 de bruços vivo, 15 e 16 caindo de
+  frente e de costas, 18 transitório, 19 e 20 mortos de bruços e de costas,
+  21 morto queimado; 3, 11 e 17 não apareceram;
+- morto é `+0x278 == 9` com vida 0, não o estado: 19 e 14 também servem a
+  pessoas vivas;
+- a porta do motorista é a porta 0, à esquerda do carro: `+rx` do CARI é a
+  esquerda e `+ry` a frente; o motorista do GTA 2 entra pelo lado LHS do
+  GTA III, o do volante, sem `CAR_shuffle`;
+- a porta abre em 3 ticks por quadro, fica aberta 1 tick e fecha antes de a
+  pessoa sentar (entrar 26..38 ticks, sair 25); a espera de 50 ticks nunca
+  aconteceu;
+- no roubo a vítima é criada e arremessada no tick em que a porta chega ao
+  quadro 4; o motorista do trânsito antes disso é um boneco compartilhado
+  (o segundo ped do pool, o `car+0x54` de vários carros ao mesmo tempo);
+- pessoa sentada tem `Char` 0 sempre;
+- armas: o índice do jogador é o tipo da arma (−1 punhos, 0 pistola, 1
+  metralhadora, 2 bazuca, 3 eletroarma, 4 molotov, 5 granada, 6 escopeta,
+  8 lança-chamas, 9 metralhadora com silenciador, 10 pistola dupla; a 7
+  não veio com `GODOFGTA`); policiais com tipo 0.
+
+**Não alcançado por roteiro** (fica para uma sessão ao vivo do dono, com
+`trace.sh live`): os estados 11 e 17 (eletrocutado: a eletroarma atirou e não
+acertou ninguém), mais de uma estrela de procurado (o jogador morre logo e
+renasce sem armas), portanto SWAT, FBI e exército, e médico e bombeiro (nenhuma
+ambulância nem caminhão de bombeiros veio em 60 a 80 s).
+
+**Repetição:** o trajeto das armas duas vezes, `GTA2_3D_CHECK=peds2` contra
+sem a variável, 3D ligado: 2020 ticks em comum, 0 diferentes. `leaks` aos
+100 s: 419 contra 418; o nó a mais está nos ciclos do `NSXPCConnection` do
+próprio sistema, as outras linhas iguais. Com `GTA2_3D_CHECK=peds`, 641
+linhas da etapa 1 e nenhuma de `peds2`. Duas execuções de 10 minutos
+procurado foram até o fim sem queda. (`work/peds2/`: evidência local, não
+versionada.)

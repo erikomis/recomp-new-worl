@@ -2796,6 +2796,7 @@ static void fire_frame(void) {
     }
 }
 static void ped_log(void);
+static void peds2_log(void);
 
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
@@ -2883,6 +2884,7 @@ void gta2_view3d_draw_end(void) {
     }
     g_ck_frames++, g_ck_spr += (uint64_t)g_nspr;
     ped_log();                                       /* GTA2_3D_CHECK=peds */
+    peds2_log();                                     /* GTA2_3D_CHECK=peds2 */
     live_report(g_nspr);
     double used = 100.0 * (double)g_used_px / ((double)ATLAS * ATLAS);
     if (used > g_ck_used_max) g_ck_used_max = used;
@@ -2988,9 +2990,17 @@ static void ped_read(uint32_t spr, v3d_sprite_t *s) {
  * drawn ped (its fields, a few more of the ped's, its mean speed over the
  * second and the states it was in); every 10 s the histograms; each car
  * driver's (car model, remap, +0x238, +0x240, set) once. */
+/* GTA2_3D_CHECK holds w as a whole comma-separated word ("peds" is not in "peds2"). */
+static int check_word(const char *w) {
+    const char *e = getenv("GTA2_3D_CHECK");
+    size_t n = strlen(w);
+    for (const char *p = e; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL)
+        if (!strncmp(p, w, n) && (p[n] == ',' || !p[n])) return 1;
+    return 0;
+}
 static int peds_check_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "peds");
+    if (on < 0) on = check_word("peds");
     return on;
 }
 #define PT_N 256
@@ -3144,6 +3154,271 @@ static void ped_log(void) {
                 }
             }
         }
+    }
+}
+
+/* GTA2_3D_CHECK=peds2: what every ped near the player does, each world tick (people stage 2's trace, a
+ * diagnostic; .superpowers/sdd/peds2-research/peds2.md). Read-only, checked reads, fixed static tables.
+ *  - The ped pool [0x5E5BBC]: its active list at +4, the next ped at ped+0x160 (sub_00403890; peds2.md 1.3),
+ *    walked once a world tick, at most 1024 steps (a cut walk is said).
+ *  - A ped line for each ped within 10 blocks of the player (at most 64 a tick) that is the player, or in an anim
+ *    state outside {0, 1, 2}, or has ped+0x154 or the flag 0x8000000, or changed since its last line (any field
+ *    but f, tk and rel). Char = [ped+0x168] (st f tk per ev sub: Char+0x6C, the bytes +0x68 +0x70 +0x71 (the ticks a
+ *    frame lasts, compared with +0x70 at 0x00499061), +0x0C, +0x10; peds2.md 1.1);
+ *    pst ped+0x278/+0x27C, car154 +0x154, door the byte +0x24C, car16C +0x16C, flags +0x21C, hp the word +0x216,
+ *    w238 +0x238, w240 +0x240; wpn [w+0x1C] of the weapon GetCurrentWeapon (sub_00434D70) would give, read
+ *    without calling it: w238 2: the player's ([ped+0x15C]: index the word +0x788, -1 none, the array +0x718,
+ *    sub_004A4870); else in a car: "car" (the car's own weapon, a pool lookup not repeated here); else flag
+ *    0x2000 ? +0x174 : flag 0x200 ? none : +0x170 (0x00434E31..0x00434E4A). -1 none. rel: the ped's place
+ *    (+0x1AC.., Q14) in the frame of the car [ped+0x154] (else +0x16C), blocks, x right, y forward; the car's
+ *    place and heading from its sprite [car+0x50] as place_of_sprite reads them (+0x14 Q14, the word +0x00
+ *    through v3d_heading_of_ang16: 0 north, clockwise, forward (sin h, -cos h) with y south).
+ *  - A car line for each car of a ped line: its doors car+0x0C+16i (+0 the open frame 0..4, +4 the state,
+ *    +8 the ped using it; peds2.md 1.3), the driver car+0x54, the passengers (pool peds with +0x16C the car,
+ *    not the driver), and its place and heading.
+ *  - A who line once per (remap, set, w238, w240, hp, wpn, car model) for the pool peds within 20 blocks.
+ *  - The player's weapon, wanted points (the word ped+0x20A) and the police level [[0x66B7A0]+0x65C], each on a
+ *    change; once a level, the drawn peds whose [spr+8] was their [ped+0x168]. */
+#define P2_POOL_VA 0x005E5BBCu
+#define P2_MAX 1024
+typedef struct {
+    uint32_t ped, chr, car154, car16C, flags, w238, w240, pst[2], p15C, w170, w174, set;
+    int32_t pos[3];
+    int hp, remap, door, wanted;
+} p2_ped_t;
+static p2_ped_t g_p2[P2_MAX];
+static int g_p2_n;
+static struct { uint32_t ped, sig; } g_p2_last[2048];   /* the ped's last line's fields, hashed */
+static uint64_t g_p2_who[4096];                          /* who keys said (0 empty) */
+static int g_p2_who_n;
+static int peds2_on(void) {
+    static int on = -1;
+    if (on < 0) on = check_word("peds2");
+    return on;
+}
+static int p2_type_of(uint32_t w) {                  /* [w+0x1C], the weapon's type; -1 none, -3 not readable */
+    int16_t t;
+    if (!w) return -1;
+    return guest_read(w + 0x1C, &t, 2) ? -3 : (int)t;
+}
+/* The weapon type (see above); -2 the car's own weapon. */
+static int p2_weapon(const p2_ped_t *p) {
+    if (p->w238 == 2) {
+        int16_t idx;
+        uint32_t w = 0;
+        if (!p->p15C || guest_read(p->p15C + 0x788, &idx, 2)) return -3;
+        if (idx == -1) return -1;
+        if (guest_read(p->p15C + 0x718 + 4 * (uint32_t)(int32_t)idx, &w, 4)) return -3;
+        return p2_type_of(w);
+    }
+    if (p->car16C) return -2;
+    if (p->flags & 0x2000u) return p2_type_of(p->w174);
+    if (p->flags & 0x200u) return -1;
+    return p2_type_of(p->w170);
+}
+static void p2_wpn_str(int t, char *b, size_t n) {
+    if (t == -2) snprintf(b, n, "car");
+    else if (t == -3) snprintf(b, n, "bad");
+    else snprintf(b, n, "%d", t);
+}
+static int p2_car_place(uint32_t car, float pos[2], float *head) {   /* 0 ok */
+    uint32_t spr = 0;
+    int32_t q[2];
+    uint16_t a;
+    if (!car || guest_read(car + 0x50, &spr, 4) || !spr || guest_read(spr, &a, 2) || guest_read(spr + 0x14, q, sizeof q)) return -1;
+    pos[0] = (float)q[0] / 16384.0f, pos[1] = (float)q[1] / 16384.0f, *head = v3d_heading_of_ang16(a);
+    return 0;
+}
+static uint32_t g_p2_pl_car, g_p2_pl_car_t;          /* the player's last car (+0x16C or +0x154) and when */
+/* The car one of whose doors ped uses (car+0x14+16i), among the cars of this tick's pool peds (+0x154, +0x16C) and
+ * the player's last car. */
+static uint32_t p2_door_car(uint32_t ped) {
+    for (int i = 0; i <= g_p2_n; i++)
+        for (int k = 0; k < 2; k++) {
+            uint32_t car = i == g_p2_n ? (k ? 0 : g_p2_pl_car) : k ? g_p2[i].car16C : g_p2[i].car154, d[16];
+            if (!car || guest_read(car + 0x0C, d, sizeof d)) continue;
+            for (int j = 0; j < 4; j++) if (d[4 * j + 2] == ped) return car;
+        }
+    return 0;
+}
+static void peds2_log(void) {
+    if (!peds2_on()) return;
+    static uint32_t last16 = 0xFFFFFFFFu;
+    static int said_on, said_cut, said_over, said_who_full, lvl = -2, lvl_said;
+    static uint32_t lvl_ticks, lvl_same, lvl_differ;
+    static int pw_idx = -9, pw_type = -9;
+    uint32_t t16 = TICK16();
+    if (t16 == last16) return;                       /* once a world tick */
+    last16 = t16;
+    if (!said_on)
+        said_on = 1, fprintf(stderr, "[3d] peds2: on: a ped line each tick for the peds within 10 blocks of the player that are the player, "
+                                     "in an anim state outside 0..2, at a car (+0x154, flag 0x8000000) or changed; car, who and weapon lines\n");
+    /* the drawn peds: is the sprite's owner [spr+8] the ped's Char [ped+0x168]? Said once a level. */
+    if (g_level != lvl) {
+        if (lvl != -2 && !lvl_said && lvl_same + lvl_differ)
+            fprintf(stderr, "[3d] peds2: level %d: drawn peds with [spr+8] == [ped+0x168] %u, not %u (over %u ticks)\n", lvl, lvl_same,
+                    lvl_differ, lvl_ticks);
+        lvl = g_level, lvl_said = 0, lvl_ticks = lvl_same = lvl_differ = 0;
+    }
+    lvl_ticks++;
+    for (int i = 0; i < g_nspr; i++) {
+        const v3d_sprite_t *s = &g_spr[i];
+        uint32_t c = 0;
+        if (s->kind != K_PED || !s->ped || guest_read(s->ped + 0x168, &c, 4)) continue;
+        if (c == s->owner) lvl_same++; else lvl_differ++;
+    }
+    if (!lvl_said && lvl_ticks >= 1800) {
+        lvl_said = 1;
+        fprintf(stderr, "[3d] peds2: level %d: drawn peds with [spr+8] == [ped+0x168] %u, not %u (over %u ticks)\n", lvl, lvl_same,
+                lvl_differ, lvl_ticks);
+    }
+    /* the pool */
+    uint32_t pool = 0, ped = 0;
+    g_p2_n = 0;
+    if (guest_read(P2_POOL_VA, &pool, 4) || !pool || guest_read(pool + 4, &ped, 4)) return;
+    int steps = 0;
+    for (; ped && steps < P2_MAX; steps++) {
+        uint8_t b[0x280 - 0x150];                    /* ped+0x150 .. ped+0x27F */
+        if (guest_read(ped + 0x150, b, sizeof b)) break;
+#define P2_U32(off) ((uint32_t)b[(off) - 0x150] | (uint32_t)b[(off) - 0x14F] << 8 | (uint32_t)b[(off) - 0x14E] << 16 | \
+                     (uint32_t)b[(off) - 0x14D] << 24)
+        p2_ped_t *p = &g_p2[g_p2_n++];
+        p->ped = ped, p->car154 = P2_U32(0x154), p->p15C = P2_U32(0x15C), p->chr = P2_U32(0x168), p->car16C = P2_U32(0x16C);
+        p->w170 = P2_U32(0x170), p->w174 = P2_U32(0x174);
+        for (int k = 0; k < 3; k++) p->pos[k] = (int32_t)P2_U32(0x1AC + 4 * k);
+        p->hp = (int16_t)(b[0x216 - 0x150] | b[0x217 - 0x150] << 8), p->flags = P2_U32(0x21C);
+        p->wanted = (int16_t)(b[0x20A - 0x150] | b[0x20B - 0x150] << 8);
+        p->w238 = P2_U32(0x238), p->w240 = P2_U32(0x240), p->remap = b[0x244 - 0x150], p->door = b[0x24C - 0x150];
+        p->set = P2_U32(0x26C), p->pst[0] = P2_U32(0x278), p->pst[1] = P2_U32(0x27C);
+        ped = P2_U32(0x160);
+#undef P2_U32
+    }
+    if (ped && steps == P2_MAX && !said_cut++) fprintf(stderr, "[3d] peds2: the pool walk was cut at %d steps (tick %u)\n", P2_MAX, t16);
+    /* the player */
+    uint32_t player = player_of(), me = 0;
+    if (!player || guest_read(player + 0x2C4, &me, 4) || !me) return;
+    const p2_ped_t *pl = NULL;
+    for (int i = 0; i < g_p2_n && !pl; i++) if (g_p2[i].ped == me) pl = &g_p2[i];
+    if (!pl) return;
+    float px = (float)pl->pos[0] / 16384.0f, py = (float)pl->pos[1] / 16384.0f;
+    if (pl->car16C || pl->car154) g_p2_pl_car = pl->car16C ? pl->car16C : pl->car154, g_p2_pl_car_t = t16;
+    {
+        int16_t idx = -1;
+        uint32_t w = 0;
+        if (pl->p15C && !guest_read(pl->p15C + 0x788, &idx, 2)) {
+            int t = idx == -1 ? -1 : guest_read(pl->p15C + 0x718 + 4 * (uint32_t)(int32_t)idx, &w, 4) ? -3 : p2_type_of(w);
+            if (idx != pw_idx || t != pw_type)
+                pw_idx = idx, pw_type = t, fprintf(stderr, "[3d] peds2: tick %u player weapon idx %d type %d\n", t16, idx, t);
+        }
+    }
+    {                                                /* the player's wanted points, the word ped+0x20A (stage 1's w20A: 600 a star) */
+        static int said_w = -99999;
+        if (pl->wanted != said_w) said_w = pl->wanted, fprintf(stderr, "[3d] peds2: tick %u player wanted %d\n", t16, pl->wanted);
+    }
+    {                                                /* the police level the dispatch reads, [[0x66B7A0]+0x65C] (0x004AA81F..0x004AA828) */
+        static int said_lvl = -9;
+        uint32_t pm = 0;
+        int32_t v = 0;
+        if (!guest_read(0x0066B7A0u, &pm, 4) && pm && !guest_read(pm + 0x65C, &v, 4) && v != said_lvl)
+            said_lvl = v, fprintf(stderr, "[3d] peds2: tick %u police level %d\n", t16, v);
+    }
+    uint32_t cars[64];
+    int ncars = 0, nlines = 0, over = 0;
+    for (int i = 0; i < g_p2_n; i++) {
+        const p2_ped_t *p = &g_p2[i];
+        float wp[2] = { (float)p->pos[0] / 16384.0f, (float)p->pos[1] / 16384.0f }, wh;
+        if (p->car16C && p->ped != me) p2_car_place(p->car16C, wp, &wh);   /* a seated ped's own +0x1AC is not kept up: its car's */
+        float dx = wp[0] - px, dy = wp[1] - py, d = hypotf(dx, dy);
+        if (d > 20.0f) continue;
+        int wpn = p2_weapon(p);
+        char ws[8];
+        p2_wpn_str(wpn, ws, sizeof ws);
+        uint32_t car = p->car154 ? p->car154 : p->car16C, doorcar = 0;
+        if (!car && (p->flags & 0x8000000u)) car = doorcar = p2_door_car(p->ped);   /* a door's user with no +0x154 (a cop's jack) */
+        int model = car_model_of(p->car16C);
+        /* who: once per key */
+        uint64_t key = 1ull | (uint64_t)(p->remap & 0xFF) << 1 | (uint64_t)(p->set & 0x3) << 9 | (uint64_t)(p->w238 & 0xFF) << 11 |
+                       (uint64_t)(p->w240 & 0xFF) << 19 | (uint64_t)(p->hp & 0xFFFF) << 27 | (uint64_t)(wpn & 0xFF) << 43 |
+                       (uint64_t)(model & 0xFF) << 51;
+        uint32_t h = (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 52);
+        while (g_p2_who[h] && g_p2_who[h] != key) h = (h + 1) & 4095;
+        if (!g_p2_who[h]) {
+            if (g_p2_who_n < 3072) {
+                g_p2_who[h] = key, g_p2_who_n++;
+                fprintf(stderr, "[3d] peds2: who ped %08X remap %d set %u w238 %d w240 %d hp %d wpn %s car model %d\n", p->ped, p->remap,
+                        p->set, (int)p->w238, (int)p->w240, p->hp, ws, model);
+            } else if (!said_who_full++) fprintf(stderr, "[3d] peds2: the who table is full (3072 keys); no more who lines\n");
+        }
+        if (d > 10.0f) continue;
+        /* the Char */
+        uint32_t c[0x74 / 4];
+        int have_c = p->chr && !guest_read(p->chr, c, sizeof c);
+        const uint8_t *cb = (const uint8_t *)c;      /* +0x68, +0x70, +0x71 are bytes (sub_00497DF0: MEM8 reads only) */
+        int st = have_c ? (int)c[0x6C / 4] : -1, f = have_c ? cb[0x68] : -1, tk = have_c ? cb[0x70] : -1, per = have_c ? cb[0x71] : -1;
+        int ev = have_c ? (int)c[0x0C / 4] : -1, sub = have_c ? (int)c[0x10 / 4] : -1;
+        uint32_t sig = 2166136261u, fl[] = { p->chr, (uint32_t)st, (uint32_t)ev, (uint32_t)sub, p->pst[0], p->pst[1], p->car154,
+                                             (uint32_t)p->door, p->car16C, p->flags, (uint32_t)p->hp, p->w238, p->w240, (uint32_t)wpn };
+        for (size_t k = 0; k < sizeof fl / sizeof fl[0]; k++) sig = (sig ^ fl[k]) * 16777619u;
+        uint32_t hs = (p->ped >> 2) * 2654435761u >> 21, probes = 0;
+        while (g_p2_last[hs].ped && g_p2_last[hs].ped != p->ped && probes++ < 2048) hs = (hs + 1) & 2047;
+        int changed = g_p2_last[hs].ped != p->ped || g_p2_last[hs].sig != sig;
+        int want = p->ped == me || (have_c && (st < 0 || st > 2)) || p->car154 || (p->flags & 0x8000000u) || changed;
+        if (!want) continue;
+        if (nlines == 64) { over++; continue; }
+        nlines++;
+        if (probes <= 2048) g_p2_last[hs].ped = p->ped, g_p2_last[hs].sig = sig;
+        char rel[40] = "- -";
+        float cp[2], ch;
+        if (car && !p2_car_place(car, cp, &ch)) {
+            float rx = (float)p->pos[0] / 16384.0f - cp[0], ry = (float)p->pos[1] / 16384.0f - cp[1];
+            snprintf(rel, sizeof rel, "%.3f %.3f", rx * cosf(ch) + ry * sinf(ch), rx * sinf(ch) - ry * cosf(ch));
+        }
+        char dc[24] = "";
+        if (doorcar) snprintf(dc, sizeof dc, " doorcar %08X", doorcar);
+        fprintf(stderr, "[3d] peds2: tick %u ped %08X%s char %08X st %d f %d tk %d per %d ev %d sub %d pst %d/%d car154 %08X door %d car16C %08X "
+                        "flags %08X hp %d w238 %d w240 %d wpn %s rel %s%s\n",
+                t16, p->ped, p->ped == me ? " player" : "", p->chr, st, f, tk, per, ev, sub, (int)p->pst[0], (int)p->pst[1], p->car154, p->door,
+                p->car16C, p->flags, p->hp, (int)p->w238, (int)p->w240, ws, rel, dc);
+        for (int k = 0; car && k <= ncars; k++) {
+            if (k == ncars) { if (ncars < 64) cars[ncars++] = car; break; }
+            if (cars[k] == car) break;
+        }
+    }
+    if (g_p2_pl_car && (uint16_t)(t16 - g_p2_pl_car_t) <= 150) {   /* the player's car a while after leaving it: its doors */
+        int k = 0;
+        while (k < ncars && cars[k] != g_p2_pl_car) k++;
+        if (k == ncars && ncars < 64) cars[ncars++] = g_p2_pl_car;
+    }
+    if (over && !said_over++) fprintf(stderr, "[3d] peds2: tick %u: %d ped lines over the 64 a tick left out (said once)\n", t16, over);
+    for (int k = 0; k < ncars; k++) {
+        uint8_t d[0x58 - 0x0C];                      /* car+0x0C .. +0x57 */
+        if (guest_read(cars[k] + 0x0C, d, sizeof d)) continue;
+#define P2_C32(off) ((uint32_t)d[(off) - 0x0C] | (uint32_t)d[(off) - 0x0B] << 8 | (uint32_t)d[(off) - 0x0A] << 16 | \
+                     (uint32_t)d[(off) - 0x09] << 24)
+        uint32_t drv = P2_C32(0x54);
+        char line[1024];                             /* every append below is bounded: at most ~920 bytes */
+        int n = snprintf(line, sizeof line, "[3d] peds2: tick %u car %08X model %d doors", t16, cars[k], car_model_of(cars[k]));
+        for (uint32_t i = 0; i < 4; i++)
+            n += snprintf(line + n, sizeof line - (size_t)n, " %u/%u/%08X", d[16 * i], P2_C32(0x10 + 16 * i), P2_C32(0x14 + 16 * i));
+#undef P2_C32
+        int np = 0;
+        for (int i = 0; i < g_p2_n; i++) np += g_p2[i].car16C == cars[k] && g_p2[i].ped != drv;
+        n += snprintf(line + n, sizeof line - (size_t)n, " drv %08X pass %d", drv, np);
+        for (int i = 0; i < g_p2_n && n < (int)sizeof line - 300; i++)
+            if (g_p2[i].car16C == cars[k] && g_p2[i].ped != drv) n += snprintf(line + n, sizeof line - (size_t)n, " %08X", g_p2[i].ped);
+        int in_pool = 0;
+        for (int i = 0; i < g_p2_n && !in_pool; i++)
+            if (g_p2[i].ped == drv) {                /* the driver's own fields (a shared driver has another +0x16C) */
+                in_pool = 1;
+                n += snprintf(line + n, sizeof line - (size_t)n, " drvinfo c16C %08X char %08X remap %d w238 %d w240 %d hp %d",
+                              g_p2[i].car16C, g_p2[i].chr, g_p2[i].remap, (int)g_p2[i].w238, (int)g_p2[i].w240, g_p2[i].hp);
+            }
+        uint32_t dw[3] = { 0 };                      /* a driver not in the pool's active list: its +0x238 .. +0x243 */
+        if (drv && !in_pool && !guest_read(drv + 0x238, dw, sizeof dw))
+            n += snprintf(line + n, sizeof line - (size_t)n, " drvout w238 %d w240 %d", (int)dw[0], (int)dw[2]);
+        float cp[2], ch;
+        if (!p2_car_place(cars[k], cp, &ch)) snprintf(line + n, sizeof line - (size_t)n, " at %.3f %.3f h %.1f", cp[0], cp[1], ch * 180.0f / 3.14159265f);
+        fprintf(stderr, "%s\n", line);
     }
 }
 
