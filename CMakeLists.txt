@@ -151,6 +151,7 @@ if(APPLE)
             src/macos/gta2_widescreen.c
             src/macos/gta2_replay.c
             src/macos/gta2_controls3d_host.c
+            src/macos/gta2_controls3d.c
             src/macos/gta2_fps.c
             src/macos/gta2_view3d.m
             src/macos/gta2_view3d_map.c
@@ -303,6 +304,13 @@ if(APPLE)
             target_include_directories(gta2_view3d_cam_test PRIVATE src/macos)
             target_link_libraries(gta2_view3d_cam_test PRIVATE m)
             add_test(NAME gta2_view3d_cam COMMAND gta2_view3d_cam_test)
+            # GTA III controls for GTA2's 3D view: the translator, pure C and libm, under ASan/UBSan, with GTA III's camera.
+            add_executable(gta2_controls3d_test tests/gta2_controls3d_test.c src/macos/gta2_controls3d.c src/macos/gta2_view3d_cam.c)
+            target_include_directories(gta2_controls3d_test PRIVATE src/macos)
+            target_compile_options(gta2_controls3d_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_controls3d_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_controls3d_test PRIVATE m)
+            add_test(NAME gta2_controls3d COMMAND gta2_controls3d_test)
             # GTA2 in 3D's cars, people and objects as geometry: pure C.
             add_executable(gta2_view3d_spr_test tests/gta2_view3d_spr_test.c src/macos/gta2_view3d_spr.c)
             target_include_directories(gta2_view3d_spr_test PRIVATE src/macos)

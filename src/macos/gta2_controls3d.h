@@ -1,0 +1,92 @@
+/*
+ * gta2_controls3d.h - GTA III controls for GTA2's 3D view: the translator.
+ *
+ * Pure C and libm: no SDL, no win32hle and no guest memory. On foot, the
+ * direction the player asks for on the screen (arrows, WASD, the pad's stick
+ * and dpad, the tick script) is turned into GTA2's own up, left and right keys
+ * once a world tick, with a one-tick prediction of GTA2's turn ramp. It also
+ * keeps who owns each movement key (the hand, the pad, the translator), so a
+ * key never goes down twice or up while another source holds it. It returns
+ * the key changes to make; the host sends them (gta2_controls3d_host.c).
+ *
+ * Ang16 is GTA2's angle: 1440 to a turn, 0 facing south, 720 north (see
+ * gta2_view3d_cam.h). GTA2's right key lowers it, its left key raises it.
+ * GTA2 reads one keyboard event a tick, so two changes sent in one tick reach
+ * it a tick apart (Task 1, stage0.md).
+ */
+#ifndef GTA2_CONTROLS3D_H
+#define GTA2_CONTROLS3D_H
+
+#include <stdint.h>
+
+#define C3_STEP1 20                 /* the turn's ramp, Ang16 units a tick (work/fire/p4) */
+#define C3_STEP2 40
+#define C3_STEP3 48
+#define C3_SETTLE 24                /* half a full step: release within this */
+#define C3_WALK_MAX 240             /* up only below this |error| (Task 1) */
+#define C3_STICK_ON 12000
+#define C3_STICK_OFF 8000
+#define C3_WRAP_BAND 96             /* a held turn key keeps its side while |error| is this close to a half turn */
+#define C3_REVERSE 48               /* a turn the other way from the last needs |error| above this (one full step) */
+
+enum { C3_UP = 1, C3_DOWN = 2, C3_LEFT = 4, C3_RIGHT = 8 };   /* GTA2's movement controls (mask bits 0-3), and screen directions */
+typedef struct { uint8_t ctrl, down; } c3_key_t;              /* a change to make in the game: one C3_* control */
+typedef struct { uint8_t scan, ext; } c3_bind_t;              /* GTA2's binding: [0x5E8F5C + 4i], [0x5E8F1C + 4i] */
+enum { C3K_W, C3K_A, C3K_S, C3K_D, C3K_Q, C3K_E, C3K_R, C3K_C, C3K_HOME, C3K_CAPS, C3K_COUNT };
+extern const c3_bind_t c3_key_scan[C3K_COUNT];   /* W 0x11, A 0x1E, S 0x1F, D 0x20, Q 0x10, E 0x12, R 0x13, C 0x2E, Home 0x47 ext, Caps 0x3A */
+
+/* Zero-initialise. Touched only on the game's thread. */
+typedef struct {
+    unsigned keys, dpad, script;   /* screen directions held: keyboard, the pad's dpad, the tick script */
+    int stick_on; float stick_angle;
+    unsigned stick_keys;           /* the arrows the stick alone gives by today's per-axis rule (gta_pad.c's pad_axis) */
+    unsigned pad_keys;             /* the arrows today's pad rule gives (two keys per axis, the dpad) */
+    unsigned phys;                 /* GTA2's arrows held on the keyboard */
+    unsigned passed;               /* the hand's movement keys the game has down */
+    unsigned held;                 /* the translator's keys the game has down */
+    int active, turn_run;
+    unsigned last_turn;            /* C3_LEFT or C3_RIGHT: the side of the last turn key held while acting, 0 none */
+} c3_t;
+
+/* 1 and the screen angle (radians: 0 away from the camera, +pi/2 screen
+ * right), or 0. The stick wins; otherwise keys | dpad | script, opposite
+ * directions cancelling, gives one of 8. */
+int      c3_intent(const c3_t *c, float *angle);
+/* A physical key: `dir` its screen direction, `ctrl` the C3_* control it is in
+ * GTA2 (either may be 0). Returns 1 when the host takes it (the game never sees
+ * it), 0 when it passes to the game. */
+int      c3_key(c3_t *c, unsigned dir, unsigned ctrl, int down);
+/* The pad's left stick and dpad (C3_* bits) this pump: the changes to send
+ * (none while the translator is active). */
+int      c3_pad(c3_t *c, int16_t lx, int16_t ly, unsigned dpad, c3_key_t out[8]);
+/* Once a world tick: `may_act` the translator may drive the ped, `a` its
+ * Ang16, `cam_yaw` the shown camera's heading (gta2_view3d_cam.h). Returns the
+ * changes to send, ups first.
+ * - Not acting: the game is brought to phys | pad_keys and the translator lets go.
+ * - Acting: req = the intent's heading; e = req - (a + the step the held turn
+ *   key has already asked for), in (-720, 720]. A held turn key keeps its side
+ *   while e is within C3_WRAP_BAND of the half-turn wrap. The turn key is none
+ *   within C3_SETTLE, and none for a turn against the last one within
+ *   C3_REVERSE; else LEFT for e > 0, RIGHT for e < 0. UP while |e| < C3_WALK_MAX.
+ * - It sends every up a tick needs but at most one down, and none with an up:
+ *   GTA2 reads one event a tick, so the keys it holds are the keys the game
+ *   has (C18), and the prediction stays exact. */
+int      c3_tick(c3_t *c, int may_act, uint16_t a, float cam_yaw, c3_key_t out[8]);
+/* The host's own view of the keys after something the hooks did not see (the
+ * option turned on, the F10 menu closed, focus regained): `keys` and `phys`
+ * from the keyboard, `passed` the movement keys the game has down. A key the
+ * game has down and nobody holds is released at the next tick. */
+void     c3_resync(c3_t *c, unsigned keys, unsigned phys, unsigned passed);
+/* The option turns off: the changes that leave the game with the hand's arrows
+ * (`phys`) alone. The pad's keys go up, for gta_pad.c resumes from nothing held,
+ * and the pad's and the translator's state is cleared (C8). */
+int      c3_off(c3_t *c, c3_key_t out[8]);
+int      c3_same_key(c3_bind_t a, c3_bind_t b);    /* equal as scan & 0x7F with extended = ext || scan & 0x80 */
+int      c3_moves_default(const c3_bind_t b[12]);  /* 1: bindings 0-3 are the arrows up, down, left, right (0x48, 0x50, 0x4B, 0x4D, extended) */
+/* Bit k: c3_key_scan[k] is bound to none of the 12, and is not one of GTA2's
+ * debug keys (C and Home) while `debug_keys`, GTA2's do_debug_keys byte
+ * (0x5EAD87), is nonzero (C16). */
+unsigned c3_free_keys(const c3_bind_t b[12], int debug_keys);
+int      c3_step(int run);                         /* the turn step after `run` ticks held: 20, 40, then 48; 0 for run 0 */
+
+#endif
