@@ -130,7 +130,9 @@ nothing of GTA III is in this repository or its builds (below).
 ### The installer (easiest)
 
 1. Download the installer from the
-   [latest release](https://github.com/sp00nznet/gta/releases):
+   [releases page](https://github.com/sp00nznet/gta/releases) (the release
+   workflow builds both; until a release is published there, use the setup
+   script below):
    `GTA-Recomp-Installer-windows-x64.exe` on Windows, the
    `GTA-Recomp-Installer.app` on macOS. Neither is signed: on Windows, if
    SmartScreen asks, **More info**, then **Run anyway**; on macOS, the first

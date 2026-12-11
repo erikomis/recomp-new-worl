@@ -219,4 +219,4 @@ option (docs/macos.md).
 
 **GTA2** is wrapped by TAC. pcrecomp's `emu_unpack.py` (branch `gta`) now
 unwraps it by emulating the wrapper in Unicorn, without running it; the game
-and its two renderer DLLs lift with 0 errors. It is its own project.
+and its two renderer DLLs lift with 0 errors. The native macOS GTA2 port built on them is in the sections above and in docs/macos.md.
