@@ -283,18 +283,18 @@ static void test_table_pick(void)
                      "none nobody\n"
                      "default a b c\n");
     CHECK(g3p_table_load(&t, path, why, sizeof why) == 0);
-    CHECK(eq(g3p_table_pick(&t, 5, 1, 0x1234), "player"));
-    CHECK(eq(g3p_table_pick(&t, 5, 0, 0x1234), "cop"));
-    CHECK(eq(g3p_table_pick(&t, 5, 0, 0x9999), "cop"));
-    CHECK(eq(g3p_table_pick(&t, 255, 0, 0x10), "nobody"));
-    a = g3p_table_pick(&t, 7, 0, 0x5000);
+    CHECK(eq(g3p_table_pick(&t, 5, 0, 1, 0x1234), "player"));
+    CHECK(eq(g3p_table_pick(&t, 5, 0, 0, 0x1234), "cop"));
+    CHECK(eq(g3p_table_pick(&t, 5, 0, 0, 0x9999), "cop"));
+    CHECK(eq(g3p_table_pick(&t, 255, 0, 0, 0x10), "nobody"));
+    a = g3p_table_pick(&t, 7, 0, 0, 0x5000);
     CHECK(a && (!strcmp(a, "a") || !strcmp(a, "b") || !strcmp(a, "c")));
-    CHECK(a && g3p_table_pick(&t, 7, 0, 0x5000) == a);           /* stable */
-    CHECK(a && g3p_table_pick(&t, 300, 0, 0x5000) == a);         /* outside 0..255: default */
-    CHECK(a && g3p_table_pick(&t, -1, 0, 0x5000) == a);
+    CHECK(a && g3p_table_pick(&t, 7, 0, 0, 0x5000) == a);           /* stable */
+    CHECK(a && g3p_table_pick(&t, 300, 0, 0, 0x5000) == a);         /* outside 0..255: default */
+    CHECK(a && g3p_table_pick(&t, -1, 0, 0, 0x5000) == a);
     /* the hash spreads ped pointers (4-aligned, close together) over the list */
     for (i = 0; i < 64; i++) {
-        const char *p = g3p_table_pick(&t, 7, 0, 0x01000000u + 0x300u * (uint32_t)i);
+        const char *p = g3p_table_pick(&t, 7, 0, 0, 0x01000000u + 0x300u * (uint32_t)i);
         int k;
         for (k = 0; k < n && seen[k] != p; k++) {}
         if (k == n && n < 3) seen[n++] = p;
@@ -304,8 +304,26 @@ static void test_table_pick(void)
     /* no player line: default; no default: NULL */
     write_text(path, "5 cop\n");
     CHECK(g3p_table_load(&t, path, why, sizeof why) == 0);
-    CHECK(g3p_table_pick(&t, 5, 1, 1) == NULL && g3p_table_pick(&t, 6, 0, 1) == NULL);
-    CHECK(eq(g3p_table_pick(&t, 5, 0, 1), "cop"));
+    CHECK(g3p_table_pick(&t, 5, 0, 1, 1) == NULL && g3p_table_pick(&t, 6, 0, 0, 1) == NULL);
+    CHECK(eq(g3p_table_pick(&t, 5, 0, 0, 1), "cop"));
+
+    /* the set qualifier */
+    write_text(path, "player pl\n0@2 cop\n0@1 gangx\n5 any\n5@2 swat\ndefault civ1 civ2\n");
+    CHECK(g3p_table_load(&t, path, why, sizeof why) == 0);
+    CHECK(eq(g3p_table_pick(&t, 0, 2, 0, 7), "cop"));
+    CHECK(eq(g3p_table_pick(&t, 0, 1, 0, 7), "gangx"));
+    CHECK(g3p_table_pick(&t, 0, 0, 0, 7) && strncmp(g3p_table_pick(&t, 0, 0, 0, 7), "civ", 3) == 0);
+    CHECK(g3p_table_pick(&t, 0, 3, 0, 7) == NULL);               /* an unknown set: no default */
+    CHECK(eq(g3p_table_pick(&t, 5, 2, 0, 7), "swat"));           /* (remap, set) before the plain remap */
+    CHECK(eq(g3p_table_pick(&t, 5, 1, 0, 7), "any"));            /* the plain remap, any set */
+    CHECK(g3p_table_pick(&t, 33, 2, 0, 7) == NULL);              /* unlisted, police: none */
+    CHECK(g3p_table_pick(&t, 33, 1, 0, 7) == NULL);              /* unlisted, gang: none */
+    CHECK(g3p_table_pick(&t, 33, 0, 0, 7) && strncmp(g3p_table_pick(&t, 33, 0, 0, 7), "civ", 3) == 0);
+    CHECK(eq(g3p_table_pick(&t, 25, 1, 1, 7), "pl"));            /* the player, whatever the set */
+    write_text(path, "default@1 g1\ndefault@0 c\n");
+    CHECK(g3p_table_load(&t, path, why, sizeof why) == 0);
+    CHECK(eq(g3p_table_pick(&t, 9, 1, 0, 7), "g1") && eq(g3p_table_pick(&t, 9, 0, 0, 7), "c"));
+    CHECK(g3p_table_pick(&t, 9, 2, 0, 7) == NULL);
 
     /* bad tables */
     {
@@ -316,6 +334,15 @@ static void test_table_pick(void)
             "5x cop\n",
             "cops cop\n",
             "5 cop\n5 swat\n",          /* twice */
+            "5@2 a\n5@2 b\n",
+            "default a\ndefault@0 b\n",
+            "5@ cop\n",                /* bad qualifiers */
+            "5@9 cop\n",
+            "5@x cop\n",
+            "5@12 cop\n",
+            "5@1@2 cop\n",
+            "player@1 cop\n",
+            "@1 cop\n",
             "player a\nplayer b\n",
             "5 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",   /* name too long */
         };
@@ -336,15 +363,19 @@ static void test_shipped_table(const char *path, const char *namesfile)
     why[0] = 0;
     CHECK(g3p_table_load(&t, path, why, sizeof why) == 0);
     if (why[0]) printf("  why: %s\n", why);
-    CHECK(eq(g3p_table_pick(&t, 0, 1, 0x1000), "player"));
-    CHECK(eq(g3p_table_pick(&t, 0, 0, 0x1000), "cop"));
-    CHECK(g3p_table_pick(&t, 40, 0, 0x1000) != NULL);          /* a civilian: the default */
+    CHECK(eq(g3p_table_pick(&t, 0, 1, 1, 0x1000), "player"));
+    CHECK(eq(g3p_table_pick(&t, 0, 2, 0, 0x1000), "cop"));      /* police */
+    CHECK(g3p_table_pick(&t, 0, 1, 0, 0x1000) == NULL || !eq(g3p_table_pick(&t, 0, 1, 0, 0x1000), "cop"));
+    CHECK(g3p_table_pick(&t, 40, 0, 0, 0x1000) != NULL);        /* a civilian: the default */
+    CHECK(g3p_table_pick(&t, 100, 2, 0, 0x1000) == NULL);       /* unseen SWAT/FBI/army: a sprite */
+    CHECK(g3p_table_pick(&t, 100, 1, 0, 0x1000) == NULL);       /* an unseen gang: a sprite */
 
     /* every model the table names is a GTA III ped (tools/gta3_xbox/pednames.txt) */
     {
         FILE *f = fopen(namesfile, "r");
         static char names[256][40];
-        int nn = 0, key, found = 0;
+        int nn = 0;
+        uint32_t i;
         char line[256];
         CHECK(f != NULL);
         while (f && fgets(line, sizeof line, f) && nn < 256) {
@@ -354,19 +385,12 @@ static void test_shipped_table(const char *path, const char *namesfile)
         }
         if (f) fclose(f);
         CHECK(nn > 50);
-        /* every pick of every key, over many ped pointers, is a listed name */
-        for (key = -1; key <= 255; key++) {
-            uint32_t p;
-            for (p = 0; p < 64; p++) {
-                const char *m = g3p_table_pick(&t, key == 255 ? 255 : key, 0, 0x01000000u + 0x300u * p);
-                int k, ok = 0;
-                if (!m) continue;
-                found++;
-                for (k = 0; k < nn; k++) if (!strcmp(names[k], m)) { ok = 1; break; }
-                if (!ok) printf("FAIL table model '%s' (key %d) is not in pednames.txt\n", m, key), failures++;
-            }
+        CHECK(t.nnames > 0);
+        for (i = 0; i < t.nnames; i++) {
+            int k, ok = 0;
+            for (k = 0; k < nn; k++) if (!strcmp(names[k], t.names[i])) { ok = 1; break; }
+            if (!ok) printf("FAIL table model '%s' is not in pednames.txt\n", t.names[i]), failures++;
         }
-        CHECK(found > 0);
     }
 }
 

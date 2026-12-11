@@ -112,23 +112,27 @@ const g3p_anim_t *g3p_anim(const g3p_cache_t *c, const char *name);    /* NULL i
 
 /* ---- the peds table -------------------------------------------------------
  * One line per key: "<key> <model> [<model>...]", '#' starts a comment. key is
- * a remap number 0..254, "none" (remap 0xFF), "player" or "default"; each key
- * at most once. No allocation: the struct holds it all. */
+ * a remap number 0..254, "none" (remap 0xFF), "player" or "default", each with an
+ * optional "@<set>" (0..2: the ped's sprite set, ped+0x26C: 0 civilians, 1 the
+ * player and gangs, 2 police); each key at most once. A plain "default" means
+ * "default@0". "player" takes no set. No allocation: the struct holds it all. */
 #define G3P_TABLE_KEYS 258          /* remaps 0..255 (255 = none), player, default */
+#define G3P_TABLE_SETS 4            /* sprite sets 0..2, and 3 = any set */
 #define G3P_TABLE_NAMES 1024        /* model names over all lines */
 #define G3P_NAME 32
 
 typedef struct {
-    uint16_t first[G3P_TABLE_KEYS], count[G3P_TABLE_KEYS];
+    uint16_t first[G3P_TABLE_SETS][G3P_TABLE_KEYS], count[G3P_TABLE_SETS][G3P_TABLE_KEYS];
     uint32_t nnames;
     char names[G3P_TABLE_NAMES][G3P_NAME];
 } g3p_table_t;
 
 int g3p_table_load(g3p_table_t *t, const char *path, char *why, size_t n);
-/* is_player: the "player" list (else "default"); else the remap's list (255:
- * "none"; outside 0..255 or unlisted: "default"). The pick from a list is
- * stable: a hash of ped_ptr modulo its length. NULL when nothing applies. */
-const char *g3p_table_pick(const g3p_table_t *t, int remap, int is_player, uint32_t ped_ptr);
+/* is_player: the "player" list. Else the first of: the list of (remap, set),
+ * the list of the plain remap (255: "none"), "default@set". Sets other than
+ * 0..2 have no default. The pick from a list is stable: a hash of ped_ptr
+ * modulo its length. NULL (no model: the ped stays a sprite) when nothing matches. */
+const char *g3p_table_pick(const g3p_table_t *t, int remap, int set, int is_player, uint32_t ped_ptr);
 
 /* ---- the animation groups -------------------------------------------------
  * config/gta3-ped-animgroups.txt: "<group> walk=<a> run=<a> sprint=<a> idle=<a>",

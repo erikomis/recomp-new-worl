@@ -710,16 +710,39 @@ int g3p_table_load(g3p_table_t *t, const char *path, char *why, size_t n)
         return -1;
     }
     while ((rc = next_line(&l, why, n)) == 1) {
-        int key, k;
+        int key, k, set = 3;
         const char *s = l.tok[0];
+        char kb[16];
         if (!l.nt) continue;
         if (l.nt < 2 || l.nt > 64) {
-            fail(why, n, "%s line %d: want '<remap 0..254|none|player|default> <model> [<model>...]'", path, l.line);
+            fail(why, n, "%s line %d: want '<remap 0..254|none|player|default>[@set 0..2] <model> [<model>...]'", path, l.line);
             goto bad;
         }
+        {
+            const char *at = strchr(s, '@');
+            if (at) {
+                size_t kl = (size_t)(at - s);
+                if (kl >= sizeof kb || at[1] < '0' || at[1] > '2' || at[2]) {
+                    fail(why, n, "%s line %d: '%s' has a bad set (want @0, @1 or @2)", path, l.line, s);
+                    goto bad;
+                }
+                memcpy(kb, s, kl);
+                kb[kl] = 0;
+                set = at[1] - '0';
+                s = kb;
+            }
+        }
         if (!strcmp(s, "none")) key = KEY_NONE;
-        else if (!strcmp(s, "player")) key = KEY_PLAYER;
-        else if (!strcmp(s, "default")) key = KEY_DEFAULT;
+        else if (!strcmp(s, "player")) {
+            if (set != 3) {
+                fail(why, n, "%s line %d: player takes no set", path, l.line);
+                goto bad;
+            }
+            key = KEY_PLAYER;
+        } else if (!strcmp(s, "default")) {
+            key = KEY_DEFAULT;
+            if (set == 3) set = 0;                  /* a plain default is the civilians' */
+        }
         else {
             size_t d = strspn(s, "0123456789");
             key = (d && !s[d] && d <= 3) ? atoi(s) : -1;
@@ -728,7 +751,7 @@ int g3p_table_load(g3p_table_t *t, const char *path, char *why, size_t n)
                 goto bad;
             }
         }
-        if (t->count[key]) {
+        if (t->count[set][key]) {
             fail(why, n, "%s line %d: '%s' appears twice", path, l.line, s);
             goto bad;
         }
@@ -741,8 +764,8 @@ int g3p_table_load(g3p_table_t *t, const char *path, char *why, size_t n)
                 fail(why, n, "%s line %d: model name '%s' is too long", path, l.line, l.tok[k]);
                 goto bad;
             }
-        t->first[key] = (uint16_t)t->nnames;
-        t->count[key] = (uint16_t)(l.nt - 1);
+        t->first[set][key] = (uint16_t)t->nnames;
+        t->count[set][key] = (uint16_t)(l.nt - 1);
         for (k = 1; k < l.nt; k++) strcpy(t->names[t->nnames++], l.tok[k]);
     }
     if (rc < 0) goto bad;
@@ -764,14 +787,20 @@ static uint32_t mix32(uint32_t h)
     return h;
 }
 
-const char *g3p_table_pick(const g3p_table_t *t, int remap, int is_player, uint32_t ped_ptr)
+const char *g3p_table_pick(const g3p_table_t *t, int remap, int set, int is_player, uint32_t ped_ptr)
 {
-    int key;
+    int ks = -1, kk = -1;
     if (!t) return NULL;
-    if (is_player) key = t->count[KEY_PLAYER] ? KEY_PLAYER : KEY_DEFAULT;
-    else key = (remap >= 0 && remap <= 255 && t->count[remap]) ? remap : KEY_DEFAULT;
-    if (!t->count[key]) return NULL;
-    return t->names[t->first[key] + mix32(ped_ptr) % t->count[key]];
+    if (is_player) { ks = 3; kk = KEY_PLAYER; }
+    else {
+        int r = remap >= 0 && remap <= 255;
+        int s = set >= 0 && set <= 2;
+        if (r && s && t->count[set][remap]) { ks = set; kk = remap; }
+        else if (r && t->count[3][remap]) { ks = 3; kk = remap; }
+        else if (s && t->count[set][KEY_DEFAULT]) { ks = set; kk = KEY_DEFAULT; }
+    }
+    if (kk < 0 || !t->count[ks][kk]) return NULL;
+    return t->names[t->first[ks][kk] + mix32(ped_ptr) % t->count[ks][kk]];
 }
 
 /* ---- the animation groups ------------------------------------------------- */
