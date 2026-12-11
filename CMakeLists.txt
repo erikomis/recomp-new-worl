@@ -408,6 +408,9 @@ if(APPLE)
             # GTA III cars converter and its cache folder (format v1); the real conversion when GTA3_XBOX_ISO is set.
             add_test(NAME gta3_xbox_cache COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_SOURCE_DIR}/tests/gta3_xbox_cache_test.py")
+            # GTA III models cut for GTA2's 3D view: a box erased, a slice closed, a period found (synthetic meshes).
+            add_test(NAME gta3_xbox_derive COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tests/gta3_xbox_derive_test.py")
             # GTA III people: the Skin and HAnim PLG and ANPK readers; cop.dff and ped.ifp from the disc when GTA3_XBOX_ISO is set.
             add_test(NAME gta3_xbox_peds_read COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_SOURCE_DIR}/tests/gta3_xbox_peds_read_test.py")
