@@ -577,13 +577,18 @@ static int model_of(int key) {
         r = -1, g_n_none++;
         if (say) fprintf(stderr, "[3d] cars: key %d is none in the table; drawn as a box\n", key);
     } else {
-        const g3c_model_t *m = g3c_model(&g_c, en->name);
+        int alt = 0;
+        const g3c_model_t *m = g3c_entry_model(&g_c, en, &alt);
         if (!m) {
             r = -4, g_n_missing++;
-            if (say) fprintf(stderr, "[3d] cars: key %d -> %s, which is not in the cache; drawn as a box\n", key, en->name);
+            if (say) {
+                if (en->alt[0]) fprintf(stderr, "[3d] cars: key %d -> %s (or %s), which is not in the cache; drawn as a box\n", key, en->name, en->alt);
+                else fprintf(stderr, "[3d] cars: key %d -> %s, which is not in the cache; drawn as a box\n", key, en->name);
+            }
         } else {
             r = (int)(m - g_c.models);
-            if (say) fprintf(stderr, "[3d] cars: key %d -> %s%s%s\n", key, en->name, en->flip ? " (turned)" : "",
+            if (say && alt) fprintf(stderr, "[3d] cars: key %d -> %s not in the cache; using %s\n", key, en->name, en->alt);
+            if (say) fprintf(stderr, "[3d] cars: key %d -> %s%s%s\n", key, m->name, en->flip ? " (turned)" : "",
                              en->scale != 1.0f ? " (scaled)" : "");
         }
     }
@@ -626,26 +631,28 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
         said_fit[mi] = 1, fprintf(stderr, "[3d] peds check: car fit: key %d -> %s, %.5f blocks a GTA III unit (car length %.3f blocks, table scale %.2f)\n",
                                   car->key, m->name, s, pl.len, en ? en->scale : 1.0f);
     float pitch = v3d_car_pitch(g_map, &pl);
+    /* the model's centre along the sprite's forward (before flip): a trailer or cab against its end of the sprite */
+    float shift = g3c_at_shift(en, pl.len), mc[3] = { pl.centre[0] + fwd[0] * shift, pl.centre[1] + fwd[1] * shift, pl.centre[2] };
     if (en && en->flip) fwd[0] = -fwd[0], fwd[1] = -fwd[1], pitch = -pitch;   /* half a turn: the model's front is the car's back */
     /* the wheels' bottom on the ground: g3c_fit puts the body's bbox bottom there */
     const gmodel_t *wg = g->wheel >= 0 ? &g_gm[g->wheel] : NULL;
     float wr = wg ? wg->radius * m->wheel_scale : 0, low = m->bbox_min[2];
     for (uint32_t k = 0; wg && k < m->nwheels; k++) if (m->wheels[k].pos[2] - wr < low) low = m->wheels[k].pos[2] - wr;
     float mat[16];
-    v3d_car_matrix(fit, s * (m->bbox_min[2] - low), pitch, fwd, pl.centre, mat);
+    v3d_car_matrix(fit, s * (m->bbox_min[2] - low), pitch, fwd, mc, mat);
 
     uint8_t prim[3], sec[3], grey[3] = { 128, 128, 128 };
     g3c_pick_colour(m, car->roof_ok ? car->roof : grey, prim, sec);
     float col[2][4] = { { prim[0] / 255.0f, prim[1] / 255.0f, prim[2] / 255.0f, 1 }, { sec[0] / 255.0f, sec[1] / 255.0f, sec[2] / 255.0f, 1 } };
     float shade[4] = { car->shade[0], car->shade[1], car->shade[2], car->alpha };
     const float *eye = (const float *)(const void *)(g_u + 64);   /* U.eye, after the 4x4 */
-    float dist = hypotf(hypotf(pl.centre[0] - eye[0], pl.centre[1] - eye[1]), pl.centre[2] - eye[2]);
+    float dist = hypotf(hypotf(mc[0] - eye[0], mc[1] - eye[1]), mc[2] - eye[2]);
     int extra = g->nextra ? g->extra[v3d_car_extra(car->car, g->nextra)] : -1;
     int burnt = en && en->burnt, state = g3c_car_state(car->damage, car->stage), charred = g3c_charred(state, burnt);
     int dent = g3c_dent_state(state, burnt), emit = g3c_emit_state(state, burnt, car->wreck_countdown);
     draw_model(e, dev, mi, mat, col, shade, extra, dist, dent, charred);
     /* GTA III's blob shadow (gta2_view3d_shadow.h) on the ground under the model's box: half its length and width at the fit scale */
-    gta2_view3d_shadow_car(pl.centre[0], pl.centre[1], pl.centre[2], yaw, 0.5f * (m->bbox_max[1] - m->bbox_min[1]) * s,
+    gta2_view3d_shadow_car(mc[0], mc[1], mc[2], yaw, 0.5f * (m->bbox_max[1] - m->bbox_min[1]) * s,
                            0.5f * (m->bbox_max[0] - m->bbox_min[0]) * s, car->alpha);
     if (emit != G3C_INTACT) {
         /* the engine point (v2's; else, a v1 cache, the converter's bbox rule), into the world by the car's matrix */

@@ -95,7 +95,8 @@ const g3c_model_t *g3c_model(const g3c_cache_t *c, const char *name);   /* a car
 const g3c_model_t *g3c_weapon(const g3c_cache_t *c, const char *name);  /* NULL unless the role is weapon */
 
 /* The table: one entry per line,
- * "<gta2-key> <gta3name|none> [scale=<f>] [flip] [burnt]", '#' starts a comment. */
+ * "<gta2-key> <gta3name|none> [scale=<f>] [flip] [burnt] [or=<gta3name>] [at=front|back]",
+ * '#' starts a comment. or= names the model drawn when the first is not in the cache. */
 typedef struct {
     int key;
     char name[32];                  /* the GTA III model, "" when none */
@@ -103,6 +104,8 @@ typedef struct {
     float scale;                    /* default 1 */
     int flip;                       /* 1: turned half a turn about z */
     int burnt;                      /* 1: always drawn charred (a wreck the game places) */
+    char alt[32];                   /* or=: the model drawn when name is not in the cache, "" none */
+    int at;                         /* at=: 0 centred, 1 front, -1 back (the model against that end of the sprite) */
 } g3c_entry_t;
 
 typedef struct {
@@ -113,6 +116,11 @@ typedef struct {
 int g3c_table_load(g3c_table_t *t, const char *path, char *why, size_t whylen);
 void g3c_table_free(g3c_table_t *t);
 const g3c_entry_t *g3c_table_get(const g3c_table_t *t, int gta2_key);   /* NULL if absent */
+
+/* The model of e->name, else of e->alt (*used_alt = 1); NULL for none or when neither is in the cache. */
+const g3c_model_t *g3c_entry_model(const g3c_cache_t *c, const g3c_entry_t *e, int *used_alt);
+/* How far along the sprite's forward the model's centre moves: 0.5 * len * (1 - scale) * at; 0 for NULL or centred. */
+float g3c_at_shift(const g3c_entry_t *e, float sprite_len);
 
 /* A car's state, read from the game every frame (never latched, so a car
  * object reused for a new car starts intact): WRECKED iff the damage

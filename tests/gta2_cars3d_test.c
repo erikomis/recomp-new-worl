@@ -525,6 +525,65 @@ static void test_table_parse(void)
     CHECK(g3c_table_load(&t, "/nonexistent/table.txt", why, sizeof why) == -1);
 }
 
+static void test_table_or_at(void)
+{
+    char p[1024], why[256];
+    g3c_table_t t;
+    const g3c_entry_t *e;
+    FILE *f;
+    static const char *bad[] = { "1 taxi or=\n", "1 taxi or=0123456789012345678901234567890123\n", "1 taxi or=none\n",
+                                 "1 none or=coach\n", "1 taxi at=middle\n", "1 taxi at=\n" };
+    snprintf(p, sizeof p, "%s.table.txt", fix);
+    f = fopen(p, "w");
+    fputs("59 train_s or=coach\n55 linerun_box scale=0.55 at=front or=linerun\n56 taxi at=back flip burnt\n", f);
+    fclose(f);
+    CHECK(g3c_table_load(&t, p, why, sizeof why) == 0);
+    e = g3c_table_get(&t, 59);
+    CHECK(e && !strcmp(e->alt, "coach") && e->at == 0);
+    e = g3c_table_get(&t, 55);
+    CHECK(e && !strcmp(e->alt, "linerun") && e->at == 1 && NEAR(e->scale, 0.55f));
+    e = g3c_table_get(&t, 56);
+    CHECK(e && e->alt[0] == 0 && e->at == -1);
+    g3c_table_free(&t);
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        f = fopen(p, "w"); fputs(bad[i], f); fclose(f);
+        CHECK(g3c_table_load(&t, p, why, sizeof why) == -1 && strstr(why, "line 1"));
+    }
+}
+
+static void test_entry_fallback(void)
+{
+    g3c_cache_t c;
+    char why[256];
+    int used = 7;
+    g3c_entry_t e;
+    const g3c_model_t *m;
+    CHECK(g3c_open(&c, fix, why, sizeof why) == 0);
+    memset(&e, 0, sizeof e); e.scale = 1.0f;
+    strcpy(e.name, "nope"); strcpy(e.alt, "testcar");
+    m = g3c_entry_model(&c, &e, &used);
+    CHECK(m && !strcmp(m->name, "testcar") && used == 1);
+    strcpy(e.name, "testcar"); strcpy(e.alt, "nope");
+    m = g3c_entry_model(&c, &e, &used);
+    CHECK(m && !strcmp(m->name, "testcar") && used == 0);
+    strcpy(e.name, "nope"); strcpy(e.alt, "nope2");
+    CHECK(g3c_entry_model(&c, &e, &used) == NULL);
+    memset(&e, 0, sizeof e); e.none = 1;
+    CHECK(g3c_entry_model(&c, &e, &used) == NULL);
+    CHECK(g3c_entry_model(&c, NULL, &used) == NULL);
+    g3c_close(&c);
+}
+
+static void test_at_shift(void)
+{
+    g3c_entry_t e;
+    memset(&e, 0, sizeof e); e.scale = 0.55f;
+    e.at = 1;  CHECK(NEAR(g3c_at_shift(&e, 2.0f), 0.45f));
+    e.at = -1; CHECK(NEAR(g3c_at_shift(&e, 2.0f), -0.45f));
+    e.at = 0;  CHECK(NEAR(g3c_at_shift(&e, 2.0f), 0.0f));
+    CHECK(NEAR(g3c_at_shift(NULL, 2.0f), 0.0f));
+}
+
 static void test_table_burnt(void)
 {
     char p[1024], why[256];
@@ -617,7 +676,7 @@ static void test_real_table(const char *table, const char *names)
         { 11, "bus" }, { 54, "rhino" }, { 27, "mrwhoop" }, { 41, "bobcat" },
     };
     char why[256], ln[128], known[64][32];
-    int nknown = 0, key, models = 0, mapped = 0, nones = 0, distinct = 0, uses[64] = { 0 };
+    int derived[64] = { 0 }, nderived = 0, nknown = 0, key, models = 0, mapped = 0, nones = 0, distinct = 0, uses[64] = { 0 };
     g3c_table_t t;
     FILE *f = fopen(names, "r");
     CHECK(f != NULL);
@@ -625,11 +684,18 @@ static void test_real_table(const char *table, const char *names)
     while (fgets(ln, sizeof ln, f)) {
         ln[strcspn(ln, "\r\n")] = 0;
         if (!ln[0] || ln[0] == '#') continue;
+        char *sp = strchr(ln, ' ');
+        if (sp) {
+            CHECK(!strcmp(sp + 1, "derived"));
+            *sp = 0;
+            if (nknown < 64) derived[nknown] = 1, nderived++;
+        }
         CHECK(nknown < 64 && strlen(ln) < sizeof known[0]);
         if (nknown < 64 && strlen(ln) < sizeof known[0]) strcpy(known[nknown++], ln);
     }
     fclose(f);
-    CHECK(nknown == 52);
+    CHECK(nknown == 56 && nderived == 4);
+    int dused[64] = { 0 };
     why[0] = 0;
     CHECK(g3c_table_load(&t, table, why, sizeof why) == 0);
     if (why[0]) printf("%s\n", why);
@@ -648,8 +714,17 @@ static void test_real_table(const char *table, const char *names)
         }
         if ((key >= 72 && key <= 81) != (e->burnt != 0)) printf("FAIL car %d: burnt only for the wrecks\n", key), failures++;
         mapped++;
+        for (i = 0; i < nknown; i++) {
+            if (!strcmp(known[i], e->name)) { found = 1; dused[i] = 1; if (key < 72 || key > 81) uses[i]++; }
+            if (e->alt[0] && !strcmp(known[i], e->alt)) { if (key < 72 || key > 81) uses[i]++; }
+        }
+        if (e->alt[0]) {
+            int af = 0;
+            for (i = 0; i < nknown; i++) if (!strcmp(known[i], e->alt) && !derived[i]) af = 1;
+            if (!af) printf("FAIL car %d: or=%s is not a non-derived GTA III car\n", key, e->alt), failures++;
+        }
         for (i = 0; i < nknown; i++)
-            if (!strcmp(known[i], e->name)) { found = 1; if (key < 72 || key > 81) uses[i]++; }
+            if (derived[i] && !strcmp(known[i], e->name) && !e->alt[0]) printf("FAIL car %d: derived '%s' has no or=\n", key, e->name), failures++;
         if (!found) printf("FAIL car %d: '%s' is not a GTA III car\n", key, e->name), failures++;
         /* Road cars only: the dodo is a plane, the rcbandit a toy. */
         if (!strcmp(e->name, "dodo") || !strcmp(e->name, "rcbandit"))
@@ -661,6 +736,7 @@ static void test_real_table(const char *table, const char *names)
      * all 50 road cars but the borgnine (a taxi livery, and both GTA2 taxis have theirs) in use. */
     for (int i = 0; i < nknown; i++) {
         int most = !strcmp(known[i], "stretch") ? 3 : 2;
+        if (derived[i]) { if (!dused[i]) printf("FAIL derived '%s' is not used\n", known[i]), failures++; continue; }
         if (uses[i]) distinct++;
         if (uses[i] > most) printf("FAIL '%s' is used %d times (at most %d)\n", known[i], uses[i], most), failures++;
     }
@@ -669,6 +745,16 @@ static void test_real_table(const char *table, const char *names)
         const g3c_entry_t *e = g3c_table_get(&t, spec[i].key);
         CHECK(e && !e->none && !strcmp(e->name, spec[i].name));
     }
+    static const struct { int key; const char *name, *alt; } tr[] = {
+        { 59, "train_s", "coach" }, { 60, "train_s", "barracks" }, { 61, "train_flat", "flatbed" }, { 66, "train_flat", "flatbed" },
+        { 63, "linerun_cab", "yankee" }, { 64, "linerun_cab", "yankee" }, { 55, "linerun_box", "linerun" }, { 65, "linerun_box", "linerun" },
+    };
+    for (size_t i = 0; i < sizeof tr / sizeof *tr; i++) {
+        const g3c_entry_t *e = g3c_table_get(&t, tr[i].key);
+        CHECK(e && !strcmp(e->name, tr[i].name) && !strcmp(e->alt, tr[i].alt));
+        if (tr[i].key == 55 || tr[i].key == 65) CHECK(e && e->at != 0);
+    }
+    { const g3c_entry_t *e = g3c_table_get(&t, 6); CHECK(e && !strcmp(e->name, "securica") && !e->alt[0]); }
     g3c_table_free(&t);
 }
 
@@ -690,6 +776,9 @@ int main(int argc, char **argv)
     test_open_bad_version();
     test_table_parse();
     test_table_burnt();
+    test_table_or_at();
+    test_entry_fallback();
+    test_at_shift();
     test_fit_length();
     test_pick_colour();
     test_wheels();
