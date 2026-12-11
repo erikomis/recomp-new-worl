@@ -468,7 +468,7 @@ static void test_real_table(const char *table, const char *names)
         if ((key >= 72 && key <= 81) != (e->burnt != 0)) printf("FAIL car %d: burnt only for the wrecks\n", key), failures++;
         mapped++;
         for (i = 0; i < nknown; i++)
-            if (!strcmp(known[i], e->name)) { found = 1; uses[i]++; }
+            if (!strcmp(known[i], e->name)) { found = 1; if (key < 72 || key > 81) uses[i]++; }
         if (!found) printf("FAIL car %d: '%s' is not a GTA III car\n", key, e->name), failures++;
         /* Road cars only: the dodo is a plane, the rcbandit a toy. */
         if (!strcmp(e->name, "dodo") || !strcmp(e->name, "rcbandit"))
@@ -476,7 +476,7 @@ static void test_real_table(const char *table, const char *names)
     }
     CHECK(models == 83 && t.n == 83);
     CHECK(mapped == 83 && nones == 0);
-    /* Variety: each GTA III car at most twice (the stretch, the only limousine, three times), and
+    /* Variety: each GTA III car at most twice for the non-wreck keys (the wrecks 72..81 are exempt) (the stretch, the only limousine, three times), and
      * all 50 road cars but the borgnine (a taxi livery, and both GTA2 taxis have theirs) in use. */
     for (int i = 0; i < nknown; i++) {
         int most = !strcmp(known[i], "stretch") ? 3 : 2;

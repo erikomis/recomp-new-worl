@@ -5,10 +5,11 @@
 # GTA2 names are e.gxt's car<model> texts. w/l is the car's width over its length: the GTA2
 # sprite's px (CARI) against the GTA III model's bounding box. The model is scaled to the GTA2
 # car's length, so the w/l is kept within ~25%; the lines marked EXCEPTION are further off for
-# role or variety. Every drivable car has a model, each GTA III car at most twice (the Stretch,
-# the only limousine, three times); the Borgnine (a taxi livery), dodo (a plane) and rcbandit
-# (a toy) are unused. none: drawn as the box with its sprite. burnt: drawn charred, with no fire (keys 72..81, the wrecks,
-# are GTA III saloons, always burnt). The owner may edit this file.
+# role or variety. Every car has a model, each GTA III car at most twice (the Stretch, the only
+# limousine, three times); the ten wrecks (keys 72..81) are exempt from that cap: each is a burnt
+# civilian car picked by the sprite's shape, so a model may serve a wreck besides its own cars. The
+# Borgnine (a taxi livery), dodo (a plane) and rcbandit (a toy) are unused. none: drawn as the box
+# with its sprite; no key uses it now. burnt: drawn charred, with no fire; the wrecks are always burnt.
 
 0   corpse     # Romero: a hearse: GTA III's Romero's Hearse; w/l 0.50 vs 0.50 (+0%)
 1   kuruma     # Wellard: a plain saloon, as the Kuruma; w/l 0.47 vs 0.43 (-8%)
@@ -78,16 +79,16 @@
 69  panlant    # U-Jerk Truck: a small removal truck: yankee w/l 0.43 (-25%), mule w/l 0.41 (-28%); the Panlantic box van is closest; w/l 0.57 vs 0.45 (-21%)
 70  yakuza     # Z-Type: sports with sports (spec): the Zaibatsu's Japanese sports car, as the Yakuza Stinger; w/l 0.53 vs 0.44 (-17%)
 71  stallion   # Rumbler: a muscle car, as the Stallion; w/l 0.50 vs 0.47 (-6%)
-72  columb     burnt  # Wreck 0 (40x128 px): a wreck sprite: GTA III's columb as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
-73  sentinel   burnt  # Wreck 1 (40x64 px): a wreck sprite: GTA III's sentinel as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
-74  cabbie     burnt  # Wreck 2 (34x62 px): a wreck sprite: GTA III's cabbie as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
-75  taxi       burnt  # Wreck 3 (32x63 px): a wreck sprite: GTA III's taxi as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
-76  mafia      burnt  # Wreck 4 (32x107 px): a wreck sprite: GTA III's mafia as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
-77  yardie     burnt  # Wreck 5 (25x61 px): a wreck sprite: GTA III's yardie as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
-78  police     burnt  # Wreck 6 (24x44 px): a wreck sprite: GTA III's police as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
-79  fbicar     burnt  # Wreck 7 (36x106 px): a wreck sprite: GTA III's fbicar as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
-80  landstal   burnt  # Wreck 8 (40x72 px): a wreck sprite: GTA III's landstal as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
-81  moonbeam   burnt  # Wreck 9 (56x81 px): a wreck sprite: GTA III's moonbeam as a common saloon, always burnt (a wreck is a burnt-out car); the model's second use
+72  bus        burnt  # Wreck 0 (40x128 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the bus; w/l 0.31 vs 0.31 (+0%)
+73  mrwhoop    burnt  # Wreck 1 (40x64 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the mrwhoop; w/l 0.63 vs 0.56 (+12%)
+74  landstal   burnt  # Wreck 2 (34x62 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the landstal; w/l 0.55 vs 0.53 (+4%)
+75  manana     burnt  # Wreck 3 (32x63 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the manana; w/l 0.51 vs 0.50 (+2%)
+76  stretch    burnt  # Wreck 4 (32x107 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the stretch; w/l 0.30 vs 0.30 (+0%)
+77  kuruma     burnt  # Wreck 5 (25x61 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the kuruma; w/l 0.41 vs 0.43 (-5%)
+78  blista     burnt  # Wreck 6 (24x44 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the blista; w/l 0.55 vs 0.49 (+12%)
+79  coach      burnt  # Wreck 7 (36x106 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the coach; w/l 0.34 vs 0.29 (+17%)
+80  diablos    burnt  # Wreck 8 (40x72 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the diablos; w/l 0.56 vs 0.47 (+19%)
+81  bfinject   burnt  # Wreck 9 (56x81 px): a wreck sprite: a burnt civilian GTA III car picked by shape, the bfinject; w/l 0.69 vs 0.60 (+15%)
 82  infernus   # Jagular XK: sports with sports (spec); w/l 0.50 vs 0.40 (-21%)
 83  diablos    # Furore GT: sports with sports (spec): a GT, as the Diablo Stallion; cheetah/banshee/infernus are already used twice; w/l 0.51 vs 0.47 (-7%)
 84  fbicar     # Special Agent Car: the special agents' car, as the FBI car; w/l 0.48 vs 0.43 (-11%)
