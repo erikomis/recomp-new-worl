@@ -240,7 +240,9 @@ static const char *const TABLE =
     "# a test table\n"
     "tile wil 203 pair testlamp lamp at 0.82 0.30 pole 0.90 0.00 below 194   # a pair\n"
     "tile wil 737 one testlamp lamp at 0.80 0.30 pole 0.40 0.90\n"
-    "tile wil 750 one testlamp lamp at 0.80 0.30 pole 0.50 1.50 below 757,97 yaw 0\n"
+    "tile wil 750 one testlamp lamp at 0.50 0.80 pole 0.50 1.1776 below 757,97 yaw 0\n"   /* testlamp's arm is 0.3776: Q = P */
+    "tile wil 760 one testlamp lamp at 0.50 0.50 pole 0.50 1.40\n"    /* the tile's arm 0.9, the model's 0.3776 */
+    "tile wil 761 one testlamp lamp at 0.50 0.50 pole 0.50 2.00\n"    /* Q 1.12 from P */
     "tile wil 856 patch testtree,testtree trunk yaw 30\n"
     "tile ste 96 one nonesuch lamp at 0.5 0.5 pole 0.5 0.0\n"
     "object 3 testcone whole\n"
@@ -267,13 +269,13 @@ static void test_table_parse(void)
     g3o_table_t t;
     char why[256], path[1100];
     size_t i;
-    CHECK(table.ntiles == 5 && table.nobjs == 6);
+    CHECK(table.ntiles == 7 && table.nobjs == 6);
     r = g3o_tile_rule(&table, "wil", 203);
     CHECK(r && r->group == G3O_PAIR && r->role == G3O_LAMP && r->nmodels == 1 && !strcmp(r->models[0], "testlamp"));
     if (r) CHECK(NEAR(r->at[0], 0.82f) && NEAR(r->at[1], 0.30f) && NEAR(r->pole[0], 0.90f) && NEAR(r->pole[1], 0.0f)
                  && r->nbelow == 1 && r->below[0] == 194);
     r = g3o_tile_rule(&table, "wil", 750);
-    CHECK(r && NEAR(r->pole[1], 1.5f) && r->nbelow == 2 && r->below[0] == 757 && r->below[1] == 97);
+    CHECK(r && NEAR(r->pole[1], 1.1776f) && r->nbelow == 2 && r->below[0] == 757 && r->below[1] == 97);
     r = g3o_tile_rule(&table, "wil", 856);
     CHECK(r && r->group == G3O_PATCH && r->role == G3O_TRUNK && r->nmodels == 2 && NEAR(r->yaw, 30.0f));
     CHECK(g3o_tile_rule(&table, "ste", 203) == NULL && g3o_tile_rule(&table, "bil", 96) == NULL
@@ -623,6 +625,124 @@ static void test_place_below(void)
     g3o_place_free(&p);
 }
 
+static void test_place_base(void)
+{
+    g3o_place_t p;
+    int n;
+    /* wil 760: the tile's pole is 0.9 from its lamp point, testlamp's arm 0.3776, so the model's base Q (0.52 from P) is in the
+     * lamp's own column, P in the next one south */
+    plate_init();
+    ground_blk = ROAD;                                       /* road under Q, field under P */
+    float_at(10, 10, 1, 760);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.road == 1 && p.reach == 0 && !any_skip(&p));
+    g3o_place_free(&p);
+    plate_init();
+    {
+        int rd[1] = { ROAD };
+        float_at(10, 10, 1, 760);                            /* field under Q, road under P: the model stands on the field */
+        column(10, 11, 1, rd);
+    }
+    place_tables(&p, &n);
+    CHECK(n == 1 && p.road == 0);
+    if (n == 1) {
+        float lit[3] = { 2, 0, 5 }, foot[3] = { 0, 0, -3 }, o[3];
+        apply(p.inst[0].m, foot, o);
+        CHECK(NEAR(o[2], 1.0f));
+        apply(p.inst[0].m, (float[3]){ 0, 0, 0 }, o);
+        CHECK(o[0] > 10 && o[0] < 11 && o[1] > 10 && o[1] < 11);     /* the base is in the lamp's column */
+        (void)lit;
+    }
+    g3o_place_free(&p);
+    /* the base on the ground's own height, not P's: a raised block under Q only */
+    plate_init();
+    {
+        int lamp = blk(0, 0, 0, 0, 760, 0), c[3] = { FIELD, PAVE, lamp };
+        column(10, 10, 3, c);                                /* two blocks of ground under Q; P's column has one */
+    }
+    place_tables(&p, &n);
+    CHECK(n == 1);
+    if (n == 1) {
+        float foot[3] = { 0, 0, -3 }, o[3];
+        apply(p.inst[0].m, foot, o);
+        CHECK(NEAR(o[2], 2.0f));                             /* Q's ground (two blocks high), not P's one */
+    }
+    g3o_place_free(&p);
+    /* reach: Q 1.12 blocks from P */
+    plate_init();
+    float_at(10, 10, 1, 761);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.reach == 1 && p.road == 0 && !any_skip(&p));
+    g3o_place_free(&p);
+}
+
+/* a two-light model by hand: the struct is public */
+static g3o_model_t twin_model;
+static g3o_cache_t twin_cache;
+static void twin_init(float x0, float x1)
+{
+    static g3o_light_t lights[2];
+    static g3o_atomic_t dummy;
+    memset(&twin_model, 0, sizeof twin_model);
+    lights[0] = (g3o_light_t){ { x0, 0, 5 }, { 255, 255, 255, 255 }, 1, 1, 0 };
+    lights[1] = (g3o_light_t){ { x1, 0, 5 }, { 255, 255, 255, 255 }, 1, 1, 0 };
+    strcpy(twin_model.name, "twin");
+    twin_model.bbox_min[2] = -3, twin_model.bbox_max[2] = 3;
+    twin_model.nlights = 2, twin_model.lights = lights;
+    twin_model.natomics = 1, twin_model.atomics[0] = dummy, twin_model.whole = 0, twin_model.damaged = -1;
+    memset(&twin_cache, 0, sizeof twin_cache);
+    twin_cache.nmodels = 1, twin_cache.models = &twin_model;
+}
+
+static void test_place_two_lights(void)
+{
+    g3o_table_t t2;
+    char why[200], path[1100];
+    snprintf(path, sizeof path, "%s.twin.txt", fix);
+    write_text(path, "tile wil 203 pair twin lamp at 0.82 0.30 pole 0.90 0.00\n");
+    CHECK(g3o_table_load(&t2, path, why, sizeof why) == 0);
+    const g3o_tile_rule_t *r = g3o_tile_rule(&t2, "wil", 203);
+    for (int sym = 0; sym < 2; sym++)
+        for (int rot = 0; rot < 4; rot++)
+            for (int flip = 0; flip < 2; flip++) {
+                g3o_place_t p;
+                unsigned word = 203u | (unsigned)flip << 13 | (unsigned)rot << 14;
+                float A0[2], A1[2], P0[2], P1[2], A[2], P[2], l0[3], l1[3], o[3], l0m[3] = { sym ? -2 : 2, 0, 5 }, l1m[3] = { sym ? 2 : 4, 0, 5 };
+                int n;
+                twin_init(l0m[0], l1m[0]);
+                plate_init();
+                float_at(12, 12, 1, word);
+                float_at(13, 12, 1, word);
+                CHECK(g3o_place_init(&p, 8) == 0);
+                n = g3o_place_map(&p, &map, &t2, "wil", &twin_cache);
+                CHECK(n == 1);
+                if (n == 1) {
+                    CHECK(tile_point_world(12, 12, 1, r->at[0], r->at[1], A0) && tile_point_world(13, 12, 1, r->at[0], r->at[1], A1));
+                    CHECK(tile_point_world(12, 12, 1, r->pole[0], r->pole[1], P0) && tile_point_world(13, 12, 1, r->pole[0], r->pole[1], P1));
+                    A[0] = (A0[0] + A1[0]) / 2, A[1] = (A0[1] + A1[1]) / 2, P[0] = (P0[0] + P1[0]) / 2, P[1] = (P0[1] + P1[1]) / 2;
+                    apply(p.inst[0].m, l0m, l0);
+                    apply(p.inst[0].m, l1m, l1);
+                    apply(p.inst[0].m, (float[3]){ 0, 0, 0 }, o);
+                    /* the lights' mean on the lamp point; their line along the at points */
+                    CHECK(NEAR((l0[0] + l1[0]) / 2, A[0]) && NEAR((l0[1] + l1[1]) / 2, A[1]));
+                    {
+                        float lx = l1[0] - l0[0], ly = l1[1] - l0[1], px = A1[0] - A0[0], py = A1[1] - A0[1];
+                        CHECK(fabsf(lx * py - ly * px) < 1e-4f);
+                        if (sym) CHECK(lx * px + ly * py > 0);   /* a tie takes the first orientation: light 1 toward the second tile's point */
+                    }
+                    if (sym) {
+                        CHECK(NEAR(o[0], A[0]) && NEAR(o[1], A[1]));        /* symmetric: the base is under the lamp point either way */
+                    } else {
+                        /* the half turn's base is 2A - Q: the chosen one is not farther from P */
+                        float qx = o[0], qy = o[1], ax = 2 * A[0] - qx, ay = 2 * A[1] - qy;
+                        CHECK(hypotf(qx - P[0], qy - P[1]) <= hypotf(ax - P[0], ay - P[1]) + 1e-5f);
+                    }
+                }
+                g3o_place_free(&p);
+            }
+    g3o_table_free(&t2);
+}
+
 static void test_pair_chain(void)
 {
     g3o_place_t p;
@@ -783,8 +903,8 @@ static void test_object_pose(void)
     const g3o_model_t *cone = g3o_model(&cache, "testcone");
     CHECK(g3o_object_pose(&table, &cache, 3, 0.0f, &o) == 1 && o.model == cone && o.atomic == 0 && o.tilt == 0 && !o.hide);
     CHECK(g3o_object_pose(&table, &cache, 4, 0.0f, &o) == 1 && o.model == cone && o.atomic == 1 && o.tilt == 0 && !o.hide);
-    CHECK(g3o_object_pose(&table, &cache, 53, 0.0f, &o) == 1 && o.model == cone && o.atomic == 0 && NEAR(o.tilt, PI_F / 2));
-    CHECK(g3o_object_pose(&table, &cache, 155, 0.5f, &o) == 1 && o.model == cone && o.atomic == 0 && NEAR(o.tilt, PI_F / 4));
+    CHECK(g3o_object_pose(&table, &cache, 53, 0.0f, &o) == 1 && o.model == cone && o.atomic == 1 && NEAR(o.tilt, PI_F / 2));
+    CHECK(g3o_object_pose(&table, &cache, 155, 0.5f, &o) == 1 && o.model == cone && o.atomic == 1 && NEAR(o.tilt, PI_F / 4));
     CHECK(g3o_object_pose(&table, &cache, 155, 0.0f, &o) == 1 && o.tilt == 0);
     CHECK(g3o_object_pose(&table, &cache, 155, 1.0f, &o) == 1 && NEAR(o.tilt, PI_F / 2));
     CHECK(g3o_object_pose(&table, &cache, 155, 7.0f, &o) == 1 && NEAR(o.tilt, PI_F / 2));      /* clamped */
@@ -792,14 +912,15 @@ static void test_object_pose(void)
     CHECK(g3o_object_pose(&table, &cache, 155, NAN, &o) == 1 && o.tilt == 0);
     CHECK(g3o_object_pose(&table, &cache, 170, 0.0f, &o) == 1 && o.hide == 1 && o.model == NULL);
     CHECK(g3o_object_pose(&table, NULL, 170, 0.0f, &o) == 1 && o.hide == 1);                   /* hide needs no model */
-    /* a damaged pose of a model with no damaged atomic is the whole one */
+    /* a damaged, lying or falling pose of a model with no damaged atomic is the whole one */
     {
         g3o_table_t t2;
         char why[200], path[1100];
         snprintf(path, sizeof path, "%s.obj2.txt", fix);
-        write_text(path, "object 7 testtree damaged\n");
+        write_text(path, "object 7 testtree damaged\nobject 8 testtree lying\nobject 10 testtree falling\n");
         CHECK(g3o_table_load(&t2, path, why, sizeof why) == 0);
         CHECK(g3o_object_pose(&t2, &cache, 7, 0.0f, &o) == 1 && o.atomic == 0);
+        CHECK(g3o_object_pose(&t2, &cache, 8, 0.0f, &o) == 1 && o.atomic == 0 && g3o_object_pose(&t2, &cache, 10, 0.5f, &o) == 1 && o.atomic == 0);
         g3o_table_free(&t2);
     }
 }
@@ -836,6 +957,8 @@ int main(int argc, char **argv)
     test_place_lamp_rotations();
     test_place_refuse();
     test_place_below();
+    test_place_base();
+    test_place_two_lights();
     test_pair_chain();
     test_pair_chunk_edge();
     test_patch_grid();

@@ -649,9 +649,11 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
         if (m->damaged >= 0) out->atomic = m->damaged;
         break;
     case G3O_OBJ_LYING:
+        if (m->damaged >= 0) out->atomic = m->damaged;
         out->tilt = QUARTER;
         break;
     case G3O_OBJ_FALLING:
+        if (m->damaged >= 0) out->atomic = m->damaged;
         if (!(fall > 0.0f)) fall = 0.0f;                /* also a NaN */
         if (fall > 1.0f) fall = 1.0f;
         out->tilt = QUARTER * fall;
@@ -667,7 +669,7 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
 #define NCELL (256 * 256 * 8)
 #define EPS 1e-4f
 
-enum { R_OK, R_ROAD, R_SOLID, R_OFFMAP, R_NOGROUND, R_HEIGHT, R_NOMODEL };
+enum { R_OK, R_ROAD, R_SOLID, R_OFFMAP, R_NOGROUND, R_HEIGHT, R_NOMODEL, R_REACH };
 
 static uint32_t cell_id(int x, int y, int z) { return ((uint32_t)y * 256 + (uint32_t)x) * 8 + (uint32_t)z; }
 
@@ -838,13 +840,23 @@ static const g3o_model_t *pick_model(const g3o_tile_rule_t *r, const g3o_cache_t
 }
 
 /* The lamp's fit. R_OK with the instance's matrix and the foot, else the reason. */
+/* The lamp's fit. R_OK with the instance's matrix, else the reason.
+ *  - The light reference is the mean of ALL the model's lights; the lamp point A is the mean of the group's at points.
+ *  - The model's base Q is A minus the model's turned arm (the light reference's offset from the origin). The foot
+ *    checks (offmap, no ground, road, solid) and the ground height are at Q, where the GTA III pole really stands.
+ *    A lamp whose Q is more than a block from the tile's own pole point P is refused (R_REACH).
+ *  - The `below` hide stays at P's column (GTA2's own pole, the one that is hidden): *bfx is its cell and *bglvl
+ *    its ground's level, *bfx -1 when P has no ground to hide a pole from.
+ *  - Two lights on a pair: the turn that puts the lights' line along the two at points, of the two (a half turn
+ *    apart) the one whose Q is nearer P; a tie (symmetric lights: Q = A both ways) takes the first, so it is
+ *    deterministic. */
 static int fit_lamp(const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_model_t *md, const grp_t *g, float mat[12],
-                    int *fx, int *fy, int *glvl)
+                    int *bfx, int *bfy, int *bglvl)
 {
     const float s = V3D_PED_BLOCKS_PER_UNIT;
-    float at[2][2], pole[2][2], A[2] = { 0, 0 }, P[2] = { 0, 0 }, dir[2], L[3] = { 0, 0, 0 }, lw[2], theta, t[3], rl[2];
+    float at[2][2], pole[2][2], A[2] = { 0, 0 }, P[2] = { 0, 0 }, dir[2], L[3] = { 0, 0, 0 }, lw[2], theta, t[3], rl[2], Q[2];
     float ground, lightz;
-    int k, rc;
+    int k, rc, qx, qy, qlvl;
     for (k = 0; k < g->n; k++) {
         float q[2];
         tile_to_block(g->word[k], r->at, q);
@@ -867,17 +879,25 @@ static int fit_lamp(const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_mod
             float t0 = atan2f(ps[1], ps[0]) - atan2f(ls[1], ls[0]), t1 = t0 + 3.14159265358979f, v0[2], v1[2];
             turn(t0, lw, v0);
             turn(t1, lw, v1);
-            theta = v0[0] * dir[0] + v0[1] * dir[1] >= v1[0] * dir[0] + v1[1] * dir[1] ? t0 : t1;
+            theta = hypotf(A[0] - v1[0] - P[0], A[1] - v1[1] - P[1]) < hypotf(A[0] - v0[0] - P[0], A[1] - v0[1] - P[1]) - 1e-5f
+                    ? t1 : t0;
         }
     }
     theta += r->yaw * 3.14159265358979f / 180.0f;
     turn(theta, lw, rl);
-    rc = ground_foot(m, P[0], P[1], g->z, &ground, fx, fy, glvl);
+    Q[0] = A[0] - rl[0], Q[1] = A[1] - rl[1];
+    if (hypotf(Q[0] - P[0], Q[1] - P[1]) > 1.0f + EPS) return R_REACH;
+    rc = ground_foot(m, Q[0], Q[1], g->z, &ground, &qx, &qy, &qlvl);
     if (rc != R_OK) return rc;
-    t[0] = A[0] - rl[0], t[1] = A[1] - rl[1], t[2] = ground - s * md->bbox_min[2];
+    t[0] = Q[0], t[1] = Q[1], t[2] = ground - s * md->bbox_min[2];
     lightz = t[2] + s * L[2];
     if (fabsf(lightz - (float)(g->z + 1)) > 1.0f + EPS) return R_HEIGHT;   /* the lid's surface is z + 1 */
     make_matrix(mat, theta, s, t);
+    {
+        float pg;
+        int px, py, pl = 0, prc = ground_foot(m, P[0], P[1], g->z, &pg, &px, &py, &pl);
+        *bfx = prc == R_OFFMAP || prc == R_NOGROUND ? -1 : px, *bfy = py, *bglvl = pl;
+    }
     return R_OK;
 }
 
@@ -890,6 +910,7 @@ static void count_reason(g3o_place_t *p, int rc)
     case R_NOGROUND: p->noground++; break;
     case R_HEIGHT: p->height++; break;
     case R_NOMODEL: p->nomodel++; break;
+    case R_REACH: p->reach++; break;
     default: break;
     }
 }
@@ -915,7 +936,7 @@ static void place_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_
         p->placed = p->n;
     }
     for (k = 0; k < g->n; k++) hide(p, g->x[k], g->y[k], g->z, V3D_LID);
-    for (j = glvl + 1; j <= g->z; j++) {                /* the pole: its column's sides of the listed tiles, ground to the lid's level */
+    for (j = glvl + 1; fx >= 0 && j <= g->z; j++) {     /* GTA2's pole: its column's sides of the listed tiles, ground to the lid's level */
         const uint8_t *b = v3d_block(m, fx, fy, j);
         if (!b) continue;
         for (e = 0; e < 4; e++) {
@@ -996,7 +1017,7 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
     if (!p || !p->skip) return 0;
     memset(p->skip, 0, NCELL);
     memset(p->state, 0, NCELL);
-    p->n = p->placed = p->road = p->solid = p->offmap = p->noground = p->height = p->nomodel = p->patch_partial = p->full = 0;
+    p->n = p->placed = p->road = p->solid = p->offmap = p->noground = p->height = p->nomodel = p->reach = p->patch_partial = p->full = 0;
     if (!m || !t || !style || !c) return 0;
     for (y = 0; y < 256; y++)
         for (x = 0; x < 256; x++)

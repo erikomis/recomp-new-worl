@@ -150,8 +150,9 @@ typedef struct {
     g3o_inst_t *inst;
     uint32_t cap, n;                /* the pool and its fill; n is what g3o_place_map returns */
     /* why groups were not placed (a group counted once, its first reason; a patch counted as patch_partial when it
-     * has any refused tree, and each refused tree counted by its reason too) */
-    uint32_t placed, road, solid, offmap, noground, height, nomodel, patch_partial, full;
+     * has any refused tree, and each refused tree counted by its reason too; reach: the model's base would stand more
+     * than a block from the tile's own pole point) */
+    uint32_t placed, road, solid, offmap, noground, height, nomodel, reach, patch_partial, full;
     uint8_t *skip;                  /* [256*256*8]: bit V3D_* kind of the block (x, y, z) is hidden */
     uint8_t *state;                 /* scratch of g3o_place_map */
     uint32_t *queue;                /* scratch of g3o_place_map */
@@ -180,10 +181,10 @@ typedef struct {
 } g3o_pose_t;
 
 /* 1 with *out set; 0 when the table has no rule for gta2model, or its model
- * is not in the cache (hide needs no model): the card stays. whole and damaged
- * give that atomic (the whole one when there is no damaged one), tilt 0;
- * lying is the whole atomic tilted 90 degrees; falling 90 degrees * fall
- * (clamped to 0..1). */
+ * is not in the cache (hide needs no model): the card stays. whole gives the
+ * whole atomic, tilt 0. damaged, lying and falling give the damaged atomic
+ * (the whole one when the model has none); lying is tilted 90 degrees, falling
+ * 90 degrees * fall (clamped to 0..1). */
 int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, float fall, g3o_pose_t *out);
 
 #endif
