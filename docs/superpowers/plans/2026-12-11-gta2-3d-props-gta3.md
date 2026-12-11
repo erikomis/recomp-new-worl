@@ -1,0 +1,403 @@
+# GTA2 in 3D, mode B: street props with the user's GTA III models — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** In the GTA2 3D view, replace three kinds of things with props from the user's own GTA III Xbox disc:
+- **Lamp tiles:** stage 1, plus traffic lights if they are plain tiles.
+- **Tree-canopy tiles:** stage 2.
+- **Loose object sprites:** stage 3, cones, bins, boxes, barrels, hydrants, benches, barriers and wall phones, including their fallen and broken states.
+
+**Architecture:**
+- **Converter.** A stdlib Python converter, `tools/gta3_xbox_props.py`, writes a `gta3-props/` cache folder (format below). It reuses `tools/gta3_xbox`'s readers.
+- **Placement, in pure C.** A pure-C module, `src/macos/gta2_props3d.{c,h}`, does four things:
+  - loads the cache and the table;
+  - places props for the whole map, grouping lamp pairs and canopy patches and checking the foot;
+  - answers which map faces to skip;
+  - gives a loose object's pose.
+- **Metal pass.** A new file, `src/macos/gta2_view3d_props.m`, draws the placed props instanced, per model, with distance culling. It also replaces the billboards of mapped loose objects in the sprite pass, the way `gta2_view3d_cars.m` replaces car boxes.
+
+**Tech Stack:** Python 3 standard library for the converter. C11, Objective-C and Metal for the runtime. CTest runs the C and Python tests.
+
+**Spec:** `docs/superpowers/specs/2026-12-11-gta2-3d-props-gta3-design.md`, approved on 11 Dec 2026.
+- Research: `.superpowers/sdd/objects-research/gta2-objects.md` and `gta3-props.md`.
+- Builder-check counts: `/private/tmp/claude-501/s/141904988071/scratchpad/check/` (`under.py`, `pair.py`).
+- It builds on the cars and peds plans: `docs/superpowers/plans/2026-12-10-gta2-3d-cars-gta3.md` and `2026-12-10-gta2-3d-peds-gta3.md`.
+
+**Starts:**
+- Tasks 1 and 2 have no shared files and may run in parallel, Task 1 in its own worktree.
+- Task 3 is runtime recon and may run alongside Task 1.
+- Task 4 onwards runs in order.
+
+## Global Constraints
+
+- **Platform and dependencies:** macOS ARM64 and Metal only. No new dependencies. The Python is standard library only.
+- **Format sources:** public descriptions only (the GTAMods wiki for IDE, 2DFX and object.dat; librw/re3 behaviour descriptions). No GPL code is copied.
+- **No game files in the repo or in releases:**
+  - The output goes to `build-macos/bin/gta3-props/` or to a user path.
+  - Before the final install, real conversions go to a scratch folder. Never write into the user's `build-macos/bin`.
+- **No logic changes:**
+  - Nothing writes to guest memory.
+  - `tools/compare_gta2_replay.py` reports 0 differing ticks with props3d set to gta3, set to tiles, and with the 3D view off.
+  - Props have no collision; they are drawing only.
+- **Nothing invented, nothing doubled:**
+  - A face or sprite is skipped only where its prop is actually drawn.
+  - If the cache, the model or the GPU fails, the tile or card comes back.
+  - A prop whose foot would land on road, in a solid block, off the map, or (for lamps) more than 1 block off the gap is not placed. The log counts it by reason.
+- **Optional and honest:**
+  - With the option off, the 3D view is byte-for-byte today's. Mesh hashes and faces are unchanged.
+  - The same holds with a missing or invalid folder, and `[3d] props: ...` says why, once.
+- **Memory:**
+  - `leaks` gives the same count with props3d on and off.
+  - No allocation per frame.
+  - Placement buffers are sized at level load and rebuilt only when the map changes.
+- **Silent tests:**
+  - Every game run uses `GTA_AUDIO_MUTE=1`.
+  - Builds and runs go through `zsh work/scripts/slot.sh "<what> (recomp-new-worl): ~N min" <cmd...>`.
+- **Build gate:** every target builds, `gta1` included, and the full `ctest --test-dir build-macos` passes before each commit that touches C or CMake.
+- **Names:**
+  - ini settings: `[game] props3d=gta3|tiles` (default `gta3`) and `[game] props3d_dir=PATH` (default `gta3-props/` beside the ini);
+  - F10 item "3D objects", with the choices "GTA III models" and "Tiles", GTA2 only;
+  - audit tool flags: `--props3d gta3|tiles` and `--props3d-dir`;
+  - log prefix: `[3d] props:`;
+  - converter command: `python3 tools/gta3_xbox_props.py convert <iso> <outdir>`.
+- **Scale:** `V3D_PED_BLOCKS_PER_UNIT` (0.1888 blocks per GTA III unit, `gta2_view3d_peds.h`). It is never stretched to fit.
+- **Commits:**
+  - in English and in the repo's style, starting "GTA3 street props for GTA2's 3D view: ...";
+  - no Co-Authored-By and no tool attribution;
+  - push to origin main after each task's review.
+- **Addresses:** every GTA2 address used is checked in the lift and cited where it is used.
+
+## Cache format v1 (the interface between Task 1 and Task 4)
+
+All files are little-endian.
+
+- **`index.txt`:**
+  - the first line is `g3props 1 <sha256-of-iso>`;
+  - then one line per prop: `prop <gta3name> <file>`.
+- **`textures.bin`:** the cars' `G3TX` v1, written by `tools/gta3_xbox/cache.py`'s `TextureWriter`.
+- **`<name>.g3o`:**
+  - **Header:** `'G3OB'`, u32 version = 1, then float `bbox_min[3]` and `bbox_max[3]`. The box is the whole atomic's, in model space, +Z up, in GTA III units.
+  - **Lights:** u32 `nlights`. Per light:
+    - float `pos[3]` (model space);
+    - u8 `rgba[4]`;
+    - float `corona_size`, float `range`;
+    - u32 `flash`.
+
+    The values are the IDE `2dfx` entries for the model id, kept raw, in IDE order.
+  - **Atomics:** u32 `natomics` (1 or 2). Per atomic:
+    - u32 `role` (0 whole, 1 damaged);
+    - u32 `nverts`, `nidx`, `nsub`;
+    - `nverts` × 24-byte vertex: float `pos[3]`, float `uv[2]`, u8 `prelight rgba[4]`;
+    - u16 `idx[nidx]`;
+    - `nsub` × the cars' 20-byte sub-mesh (`g3c_sub_t`: first, count, tex, paint 0, envmap 0, rgba).
+  - **Atomic roles:**
+    - Each atomic is in its own geometry space, and the frame chain is ignored.
+    - The damaged atomic is the first one whose IDE distance is not greater than the previous one's.
+    - A real far LOD, such as `lamppost2`'s `_L1`, is dropped.
+- **Textures:** looked up in the prop's own TXD first, then in `generic.txd`. A missing texture gives `G3C_NO_TEXTURE` and is listed in the summary.
+
+## Table format (the interface between Tasks 4, 5, 8 and 9)
+
+The file is `config/gta2-gta3-props.txt`, with `#` comments.
+
+- **Tile lines:** `tile <style> <tile> <one|pair|patch> <model>[,<model>...] <lamp|trunk> [at <u> <v>] [pole <u> <v>] [below <tile>[,<tile>...]] [yaw <deg>]`
+  - `<style>` is `wil`, `ste` or `bil`.
+  - `at` and `pole` are the lamp point and the pole point, in the tile's own space (0..1, before the face's flip and rotation). They are required for `lamp`.
+  - A list of models is picked stably by a hash of the group's first cell.
+- **Object lines:** `object <gta2model> <gta3model> <whole|damaged|falling|lying|hide>`
+
+## Review Focus
+
+1. **The map changes in play**, for example when a block is destroyed or a mission alters the map. A chunk hash changes, and placement and skips are rebuilt, so the map is left with no hole and no doubled prop. Pinned in Task 4 (`test_place_rebuild`) and in Task 6's run.
+2. **Ragged groups:**
+   - lamp tiles in chains of 3, for example ste 55;
+   - a pair split across a 16×16 chunk edge;
+   - a lone tile from a `pair` line;
+   - a canopy patch with one blocked tree.
+
+   Grouping is deterministic and complete. Pinned in Task 4 (`test_pair_chain`, `test_pair_chunk_edge`, `test_patch_all_or_none`).
+3. **The option toggled mid-game.** The F10 "3D objects" toggle rebuilds the mesh both ways, so it never shows a hole or a tile and a prop together. Pinned in Task 6's toggle run, with captures before and after.
+4. **A missing, old, foreign or partial cache, or a table naming a model the cache lacks:** tiles and cards stay, one reason line is logged, and nothing crashes. Pinned in Task 4's open tests and Task 6's honesty runs.
+5. **A loose object's sprite reused for another kind.** The +8 of a type 8 sprite or a non-object sprite is never read. A model id not in the table keeps the card. Pinned in Task 4 (`test_object_pose_unknown`) and Task 9's gate on the sprite type.
+
+---
+
+### Task 1: The props converter and its cache
+
+**Files:**
+- Create:
+  - `tools/gta3_xbox_props.py`;
+  - `tools/gta3_xbox/ide.py` (objs/tobj/2dfx lines; object.dat parsing is not needed);
+  - `tools/gta3_xbox/propnames.txt` (the candidate list from `gta3-props.md` §2, names only).
+- Modify: `tools/gta3_xbox/cache.py` (the `g3props` writer and reader).
+- Create: `tests/gta3_xbox_props_test.py` (CTest `gta3_xbox_props`).
+
+**Interfaces:**
+- Consumes:
+  - `xdvdfs.Disc`, `img.unpack_xbox` and `rw.read_clump`;
+  - `txd.read_txd` and `cache.TextureWriter`.
+- Produces:
+  - **`convert <iso> <outdir>`:** writes format v1 atomically (write `<outdir>.tmp`, then rename). It prints `converted N props, L lights, T textures; skipped: <name> (<reason>)...`.
+  - **`fixture <outdir>`:** writes a cache with no disc. It holds:
+    - `testlamp`: 1 atomic, one light at (2, 0, 5), and a box with z from -3 to 3;
+    - `testcone`: 2 atomics, whole and damaged;
+    - `testtree`: 1 atomic;
+    - one BGRA8 texture.
+  - **Python access:** `cache.read_props(folder)` returns `{name: PropModel}`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `test_fixture_roundtrip`: write the fixture, read it back, and it is equal.
+  - `test_atomic_rename`.
+  - `test_ide_2dfx_synthetic`: a 2dfx light line parses to pos, rgba, corona and flash.
+  - `test_damaged_rule`:
+    - distances (59, 58) give roles (0, 1);
+    - (78, 250, 60) keeps 0 and 1, with `_L1` dropped as the LOD, and `_L2` becomes damaged;
+    - (55,) gives (0,).
+  - `test_real_convert`, gated on `GTA3_XBOX_ISO`:
+    - `index.txt` starts with `g3props 1`;
+    - every name in `propnames.txt` is either converted or listed as skipped with a reason;
+    - `lamppost1`, `doublestreetlght1` and `trafficlight1` each have ≥ 1 light;
+    - `trafficcone` has 1 atomic and `lamppost1` has 2;
+    - every sub-mesh has envmap 0;
+    - the folder is under 3 MB.
+- [ ] **Step 2: Run** `python3 -I -m unittest tests/gta3_xbox_props_test.py -v`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - The prelight is kept as is.
+  - A second UV set is ignored.
+  - `glass1` missing from `newsstand1` is a listed missing texture, not a failure.
+- [ ] **Step 4: Run the tests.** Then convert once into `/private/tmp/claude-501/s/141904988071/scratchpad/props-cache/` and record the summary line. Expected: exit 0.
+- [ ] **Step 5: Commit:** "GTA3 street props for GTA2's 3D view: the converter and its cache".
+
+### Task 2: One textures.bin reader in C
+
+**Files:**
+- Create: `src/macos/gta2_g3tex.{c,h}`.
+- Modify:
+  - `src/macos/gta2_cars3d.{c,h}` and `src/macos/gta2_peds3d.{c,h}`: use the shared reader and delete their copies;
+  - `CMakeLists.txt`.
+
+**Interfaces:**
+- Produces:
+  - `int g3t_load(g3t_set_t *s, const char *dir, char *why, size_t n)`;
+  - `void g3t_free(g3t_set_t *s)`.
+
+  `g3t_set_t` holds `ntextures`, `g3c_texture_t *textures` and the blob. It has the same rules and messages as `gta2_cars3d.c`'s `load_textures` today. The type `g3c_texture_t` keeps its name.
+
+- [ ] **Step 1:** Move the code. No behaviour change.
+- [ ] **Step 2: Build gate.** `ctest` must pass with the cars and peds tests unchanged, including their truncated and bad-version textures cases.
+- [ ] **Step 3: Commit:** "GTA3 cars and people for GTA2's 3D view: one textures.bin reader".
+
+### Task 3: The map's furniture, read and logged (recon with a lasting log)
+
+**Files:**
+- Modify: `src/macos/gta2_view3d.m`:
+  - add `const char *v3d_style_name(void)`, which returns `"wil"`, `"ste"`, `"bil"` or NULL. It is found from what the game loaded, for example the style file it opened or a hash of the style's TILE chunk. The recon decides which, and cites it.
+  - add `GTA2_3D_CHECK=props`, which logs:
+    - once per level: the style name and the counts of floating lids by tile;
+    - every 1 s: each visible type 4 or 5 sprite, with `[spr+8]`, `[obj+0x18]` (the model), `[obj+0x0C]` (the animation frame) and its position.
+- Create: `<this plan's workspace>/task-3-findings.md`, untracked.
+- Modify: `docs/gta2-remaster-audit.md`, a dated section in Portuguese.
+
+**Interfaces:**
+- Produces, for Tasks 5 and 9:
+  - `v3d_style_name()`;
+  - **The traffic light finding:** a plain tile (and its ids), an animated tile (ANIM chunk), or none.
+  - **Pole sides:** for each lamp tile in wil (203, 737), ste (55, 891, 892) and bil (830, 886), whether the flat sides in the column below it are the GTA2 pole. Cover 194 in wil, 832 under 886 in bil, and 990 and 112 under 891 and 892 in ste. Back each with an image.
+  - **Each lamp tile's lamp and pole points** (`at`, `pole`), measured on the tile image, and whether its pair is one lamp or two. Use `t203x4.png` and `lamp_tiles.png` in the scratch folder.
+  - **The cone chain, confirmed at runtime:** 3 → 155 → 53 near ste (51, 162). Also the frame field that gives the fall fraction.
+
+- [ ] **Step 1:** Run wil, ste and bil for 60 s each with `GTA2_3D_CHECK=props`, then a ste drive through the cones. Record the logs.
+- [ ] **Step 2:** Take the tile images and make captures. Settle the points, the pole sides and the traffic light.
+- [ ] **Step 3:** Build gate. Commit: "GTA3 street props for GTA2's 3D view: the map's furniture read and logged".
+
+### Task 4: Loader, table, placement and pose (pure C)
+
+**Files:**
+- Create:
+  - `src/macos/gta2_props3d.h` and `src/macos/gta2_props3d.c`;
+  - `tests/gta2_props3d_test.c` (CTest `gta2_props3d`). It runs `gta3_xbox_props.py fixture` first and links `gta2_view3d_map.c`.
+- Modify:
+  - `src/macos/gta2_view3d_map.{c,h}`: add `size_t v3d_chunk_faces_skip(const v3d_dmap_t *m, int cx, int cy, int (*skip)(void *ctx, int x, int y, int z, int kind), void *ctx, v3d_face_t *out, size_t cap)`. `v3d_chunk_faces` calls it with `skip = NULL`, so its output is unchanged.
+  - `CMakeLists.txt`: the GTA2 target and the test only.
+
+**Interfaces:**
+- Consumes: cache format v1, the table format, `v3d_block`, `v3d_ground_z`, `g3t_load` and `V3D_PED_BLOCKS_PER_UNIT`.
+- Produces:
+  - **Cache:**
+    - `int g3o_open(g3o_cache_t *c, const char *dir, char *why, size_t n)`, with the same rules as `g3p_open`;
+    - `void g3o_close(g3o_cache_t *c)`;
+    - `const g3o_model_t *g3o_model(const g3o_cache_t *c, const char *name)`.
+  - **Table:**
+    - `int g3o_table_load(g3o_table_t *t, const char *path, char *why, size_t n)`;
+    - `const g3o_tile_rule_t *g3o_tile_rule(const g3o_table_t *t, const char *style, int tile)`;
+    - `const g3o_obj_rule_t *g3o_obj_rule(const g3o_table_t *t, int gta2model)`.
+  - **Placement:**
+    - `int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, const char *style, const g3o_cache_t *c)` returns the instance count.
+    - `p` holds:
+      - the instances: model, atomic, a 3×4 world matrix, and the owner chunk;
+      - a skip bitmap per (x, y, z, kind) for each replaced lid and each `below` side;
+      - the reason counts: `placed`, `road`, `solid`, `offmap`, `height`, `nomodel`, `patch_partial`.
+    - `p` is preallocated by `g3o_place_init(p, max_instances)`. A full pool counts `full` and places nothing more.
+    - `int g3o_skip(void *p, int x, int y, int z, int kind)` is the callback for `v3d_chunk_faces_skip`.
+  - **Rules (from the spec):**
+    - **Floating lid:** a block above its column's ground whose four sides are tile 0, with a lid, slope 0 and ground type 0.
+    - **Pairs:** pair each tile with its same-tile neighbour at the same z, scanning by y then x and pairing greedily. A leftover tile is a lone `one`.
+    - **Lamp fit:**
+      - The model is turned so that (light − origin) in xy points along (at − pole), after the face's flip and rotation.
+      - It is moved so that the light lands on the lamp point. The lamp point is the mean of the pair's points; a model with 2 lights matches its two lights to the two points.
+      - The foot is the model's `bbox_min.z` on `v3d_ground_z` at the pole's xy.
+      - The ground must be pavement or field. No solid block may lie between the ground and the lid at the pole.
+      - |the light's world z − the lid's z + 1| must be ≤ 1 block.
+    - **Patches:**
+      - Patches are 4-connected same-rule tiles.
+      - The trees go on a grid of 2×2 cells at even x and y. A grid cell gets a tree if ≥ 2 of its 4 tiles are in the patch.
+      - The trunk goes at the cell's centre, on the ground. There is no height rule.
+      - A patch with any refused tree places none (`patch_partial`).
+  - **Loose object pose:** `int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, float fall, g3o_pose_t *out)`.
+    - It returns 0 when there is no rule, or the model is missing, so the card stays.
+    - `out` gives the model, the atomic and the tilt. `lying` is 90°. `falling` is 90° × `fall` (0..1). `hide` means draw nothing and skip the card.
+    - The tilt is about the axis perpendicular to the sprite's heading.
+
+- [ ] **Step 1: Write the failing tests**, on small synthetic `v3d_dmap_t` maps built in the test.
+  - **Cache and table:**
+    - `test_open_fixture`;
+    - `test_open_missing`, `test_open_truncated` and `test_open_bad_version`;
+    - `test_table_parse`, including a bad line that reports its line number.
+  - **Faces:**
+    - `test_faces_skip_null_same`: `v3d_chunk_faces_skip` with NULL gives the same faces as `v3d_chunk_faces`.
+    - `test_faces_skip_lid`: the skipped lid is missing and nothing else is.
+  - **Lamp placement:**
+    - `test_place_lamp_rotations`: for all 4 rotations × 2 flips, the light lands on the lamp point within 1e-4 and the foot is on the ground.
+    - `test_place_refuse`: road under the foot, a solid block in the way, off the map, and the height off by 1.5 blocks. Each case is counted by its reason and adds no skip.
+    - `test_pair_chain`: 3 in a row give 1 pair and 1 lone tile.
+    - `test_pair_chunk_edge`: a pair across x = 15/16 gives one instance and two skipped lids.
+  - **Patches:** `test_patch_grid` and `test_patch_all_or_none`.
+  - **Rebuild:** `test_place_rebuild`: after a lid changes in the map, placing again follows it.
+  - **Loose objects:**
+    - `test_object_pose`: covers whole, damaged, lying, falling at 0.5 and hide.
+    - `test_object_pose_unknown`.
+- [ ] **Step 2: Build and run** `ctest -R gta2_props3d` through `slot.sh`. Expected: FAIL.
+- [ ] **Step 3: Implement.** No allocation after open and place-init. Nothing may leak on any error path; the test target uses ASan.
+- [ ] **Step 4: Full build gate.** Expected: pass.
+- [ ] **Step 5: Commit:** "GTA3 street props for GTA2's 3D view: the cache, the table and the placement in C".
+
+### Task 5: Stage 1 table: lamps, and traffic lights if plain tiles
+
+**Files:**
+- Modify: `config/gta2-gta3-props.txt`.
+- Modify: `tests/gta2_props3d_test.c`, adding `test_real_props_table`. It checks that the shipped file parses and that every model is in `tools/gta3_xbox/propnames.txt`.
+
+- [ ] **Step 1: Fill the `tile` lines** for the lamp tiles from Task 3, with `at`, `pole`, `below` and a `#` reason for each.
+  - wil 203 is `pair`, and 737 is `one` or `pair` as the image shows.
+  - Add ste and bil lamps. The tall ones will be refused by the height rule, as the owner accepted.
+  - The traffic light gets a line only if Task 3 found a plain tile. Otherwise its finding goes in a `#` line.
+- [ ] **Step 2: Run** `ctest -R gta2_props3d`.
+- [ ] **Step 3: Commit:** "GTA3 street props for GTA2's 3D view: the lamps' table".
+
+### Task 6: Stage 1 drawn
+
+**Files:**
+- Create: `src/macos/gta2_view3d_props.m` and `.h`. The instanced prop shader goes in `src/macos/gta2_view3d_shaders.metal.h`.
+- Modify:
+  - `src/macos/gta2_view3d.m`:
+    - the map mesh uses `v3d_chunk_faces_skip(..., g3o_skip, &place)` when props are on;
+    - placement runs at level load and again when any chunk hash changes, and the affected chunks are rebuilt;
+    - the props are drawn after the opaque city faces.
+  - `src/macos/gta_menu.c` and `src/macos/gta2_main.c`: "3D objects", `props3d` and `props3d_dir`, with start, exit and a toggle that rebuilds the mesh, as `cars3d` has.
+  - `tools/audit_gta2_macos.py`: `--props3d` and `--props3d-dir`.
+  - `CMakeLists.txt`.
+
+**Interfaces:**
+- Consumes: Tasks 2–5.
+- Produces:
+  - `void gta2_view3d_props_start(void)` and `void gta2_view3d_props_stop(void)`;
+  - `void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], ...)`;
+  - `int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o)`, which Task 9 uses.
+
+- [ ] **Step 1: Implement.**
+  - Each model's GPU buffers are made once.
+  - Instance buffers are built per placement, with one instanced draw per model and atomic.
+  - Distance culling uses the 3D view's fog end.
+  - **Light:**
+    - the cars' prelight plus the ambient rule, with the same factor;
+    - multiplied by the scene tint and by the light level of the ground lid at the foot;
+    - no sun term.
+  - Texture alpha is cut or blended as the cars do.
+  - Logs:
+    - one line at open;
+    - one line per level with the counts by reason;
+    - every 5 s under `GTA2_3D_CHECK=props`, the props drawn.
+- [ ] **Step 2: Captures** in `work/o6/`:
+  - a wil street with arm lamps and wire lamps;
+  - a ste corner and a bil corner.
+
+  Check by eye: no pole in the road, floating, doubled or through a wall, and no hole where a tile was.
+- [ ] **Step 3: Toggle and honesty runs:**
+  - F10 "3D objects" toggled twice in play, with captures before and after;
+  - a missing folder;
+  - a truncated `.g3o`.
+
+  Expected: tiles come back, one reason line is logged, nothing crashes.
+- [ ] **Step 4: Replay compare.** Run props3d gta3, tiles, and 3D off, on the walk and drive routes, with F9 and the option toggled. Expected: 0 differ. **Leaks:** run with props3d on and off. Expected: the same count.
+- [ ] **Step 5: Build gate.** Commit: "GTA3 street props for GTA2's 3D view: the lamps drawn with the user's GTA III models".
+
+### Task 7: Stage 1 measured and written up
+
+**Files:**
+- Modify:
+  - `docs/macos.md`: a "3D objects from your GTA III" section covering converting, the option and the stage-1 limits;
+  - `docs/gta2-remaster-audit.md`: a dated section in Portuguese;
+  - `docs/PROGRESS.md`;
+  - `README.md`: the "In progress / next" list.
+
+- [ ] **Step 1: Fps table.**
+  - Cities: wil, ste and bil.
+  - Resolutions: 1080p and 4K.
+  - Settings: `--fps 120`, with cars3d gta3 and peds3d gta3.
+  - Compare props3d gta3 against tiles: 3 runs per option, alternating, with the first window dropped.
+- [ ] **Step 2: Soak.** Run for 30 minutes with a city change and the option toggled, taking `leaks` every 5 minutes. Expected: no growth and no crash.
+- [ ] **Step 3: Docs.** State the limits:
+  - the tall ste and bil lamps are refused, with their counts;
+  - there are no lights yet;
+  - the traffic light finding.
+- [ ] **Step 4: Build gate.** Commit: "GTA3 street props for GTA2's 3D view: the lamps measured, soaked and written up".
+
+### Task 8: Stage 2, trees
+
+**Files:**
+- Modify: `config/gta2-gta3-props.txt`, adding `patch` lines for wil 856, ste 526, bil 219 and any other canopy tiles Task 3 lists, with `veg_tree*` and `pinetree*` chosen by size. Also update the docs and PROGRESS.
+
+- [ ] **Step 1: Fill the lines.** Run `ctest -R gta2_props3d`.
+- [ ] **Step 2: Check in the game:**
+  - captures of a wil park, a ste field and a bil park, in `work/o8/`;
+  - the counts of trees placed and patches refused;
+  - fps, 3 alternating runs at 1080p and 4K in ste, the city with the most canopy (1,449 tiles).
+- [ ] **Step 3: Check the replay and leaks**, as in Task 6. Commit: "GTA3 street props for GTA2's 3D view: the trees".
+
+### Task 9: Stage 3, loose objects
+
+**Files:**
+- Modify:
+  - `src/macos/gta2_view3d.m`: for sprites of type 4 and 5 only, read `obj = [spr+8]`, `model = [obj+0x18]` and the fall frame from Task 3, with the checked guest read. Then call `gta2_view3d_props_object` instead of drawing the card when it returns 1.
+  - `config/gta2-gta3-props.txt`: the `object` lines, from Task 3 and the research §4. Cover cone, bin, bin lid, crates and boxes, the oil drum (barrel), hydrant, hydrant lid, bench, barrier, tyre if a GTA III tyre exists, and the wall phone (`phonebooth1`).
+  - `src/macos/gta2_view3d_props.m`: the per-object draw, with the pose from `g3o_object_pose`.
+
+- [ ] **Step 1: Implement.**
+  - A type 8 sprite, or any other type, is never read through +8.
+  - Unknown models keep the card, and the 5 s log counts them by model id.
+- [ ] **Step 2: Captures:**
+  - ste's cones standing, then knocked over;
+  - a wall phone;
+  - a mission crate, if one is reachable in a scenario.
+- [ ] **Step 3: Replay compare.** Include a ste cone route.
+- [ ] **Step 4: Leaks**, then the build gate. Commit: "GTA3 street props for GTA2's 3D view: the loose objects, fallen and broken".
+
+### Task 10: Measured, soaked and written up
+
+**Files:**
+- Modify: `docs/macos.md`, `docs/gta2-remaster-audit.md`, `docs/PROGRESS.md` and `README.md`.
+
+- [ ] **Step 1: Fps table, as in Task 7,** with all three stages on.
+- [ ] **Step 2: A 30-minute soak** with a city change and the option toggled, taking `leaks` every 5 minutes.
+- [ ] **Step 3: Docs.** The final limits, and the 2dfx lights kept in the cache for the night feature.
+- [ ] **Step 4: Build gate.** Commit: "GTA3 street props for GTA2's 3D view: measured, soaked and written up".
