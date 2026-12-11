@@ -150,6 +150,7 @@ if(APPLE)
             src/macos/gta2_smaa_tex.c
             src/macos/gta2_widescreen.c
             src/macos/gta2_replay.c
+            src/macos/gta2_controls3d_host.c
             src/macos/gta2_fps.c
             src/macos/gta2_view3d.m
             src/macos/gta2_view3d_map.c

@@ -69,7 +69,7 @@ A marca H indica fato lido no código ou num log que já existe. M indica códig
   - o analógico esquerdo vira duas teclas por eixo, liga em 12000 e desliga em 8000;
   - **o analógico direito não é lido**;
   - os gatilhos são Special 2 e Special 3.
-- **O GTA 2 não tem entrada analógica.** O `DirectInput8Create` é recusado de propósito, e o jogo usa o seu caminho Win32.
+- **O GTA 2 não tem entrada analógica.** ~~O `DirectInput8Create` é recusado de propósito, e o jogo usa o seu caminho Win32.~~ Corrigido pela etapa 0 (abaixo): o teclado chega pelo DirectInput do win32hle.
 - **As 12 teclas viram bits.** O jogo guarda as 12 teclas configuradas (`sub_0044BF30`, código em `[0x5E8F5C + 4i]`). Quando uma tecla configurada chega, ele liga ou desliga o bit dela na máscara de `[0x5ECAC8+4]` (`sub_0045ED10`, `sub_0045ED30`).
 - **A máscara chega ao jogador uma vez por tick** em `player+4`. `sub_004A4AE0` a abre nos bytes `player+0x78..+0x83`: frente, trás, esquerda, direita, ataque, carro, pulo/freio de mão, arma anterior, próxima arma e os três especiais.
   - É o que `gta2_replay.c` já grava como "actions".
@@ -85,6 +85,17 @@ A marca H indica fato lido no código ou num log que já existe. M indica códig
 - **Cima anda 1/16 de bloco por tick** no rumo, sem aceleração.
 - **A tecla que entra no tick t age no tick t+1.** Ao soltar, o tick t ainda gira um passo.
 - **De carro:** cima acelera, baixo freia e dá ré, esquerda e direita viram, espaço é o freio de mão. É guiado em relação ao carro, como no GTA III.
+
+### O que a etapa 0 mostrou (H, 11 de dezembro de 2026, `work/c0/`, notas em `.superpowers/sdd/controls-research/stage0.md`)
+
+- **O caminho real da tecla é o DirectInput.** O `DirectInput8Create` é respondido pelo `dinput.c` do win32hle (a recusa em `gta2_main.c` não está instalada). O teclado chega como códigos DIK: `sub_0044C0F0` lê **um** evento por chamada e o compara com as teclas configuradas de `ext` 0. A seta para cima é guardada como **0xC8 com ext 0**, nunca 0x48 com ext 1.
+- **As teclas padrão**, iguais às guardadas: C8, D0, CB, CD, 1D, 1C, 39, 2C, 2D, 0F, 38, 36 (cima, baixo, esquerda, direita, Ctrl esquerdo, Enter, espaço, Z, X, Tab, Alt esquerdo, Shift direito).
+- **A ordem dos bits:** a tecla i acende o bit i, nessa ordem, cada uma sozinha.
+- **Duas teclas mudadas no mesmo tick chegam com um tick de diferença.** Cima e esquerda juntas no tick 100: cima aparece na linha 101, esquerda na 102. O jogo lê um evento de teclado por tick.
+- **O mouse não chega ao jogo.** 252 itens de mouse, clique e roda nos ticks 50 a 400: 0 ticks diferentes em 830. A divisão de `gta2_replay_tick` também é neutra: 0 diferentes em 830 contra o replay-walk de uma build anterior.
+- **Andar e virar:** o giro sobe 20, 40 e 48 também andando, e o passo continua 1/16 de bloco. O raio do arco é 0,30 bloco. Até virar 90° o boneco anda uns 0,58 bloco (corda de 0,50). O limite de 60° (240) para segurar "cima" fica: abaixo dele cada passo tem pelo menos metade do comprimento na direção desejada, e o desvio lateral é de no máximo 0,18 bloco.
+- **A pausa é F6, não Esc.** F6 põe `[[0x5EB4FC]+0]` em 2 (escrito em 0x0045A6E6, de volta a 1 em 0x0045BA69) e o tick do mundo para. Esc abre a pergunta de sair com o mundo rodando, e a palavra fica 1.
+- **Teclas fixas do jogo entre W A S D Q E R C Home e Caps Lock:** só C e Home, e só com `do_debug_keys` ligado no registro (`[0x5EAD87]`). As outras não são usadas pelo jogo.
 
 ### A câmera do jogo e a do 3D (H)
 

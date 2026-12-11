@@ -9,7 +9,8 @@
  *
  *   GTA2_TICK_KEYS="60:up*60,130:left*15"  key down at world tick 60, up 60
  *                                          ticks later (names as GTA_KEYS;
- *                                          host-... goes to the host, once)
+ *                                          host-... goes to the host, once,
+ *                                          its commas kept: host-mouse=40,0)
  *   GTA2_TICK_LOG=path                      a line per tick: player, vehicle,
  *                                          cash, actions and the rand state
  *   GTA2_TICK_SHOTS="50,120"                the first frame flipped once the
@@ -31,6 +32,7 @@
 #include <strings.h>
 #include "win32hle.h"
 #include "gta_keys.h"
+#include "gta2_controls3d_host.h"
 
 #define TICK_VA  0x005E5BF8u
 #define GAME_VA  0x005EB4FCu
@@ -45,13 +47,16 @@ static int g_nshots, g_next_shot;
 static uint32_t g_last_tick = ~0u, g_ticks_seen;
 static int g_on;
 
-static int read_at(uint32_t base, unsigned off, void *dst, size_t n) {
+/* A checked read of guest memory (1 on success): a loading or freed object
+ * reads as nothing rather than faulting. */
+int gta2_replay_read_at(uint32_t base, unsigned off, void *dst, size_t n) {
     uint64_t va = (uint64_t)base + off;
     if (!base || va + n > UINT64_C(0x100000000)) return 0;
     mach_vm_size_t got = 0;
     return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr_t)hle_ptr((uint32_t)va), n,
                                   (mach_vm_address_t)(uintptr_t)dst, &got) == KERN_SUCCESS && got == n;
 }
+static int read_at(uint32_t base, unsigned off, void *dst, size_t n) { return gta2_replay_read_at(base, off, dst, n); }
 static uint32_t ptr_at(uint32_t base, unsigned off) { uint32_t v = 0; return read_at(base, off, &v, 4) ? v : 0; }
 
 static int by_tick(const void *a, const void *b) {
@@ -68,9 +73,22 @@ int gta2_replay_start(void) {
     const char *keys = getenv("GTA2_TICK_KEYS"), *log = getenv("GTA2_TICK_LOG"), *shots = getenv("GTA2_TICK_SHOTS");
     if (keys) {
         char *copy = strdup(keys), *save = NULL;
+        int args_of = -1;                                /* the host item just read, which a comma may have split */
         for (char *it = strtok_r(copy, ",", &save); it; it = strtok_r(NULL, ",", &save)) {
             char *colon = strchr(it, ':');
-            if (!colon) continue;
+            if (!colon) {                                /* host-mouse=40,0: the rest of a host item's arguments */
+                if (args_of < 0) continue;
+                event_t *d = &g_events[args_of], *u = d + 1;
+                size_t n = strlen(d->name);
+                if (n + 1 + strlen(it) >= sizeof d->name) {
+                    fprintf(stderr, "[replay] no key '%s,%s'\n", d->name, it);
+                    g_nevents -= 2, args_of = -1;
+                    continue;
+                }
+                snprintf(d->name + n, sizeof d->name - n, ",%s", it), snprintf(u->name, sizeof u->name, "%s", d->name);
+                continue;
+            }
+            args_of = -1;
             *colon = 0;
             char *name = colon + 1, *star = strchr(name, '*');
             long hold = 1;
@@ -82,6 +100,7 @@ int gta2_replay_start(void) {
             uint32_t t = (uint32_t)strtoul(it, NULL, 10);
             event_t down = { t, vk, scan, 1, "" }, up = { t + (uint32_t)hold, vk, scan, 0, "" };
             snprintf(down.name, sizeof down.name, "%s", name), snprintf(up.name, sizeof up.name, "%s", name);
+            if (vk < 0) args_of = g_nevents;
             g_events[g_nevents++] = down, g_events[g_nevents++] = up;
         }
         free(copy);
@@ -106,8 +125,7 @@ int gta2_replay_start(void) {
 /* The top of sub_00445A20: the world is about to run tick `t` (the counter
  * before its increment). Keys due by then go in now; the state the previous
  * tick left is logged. */
-void gta2_replay_tick(void) {
-    if (!g_on) return;
+static void replay_tick(void) {
     uint16_t t16 = MEM16(TICK_VA);
     uint32_t t = t16;
     if (t == g_last_tick) return;                        /* not a new tick */
@@ -142,6 +160,12 @@ void gta2_replay_tick(void) {
     fprintf(g_log, has_h ? " heading %u" : " heading -", heading);
     fprintf(g_log, has_cash ? " cash %d" : " cash -", cash);
     fprintf(g_log, " actions %u rand %08X\n", mask, rnd);
+}
+/* The lift's call, every tick: the script's keys of the tick first, then the
+ * 3D controls' (which read only, and return at once unless they have work). */
+void gta2_replay_tick(void) {
+    if (g_on) replay_tick();
+    gta2_controls3d_tick(MEM16(TICK_VA));
 }
 
 /* A shot is due when the world has run a listed number of ticks (the

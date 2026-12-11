@@ -509,6 +509,97 @@ static atomic_int g_peds3d_req;          /* ...and host-peds3d's */
 static atomic_int g_props3d_req;         /* ...and host-props3d's */
 static uint32_t g_win_report_at;
 static const char *g_win_why = "start";
+
+/* The scripted hand (host-mouse=DX,DY, host-mouseabs=X,Y, host-click=l|m|r,
+ * host-wheel=N, host-keydown=NAME, host-keyup=NAME): what a physical mouse or
+ * key gives after SDL. The script's thread (GTA_KEYS's, or the tick's) queues
+ * the item; the pump gives it on the game's thread, as screen.c gives SDL's.
+ * A key NAME is an SDL scancode name (Up, W, Home, CapsLock, F10), or one of
+ * gta_keys' names below; it goes to the host's key hook first, as a physical
+ * key does, and to the game (gta_keys_lookup's vk and scan) unless the hook
+ * takes it. A key neither knows is not guessed. */
+#define WM_MOUSEMOVE   0x0200u
+#define WM_LBUTTONDOWN 0x0201u
+#define WM_LBUTTONUP   0x0202u
+#define WM_RBUTTONDOWN 0x0204u
+#define WM_RBUTTONUP   0x0205u
+#define WM_MBUTTONDOWN 0x0207u
+#define WM_MBUTTONUP   0x0208u
+enum { HAND_MOUSE, HAND_MOUSEABS, HAND_CLICK, HAND_WHEEL, HAND_KEY };
+typedef struct { int kind, a, b, sc, vk, scan; char cmd[48]; } hand_t;   /* a, b: dx, dy / x, y / button 0-2 / notches / down */
+static hand_t g_hand[32];
+static int g_nhand;
+static pthread_mutex_t g_hand_lock = PTHREAD_MUTEX_INITIALIZER;
+static const struct { const char *keys, *sdl; } k_hand_alias[] = {   /* gta_keys' name, SDL's */
+    { "enter", "Return" }, { "esc", "Escape" }, { "lctrl", "Left Ctrl" }, { "lalt", "Left Alt" },
+    { "rshift", "Right Shift" }, { "ctrl", "Left Ctrl" }, { "shift", "Left Shift" }, { "space", "Space" },
+    { "tab", "Tab" }, { "backspace", "Backspace" }, { "delete", "Delete" },
+};
+static int hand_parse(const char *cmd, hand_t *it) {
+    int n = 0;
+    char c;
+    memset(it, 0, sizeof *it);
+    if (strlen(cmd) >= sizeof it->cmd) return 0;
+    snprintf(it->cmd, sizeof it->cmd, "%s", cmd);
+    if (sscanf(cmd, "mouse=%d,%d%n", &it->a, &it->b, &n) == 2 && !cmd[n]) it->kind = HAND_MOUSE;
+    else if (sscanf(cmd, "mouseabs=%d,%d%n", &it->a, &it->b, &n) == 2 && !cmd[n]) it->kind = HAND_MOUSEABS;
+    else if (sscanf(cmd, "click=%c%n", &c, &n) == 1 && !cmd[n] && strchr("lmr", tolower((unsigned char)c)))
+        it->kind = HAND_CLICK, it->a = (int)(strchr("lmr", tolower((unsigned char)c)) - "lmr");
+    else if (sscanf(cmd, "wheel=%d%n", &it->a, &n) == 1 && !cmd[n] && it->a >= -100 && it->a <= 100) it->kind = HAND_WHEEL;
+    else if (!strncasecmp(cmd, "keydown=", 8) || !strncasecmp(cmd, "keyup=", 6)) {
+        it->kind = HAND_KEY, it->b = !strncasecmp(cmd, "keydown=", 8);
+        const char *name = cmd + (it->b ? 8 : 6), *sdl = name, *keys = name;
+        for (size_t k = 0; k < sizeof k_hand_alias / sizeof k_hand_alias[0]; k++)
+            if (!strcasecmp(name, k_hand_alias[k].keys) || !strcasecmp(name, k_hand_alias[k].sdl)) {
+                sdl = k_hand_alias[k].sdl, keys = k_hand_alias[k].keys;
+                break;
+            }
+        it->sc = (int)SDL_GetScancodeFromName(sdl);
+        gta_keys_lookup(keys, &it->vk, &it->scan);    /* vk stays 0 for a key the game is not given by name */
+        if (it->sc == SDL_SCANCODE_UNKNOWN && !it->vk) return 0;
+    } else return 0;
+    return 1;
+}
+static void hand_queue(const char *cmd) {
+    hand_t it;
+    if (!hand_parse(cmd, &it)) { fprintf(stderr, "[window] no host command '%s'\n", cmd); return; }
+    pthread_mutex_lock(&g_hand_lock);
+    int full = g_nhand == (int)(sizeof g_hand / sizeof g_hand[0]);
+    if (!full) g_hand[g_nhand++] = it;
+    pthread_mutex_unlock(&g_hand_lock);
+    if (full) fprintf(stderr, "[window] host queue full: '%s' dropped\n", cmd);
+}
+/* In the pump: a click's button goes up at the next pump, then the queue. */
+static void hand_pump(void) {
+    static const uint32_t down_msg[3] = { WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN };
+    static const uint32_t up_msg[3] = { WM_LBUTTONUP, WM_MBUTTONUP, WM_RBUTTONUP };
+    static unsigned clicked;                         /* buttons a click left down, by bit */
+    int x, y;
+    for (int b = 0; b < 3; b++)
+        if (clicked & 1u << b) hle_input_position(&x, &y), hle_input_mouse(up_msg[b], x, y);
+    clicked = 0;
+    hand_t items[sizeof g_hand / sizeof g_hand[0]];
+    pthread_mutex_lock(&g_hand_lock);
+    int n = g_nhand;
+    memcpy(items, g_hand, sizeof items[0] * (size_t)n);
+    g_nhand = 0;
+    pthread_mutex_unlock(&g_hand_lock);
+    for (int i = 0; i < n; i++) {
+        hand_t *it = &items[i];
+        switch (it->kind) {
+        case HAND_MOUSE: hle_input_motion(it->a, it->b); break;
+        case HAND_MOUSEABS: hle_input_mouse(WM_MOUSEMOVE, it->a, it->b); break;
+        case HAND_CLICK: hle_input_position(&x, &y), hle_input_mouse(down_msg[it->a], x, y), clicked |= 1u << it->a; break;
+        case HAND_WHEEL: hle_input_wheel(120 * it->a); break;
+        case HAND_KEY:
+            if (it->sc != SDL_SCANCODE_UNKNOWN && hle_screen_key_hook && hle_screen_key_hook(it->sc, it->b)) break;
+            if (it->vk) hle_input_key(it->b, (uint32_t)it->vk, (uint32_t)it->scan);
+            else fprintf(stderr, "[window] no host command '%s'\n", it->cmd);
+            break;
+        }
+    }
+}
+
 static void host_command(const char *cmd) {
     int w, h;
     if (!strcasecmp(cmd, "fullscreen")) g_win_req = 1;
@@ -519,7 +610,7 @@ static void host_command(const char *cmd) {
     else if (!strcasecmp(cmd, "peds3d")) atomic_fetch_add(&g_peds3d_req, 1);   /* F10's "3D people", likewise */
     else if (!strcasecmp(cmd, "props3d")) atomic_fetch_add(&g_props3d_req, 1); /* F10's "3D objects", likewise */
     else if (!strcasecmp(cmd, "3d")) atomic_fetch_add(&g_3d_req, 1);   /* F9, from a key script's thread: done in the pump, as F9 itself */
-    else fprintf(stderr, "[window] no host command '%s'\n", cmd);
+    else hand_queue(cmd);                                              /* the scripted hand, or "no host command" */
 }
 static void window_report(const char *why) {
     SDL_Window *win = hle_screen_sdl_window();
@@ -540,6 +631,7 @@ static void window_report(const char *why) {
             use.w, use.h, gta2_display_top_inset());
 }
 static void window_pump(uint32_t now) {
+    hand_pump();
     for (int n = atomic_exchange(&g_3d_req, 0); n > 0; n--) gta2_view3d_toggle();
     for (int n = atomic_exchange(&g_cars3d_req, 0); n > 0; n--) gta_menu_gta2_toggle_cars3d();
     for (int n = atomic_exchange(&g_fx3d_req, 0); n > 0; n--) gta_menu_gta2_toggle_fx3d();

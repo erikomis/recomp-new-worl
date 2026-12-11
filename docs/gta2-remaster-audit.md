@@ -4266,3 +4266,41 @@ medida que os deu em `work/vehicles2/findings.md`):
 **Evidência** (local, não versionada): `work/vehicles2/` com `run.sh`, as execuções
 `s3-*`, `p2-*` e `p3-*` (`run.log`, `ticks.log`, capturas), `measure.py`, `measure.out`,
 `findings.md`, `route.keys` e as capturas "antes" em `before/`.
+
+## Vista 3D com controles do GTA III: as teclas, o mouse e o giro do GTA 2, lidos e registrados (11 de dezembro de 2026)
+
+Etapa 0 do plano `docs/superpowers/plans/2026-12-11-gta2-3d-controls-gta3.md`: só leitura, nada novo no
+jogo. O que entrou no código:
+
+- `gta2_controls3d_tick` (`src/macos/gta2_controls3d_host.c`), chamado a cada tick depois das teclas do
+  roteiro. Com `GTA2_3D_CTRL_LOG` ele registra uma vez por jogo as 12 teclas configuradas
+  (`[0x5E8F5C + 4i]`, `[0x5E8F1C + 4i]` e o padrão `[0x591E9C + 4i]`, de `sub_0044BF30`), lidas com
+  `mach_vm_read`. Sem a variável, ele volta depois de um teste.
+- `gta2_replay_tick` virou `replay_tick()` (o corpo de antes, atrás do mesmo `g_on`) mais essa chamada;
+  `gta2_replay_read_at` é o `read_at` exportado.
+- A mão de roteiro do host: `host-mouse=DX,DY`, `host-mouseabs=X,Y`, `host-click=l|m|r`, `host-wheel=N`,
+  `host-keydown=NOME` e `host-keyup=NOME`, numa fila de 32 com mutex, entregues no pump, na thread do
+  jogo, pelo mesmo caminho do SDL (a tecla passa antes pelo gancho de teclas do host). Nas teclas por
+  tick, a vírgula de um item do host fica com ele (`host-mouse=40,0`).
+
+O que as sessões mostraram (`work/c0/stage0.sh`, replay-walk a pé em wil, 2D, sem som; evidência local,
+não versionada):
+
+- **O teclado chega pelo DirectInput do win32hle**, como códigos DIK; a recusa do `DirectInput8Create`
+  em `gta2_main.c` não está instalada. A seta para cima é guardada como 0xC8 com ext 0. As 12 teclas
+  guardadas são as padrão: C8 D0 CB CD 1D 1C 39 2C 2D 0F 38 36.
+- **A tecla i acende o bit i** de "actions" (cima, baixo, esquerda, direita, Ctrl esquerdo, Enter,
+  espaço, Z, X, Tab, Alt esquerdo, Shift direito), cada uma sozinha por 3 ticks.
+- **Um evento de teclado por tick:** cima e esquerda apertadas no mesmo tick chegam com um tick de
+  diferença (`sub_0044C0F0` lê um evento por chamada).
+- **O mouse não muda o jogo:** 252 itens de mouse, clique e roda nos ticks 50 a 400 contra a mesma
+  sessão sem eles, 830 ticks em comum, 0 diferentes. A troca de `gta2_replay_tick` também: a sessão
+  sem mouse contra o replay-walk de uma build anterior, 830 em comum, 0 diferentes.
+- **Andar e virar:** o giro é 20, 40 e 48 unidades por tick também andando, e o passo segue 1/16 de
+  bloco; o arco tem raio de 0,30 bloco, e um quarto de volta andando leva uns 0,58 bloco.
+- **A pausa é F6:** `[[0x5EB4FC]+0]` vai a 2 (escrita em 0x0045A6E6) e o tick do mundo para; volta a 1
+  (0x0045BA69). Esc abre a pergunta de sair com o mundo rodando, e a palavra fica 1.
+- **Teclas fixas do jogo:** entre W, A, S, D, Q, E, R, C, Home e Caps Lock, só C e Home, e só com
+  `do_debug_keys` no registro.
+
+Build inteira e `ctest` (42/42) passam; nenhuma sessão nova mudou um tick do jogo.
