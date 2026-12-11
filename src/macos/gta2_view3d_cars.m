@@ -541,6 +541,12 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     float fit[12];
     g3c_fit(m, pl.len * (en ? en->scale : 1.0f), 1.0f, fit);
     float s = fit[10];                               /* the uniform scale */
+    static int peds_check = -1;                      /* GTA2_3D_CHECK=peds: each model's scale once, for the people's */
+    static uint8_t said_fit[1024];
+    if (peds_check < 0) peds_check = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "peds");
+    if (peds_check && mi < 1024 && !said_fit[mi])
+        said_fit[mi] = 1, fprintf(stderr, "[3d] peds car fit: key %d -> %s, %.5f blocks a GTA III unit (car length %.3f blocks, table scale %.2f)\n",
+                                  car->key, m->name, s, pl.len, en ? en->scale : 1.0f);
     float pitch = v3d_car_pitch(g_map, &pl);
     if (en && en->flip) fwd[0] = -fwd[0], fwd[1] = -fwd[1], pitch = -pitch;   /* half a turn: the model's front is the car's back */
     /* the wheels' bottom on the ground: g3c_fit puts the body's bbox bottom there */

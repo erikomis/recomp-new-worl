@@ -121,7 +121,9 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  uint16_t atlas_rect[4]; float uv[4][2]; uint32_t flags; float shade[4]; int blend;
                  float corner[4][3]; float part[4]; uint16_t over_rect[4]; float over_uv[4][2]; float over_shade[4];
                  uint32_t car; int key; uint8_t roof[3], roof_ok;
-                 int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage; } v3d_sprite_t;
+                 int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage;
+                 uint32_t ped, owner; int anim_state, ped_set; int remap; float ped_pos[3];   /* a ped's: see ped_read */
+               } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
 /* flags: the image is mirrored on screen (the game's corners map it with the
  * other handedness); the draw uses the colour key; a car has a second image
@@ -2710,6 +2712,7 @@ static void fire_frame(void) {
         g_fire_t5 = now;
     }
 }
+static void ped_log(void);
 
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
@@ -2796,6 +2799,7 @@ void gta2_view3d_draw_end(void) {
         if (g_dump_rows) fprintf(stderr, "[3d] atlas dump: no pass was drawing at the world's end; nothing written\n");
     }
     g_ck_frames++, g_ck_spr += (uint64_t)g_nspr;
+    ped_log();                                       /* GTA2_3D_CHECK=peds */
     live_report(g_nspr);
     double used = 100.0 * (double)g_used_px / ((double)ATLAS * ATLAS);
     if (used > g_ck_used_max) g_ck_used_max = used;
@@ -2847,6 +2851,192 @@ static void car_key_note(uint32_t spr) {
     }
 }
 
+/* The animation states a ped may be drawn as a GTA III model in: walk, run
+ * and stand, each confirmed with GTA2_3D_CHECK=peds (wil, ste, bil: walking,
+ * driving, shooting with the police after the player) against its speed and
+ * the frames sub_00497DF0 picks for it (frame = set base + offset + [owner+0x68]):
+ *  - 0 walk: frames 0..7 (0x25.. with a weapon); 0.47 blocks/s a tick (1/64
+ *    block), some 0.94; upright, legs apart, in the ped sheet.
+ *  - 1 run: frames 8..15 (0x2D.. with a weapon); 1.875 blocks/s (1/16 block a
+ *    tick), cops after the player 1.4..1.9; also 0 against a wall.
+ *  - 2 stand: frames 0x35..0x38, 0x8B with a weapon (ped+0x21C & 0x800); still.
+ * Out: 3 (never seen), 4 (frames 0x73..0x82: aiming and shooting, upright but
+ * an attack: GTA III's idle would be the wrong pose), 5 and 6 (punching,
+ * getting into a car), 7, 8 and 9 (thrown, getting out), 10..16 (falling,
+ * lying 0x48, getting up), 17 and 18, 19..21 (dead, 0x9B..0x9D). Nothing uses
+ * it yet (the people's draw will). */
+static const uint8_t k_ped_gate[22] __attribute__((unused)) = { 1, 1, 1 };
+/* A person's size: GTA III units to blocks, one scale for everyone, so that
+ * people and cars keep GTA III's proportion. The median of the GTA III car
+ * models' fit (g3c_fit's uniform scale, blocks a GTA III unit, the table's
+ * scale applied) over the 31 models drawn in wil, ste and bil with
+ * GTA2_3D_CHECK=peds (each said once by gta2_view3d_cars.m): 0.139 (yankee)
+ * to 0.268 (mule), mean 0.190, median 0.1888 (mafia). Nothing uses it yet. */
+#define V3D_PED_BLOCKS_PER_UNIT 0.1888f
+
+/* ---- the GTA2 ped, read (v3d_sprite_t's ped fields) ----
+ * A ped sprite (type 3) has its owner at [sprite+8] (sub_0040FEA0), the
+ * object the animation picker sub_00497DF0 runs on (this = the owner; called
+ * every tick from sub_0049C460, 0x0049C5D7): +0x6C its animation state
+ * (0..0x15, the jump table at 0x004992BC), +0x7C the ped (sub_00433A20, as
+ * sub_004BE060 takes it at 0x004BE2F8), +0x80 the sprite, +0x68 the frame in
+ * the cycle, +0x10 a sub-state. The ped: +0x1AC, +0x1B0, +0x1B4 its place
+ * (Q14), +0x244 the byte of its clothes' remap (0xFF none: sub_00435720 at
+ * 0x00435762, the getter sub_00433BA0), +0x26C its sprite set 0, 1 or 2 (the
+ * frame base 0, 0x9E or 0x13C, 0x00497E1C..0x00497E44). Each read with
+ * guest_read; nothing written. -1: not read. */
+static void ped_read(uint32_t spr, v3d_sprite_t *s) {
+    s->anim_state = s->ped_set = s->remap = -1;
+    uint32_t own = 0, o[5], p[3], q[11];
+    if (guest_read(spr + 8, &own, 4) || !own) return;
+    s->owner = own;
+    if (guest_read(own + 0x6C, o, sizeof o)) return;   /* +0x6C .. +0x7C */
+    s->anim_state = (int)o[0], s->ped = o[4];
+    if (!s->ped) return;
+    if (!guest_read(s->ped + 0x1AC, p, sizeof p))
+        for (int i = 0; i < 3; i++) s->ped_pos[i] = (float)(int32_t)p[i] / 16384.0f;
+    if (!guest_read(s->ped + 0x244, q, sizeof q)) s->remap = (int)(q[0] & 0xFF), s->ped_set = (int)q[10];   /* +0x244, +0x26C */
+}
+
+/* GTA2_3D_CHECK=peds: the ped read against how it moves (a diagnostic).
+ * Every world tick (30 a second) each drawn ped's speed over the ground since
+ * its last tick goes into its state's histogram; every second, a line per
+ * drawn ped (its fields, a few more of the ped's, its mean speed over the
+ * second and the states it was in); every 10 s the histograms; each car
+ * driver's (car model, remap, +0x238, +0x240, set) once. */
+static int peds_check_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "peds");
+    return on;
+}
+#define PT_N 256
+#define PT_STATES 23                                 /* 0..21, 22 any other */
+#define PT_BUCKETS 41                                /* 0.25 blocks/s each, the last 10 and over */
+typedef struct { uint32_t ped, tick; float pos[3]; double path; uint32_t ticks, states; float v; } ped_track_t;
+static ped_track_t g_pt[PT_N];
+static uint32_t g_pt_hist[PT_STATES][PT_BUCKETS];
+static int car_model_of(uint32_t car) {
+    uint8_t m;
+    return car && !guest_read(car + 0x84, &m, 1) ? (int)m : -1;
+}
+static ped_track_t *ped_track(uint32_t ped) {
+    ped_track_t *old = &g_pt[0];
+    for (int i = 0; i < PT_N; i++) {
+        if (g_pt[i].ped == ped) return &g_pt[i];
+        if (g_pt[i].tick < old->tick) old = &g_pt[i];
+    }
+    memset(old, 0, sizeof *old), old->ped = ped;
+    return old;
+}
+static void ped_hist_say(uint32_t tick) {
+    fprintf(stderr, "[3d] peds hist (tick %u): state, ticks seen, speed blocks/s p10 p50 p90 max-bucket, share under 0.25\n", tick);
+    for (int s = 0; s < PT_STATES; s++) {
+        uint64_t n = 0, c = 0;
+        for (int b = 0; b < PT_BUCKETS; b++) n += g_pt_hist[s][b];
+        if (!n) continue;
+        float p[3] = { -1, -1, -1 }, q[3] = { 0.1f, 0.5f, 0.9f };
+        int top = 0;
+        for (int b = 0; b < PT_BUCKETS; b++) {
+            c += g_pt_hist[s][b];
+            if (g_pt_hist[s][b]) top = b;
+            for (int k = 0; k < 3; k++) if (p[k] < 0 && (double)c >= q[k] * (double)n) p[k] = (float)b * 0.25f + 0.125f;
+        }
+        fprintf(stderr, "[3d] peds hist: st %d n %llu p10 %.2f p50 %.2f p90 %.2f max %.2f still %.0f%%\n", s == 22 ? -1 : s,
+                (unsigned long long)n, p[0], p[1], p[2], (float)top * 0.25f, 100.0 * g_pt_hist[s][0] / (double)n);
+    }
+}
+static void ped_driver_note(uint32_t car) {
+    static uint32_t said[1024];
+    static int nsaid;
+    uint32_t drv = 0, d[12];
+    if (guest_read(car + 0x54, &drv, 4) || !drv || guest_read(drv + 0x238, d, sizeof d)) return;   /* +0x238 .. +0x267 */
+    uint8_t set = 0;
+    uint32_t gang = 0;
+    guest_read(drv + 0x26C, &set, 1), guest_read(drv + 0x17C, &gang, 4);
+    int model = car_model_of(car);
+    uint32_t key = (uint32_t)(model & 0xFF) | (d[3] & 0xFF) << 8 | (d[2] & 0x3F) << 16 | (d[0] & 0x7) << 22 | (uint32_t)(set & 0x3) << 25 |
+                   (gang != 0) << 27;
+    for (int i = 0; i < nsaid; i++) if (said[i] == key) return;
+    if (nsaid == 1024) return;
+    said[nsaid++] = key;
+    fprintf(stderr, "[3d] peds driver: car model %d driver %08X remap %u w238 %d w240 %d set %u gang %08X\n", model, drv, d[3] & 0xFF,
+            (int)d[0], (int)d[2], set, gang);
+}
+static void ped_log(void) {
+    if (!peds_check_on()) return;
+    static uint32_t last16 = 0xFFFFFFFFu, tick, log_tick, hist_tick;
+    uint32_t t16 = TICK16();
+    if (last16 != 0xFFFFFFFFu) tick += (uint16_t)(t16 - last16);
+    last16 = t16;
+    uint32_t player = player_of(), me = 0;
+    if (player) guest_read(player + 0x2C4, &me, 4);
+    int say = tick - log_tick >= 30;
+    for (int i = 0; i < g_nspr; i++) {
+        const v3d_sprite_t *s = &g_spr[i];
+        if (s->kind == K_CAR && s->car) ped_driver_note(s->car);
+        if (s->kind != K_PED || !s->ped) continue;
+        ped_track_t *e = ped_track(s->ped);
+        int st = s->anim_state >= 0 && s->anim_state < 22 ? s->anim_state : 22;
+        if (e->tick != tick) {                       /* the ped's first draw in this tick */
+            uint32_t dt = tick - e->tick;
+            if (e->tick && dt <= 2) {
+                float d = hypotf(s->ped_pos[0] - e->pos[0], s->ped_pos[1] - e->pos[1]);
+                e->v = d * 30.0f / (float)dt, e->path += d, e->ticks += dt;
+                int b = (int)(e->v / 0.25f);
+                g_pt_hist[st][b < PT_BUCKETS ? b : PT_BUCKETS - 1]++;
+            } else e->path = 0, e->ticks = 0, e->states = 0, e->v = -1;
+            e->tick = tick, memcpy(e->pos, s->ped_pos, sizeof e->pos);
+            e->states |= 1u << st;
+        }
+        if (!say) continue;
+        uint32_t o[0x18] = { 0 }, p[0x25] = { 0 }, car = 0, tgt = 0;   /* owner +0x00..+0x5F, ped +0x200..+0x293 */
+        uint16_t fr = 0xFFFF;
+        guest_read(s->owner, o, sizeof o);
+        uint32_t ospr = 0;
+        if (!guest_read(s->owner + 0x80, &ospr, 4) && ospr) guest_read(ospr + 0x22, &fr, 2);
+        uint32_t of[2] = { 0 };
+        guest_read(s->owner + 0x68, of, sizeof of);  /* +0x68 the frame in the cycle */
+        guest_read(s->ped + 0x200, p, sizeof p);
+        guest_read(s->ped + 0x16C, &car, 4), guest_read(s->ped + 0x170, &tgt, 4);
+        uint32_t gang = 0;                           /* +0x17C: the gang (0x0043DCEA, 0x004407D3), its remap at +0x101 */
+        uint8_t grm = 0xFF;
+        if (!guest_read(s->ped + 0x17C, &gang, 4) && gang) guest_read(gang + 0x101, &grm, 1);
+        const uint8_t *pb = (const uint8_t *)p;
+        fprintf(stderr, "[3d] peds: tick %u wt %u ped %08X%s st %d sub %d f %u fr %d rel %d set %d remap %d flags %08X w20A %d w238 %d b23C %u "
+                        "w240 %d w248 %d w24C %d w270 %d b225 %u %u %u %u gang %08X grm %d car %d tgt %d pos %.2f %.2f %.2f v %.2f mean %.2f states %06X\n",
+                tick, t16, s->ped, s->ped == me ? " (player)" : "", s->anim_state, (int)o[4], of[0], fr == 0xFFFF ? -1 : fr,
+                fr == 0xFFFF || s->ped_set < 0 ? -1 : (int)fr - 0x9E * s->ped_set, s->ped_set, s->remap, p[0x1C / 4],
+                (int)(int16_t)(pb[0x0A] | pb[0x0B] << 8), (int)p[0x38 / 4], pb[0x3C], (int)p[0x40 / 4], (int)p[0x48 / 4], (int)p[0x4C / 4],
+                (int)p[0x70 / 4], pb[0x25], pb[0x26], pb[0x27], pb[0x28], gang, gang ? grm : -1, car_model_of(car), car_model_of(tgt),
+                s->ped_pos[0], s->ped_pos[1], s->ped_pos[2], e->v, e->ticks ? e->path * 30.0 / e->ticks : -1.0, e->states);
+        e->path = 0, e->ticks = 0, e->states = 1u << st;
+    }
+    if (say) log_tick = tick;
+    if (tick - hist_tick >= 300) {
+        hist_tick = tick, ped_hist_say(tick);
+        /* the gangs: 10 records of 0x144 bytes at [0x5EB898] (sub_0045D0AC..0x0045D0DA: new 0xCA8, sub_0045AE60
+         * builds 10 x 0x144), a ped's +0x17C points at one, its remap the byte at +0x101; said when they change */
+        static uint32_t said_hash;
+        uint32_t arr = 0, h = 2166136261u;
+        uint8_t g[10][0x110];
+        if (!guest_read(0x005EB898u, &arr, 4) && arr) {
+            int ok = 1;
+            for (int i = 0; i < 10 && ok; i++) ok = !guest_read(arr + 0x144u * (uint32_t)i, g[i], sizeof g[i]);
+            for (int i = 0; ok && i < 10; i++) for (int k = 0; k < 0x110; k++) h = (h ^ g[i][k]) * 16777619u;
+            if (ok && h != said_hash) {
+                said_hash = h;
+                for (int i = 0; i < 10; i++) {
+                    char name[17];
+                    int n = 0;
+                    for (; n < 16 && g[i][n] >= 0x20 && g[i][n] < 0x7F; n++) name[n] = (char)g[i][n];
+                    name[n] = 0;
+                    fprintf(stderr, "[3d] peds gang %d at %08X: name \"%s\" remap %u\n", i, arr + 0x144u * (uint32_t)i, name, g[i][0x101]);
+                }
+            }
+        }
+    }
+}
+
 void gta2_view3d_sprite(uint32_t spr) {
     if (!g_phase) return;
     sprite_done();
@@ -2854,6 +3044,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     if (type == 2) car_key_note(spr);
     memset(&g_pend, 0, sizeof g_pend);
     if (type == 2) g_pend.car = MEM32(spr + 8), g_pend.key = car_key(g_pend.car);   /* the owner: see car_key */
+    if (type == 3) ped_read(spr, &g_pend);
     for (int i = 0; i < 3; i++) g_pend.pos[i] = (float)(int32_t)MEM32(spr + 0x14 + 4 * (uint32_t)i) / 16384.0f;
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));
     g_pend.kind = kind_of_type(type);

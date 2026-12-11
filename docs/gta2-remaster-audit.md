@@ -3583,3 +3583,75 @@ ou lança-foguetes num carro parado):
 A tabela completa (rels, vidas, tamanhos) está nas notas da tarefa
 (`.superpowers/sdd/2026-12-10-gta2-3d-fire-wrecks-gta3/task-1-fire-log.md`,
 local).
+
+## Vista 3D com pessoas do GTA III: a pessoa do GTA 2, lida e registrada (11 de dezembro de 2026)
+
+**Os campos, lidos na captura.** Para um sprite de tipo 3, `gta2_view3d.m`
+(`ped_read`) guarda em `v3d_sprite_t`, cada um com a leitura conferida
+(`guest_read`), sem escrever nada:
+- `owner = [sprite+8]` (`sub_0040FEA0`), o objeto em que o escolhedor de
+  quadros `sub_00497DF0` roda a cada tick (chamado por `sub_0049C460` em
+  0x0049C5D7);
+- `ped = [owner+0x7C]` (`sub_00433A20`, como `sub_004BE060` o pega em
+  0x004BE2F8);
+- `anim_state = [owner+0x6C]`, o estado de animação, 0 a 21 (a tabela de
+  saltos em 0x004992BC);
+- `remap = byte [ped+0x244]` (0xFF nenhuma: `sub_00435720` em 0x00435762);
+- `ped_set = [ped+0x26C]`, o conjunto de sprites 0, 1 ou 2 (base do quadro
+  0, 0x9E ou 0x13C, 0x00497E1C..0x00497E44);
+- `ped_pos = ped+0x1AC/0x1B0/0x1B4` em Q14.
+
+`GTA2_3D_CHECK=peds` escreve uma linha por segundo por pessoa desenhada
+(esses campos, mais alguns, e a velocidade), um histograma de velocidade por
+estado a cada 10 s, cada motorista de carro uma vez, os registros de gangue
+quando mudam e, em `gta2_view3d_cars.m`, a escala de encaixe de cada modelo
+de carro do GTA III uma vez. Sem a variável nada novo é escrito.
+
+**Conferido em execução** (wil, ste e bil; andando, dirigindo, atirando com
+a polícia atrás; cerca de 17 mil ticks; 30 ticks por segundo). Velocidade no
+chão por tick, em blocos por segundo:
+
+| Estado | Velocidade | Quadros | Pose |
+|---|---|---|---|
+| 0 | 0,47 (1/64 de bloco por tick), às vezes 0,94 | 0..7 (armado 0x25..) | em pé, andando |
+| 1 | 1,875 (1/16 de bloco por tick); policiais 1,4..1,9; 0 contra parede | 8..15 (armado 0x2D..) | em pé, correndo |
+| 2 | 0 | 0x35..0x38; 0x8B armado (`ped+0x21C` bit 0x800) | em pé, parado |
+| 4 | 0 quase sempre | 0x73..0x82 | mirando e atirando |
+| 5, 6, 7, 8 | variada | 0x10..0x24 | soco, entrar e sair de carro, arremessado |
+| 10, 12, 13, 14 | 0 | 0x48, 0x50, 0x51.. | caído |
+| 19, 20 | 0 | 0x9C, 0x9D | morto |
+
+O estado 3 nunca apareceu. O portão (`k_ped_gate`) fica com os estados 0, 1
+e 2; o 4 fica de fora por ser a pose de tiro, que o parado do GTA III
+desenharia errado.
+
+**A chave.** A cor da roupa separa os tipos:
+- civis usam o conjunto 0 e as cores 15, 17..21 e 31..51;
+- o jogador, o conjunto 1 e a cor 25, armado ou não;
+- membros de gangue, o conjunto 1 e a cor da gangue (ste: 5, 7 e 8; a cor 8
+  dirigia um Z-Type, o carro da Zaibatsu);
+- policiais, o conjunto 2 e a cor 0.
+
+As gangues do nível são 10 registros de 0x144 bytes em `[0x5EB898]`
+(`sub_0045AE60`), com a cor no byte +0x101 (lido para a pessoa em
+0x0043DCF0 e 0x004407D9); um registro sem uso fica com 1. Cores das
+gangues: wil 13, 8 e 11; ste 5, 7, 8, 22 e 0; bil 9, 8, 10 e 6. A 8 está nas
+três cidades: a Zaibatsu. Nenhum civil usou cor de gangue nem a 0. Ressalva:
+o registro 4 de ste tem a cor 0, a da polícia; seus membros não apareceram,
+e o conjunto (1 contra 2) os separaria. SWAT, FBI e exército não foram
+alcançados. O construtor `sub_00435720` não recebe tipo: só `this`, termina
+num `ret` simples (0x00435B7D).
+
+O `ped+0x26C` não é a arma: 0 é o corpo dos civis, 1 o do jogador e dos
+membros de gangue, 2 o da polícia. A arma aparece nos quadros (0x25.., 0x2D..,
+0x8B), com o bit 0x800.
+
+**A escala.** A escala de encaixe dos carros do GTA III (a escala uniforme de
+`g3c_fit`, blocos por unidade do GTA III), uma vez por modelo, em 31 modelos
+vistos em wil, ste e bil: de 0,139 (yankee) a 0,268 (mule), média 0,190,
+mediana 0,1888 (mafia). É o `V3D_PED_BLOCKS_PER_UNIT`, que ainda não é usado.
+
+**Repetição:** o trajeto armado de wil (tiros na rua, policiais, morte e
+renascimento), 1578 ticks, três vezes: 3D desligado contra 3D ligado, e
+contra 3D ligado com `GTA2_3D_CHECK=peds`: 0 ticks diferentes nos dois
+casos. (`work/peds/`: evidência local, não versionada.)
