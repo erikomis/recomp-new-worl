@@ -3,7 +3,7 @@
  * a replaced lid, and the loose objects' pose. argv[1] is a fixture folder
  * written by `python3 -I tools/gta3_xbox_props.py fixture <dir>`; the damaged
  * copies and the table files are made beside it (<dir>.t1, <dir>.table.txt ...).
- * argv[2] and argv[3], when given, are the shipped table
+ * argv[2] and argv[3] (required: the test fails without them) are the shipped table
  * (config/gta2-gta3-props.txt) and the disc's prop names
  * (tools/gta3_xbox/propnames.txt): test_real_props_table checks the one
  * against the other. Run under ASan/UBSan by CMake. */
@@ -628,6 +628,32 @@ static void test_place_below(void)
     g3o_place_free(&p);
 }
 
+/* Ruling L: two lamps share GTA2's pole column (10, 11): one from the north (750 as drawn), one from the south (750
+ * turned half a turn, its pole point at (10.5, 11.82)). The pole's sides go only when both are placed; with the
+ * southern one refused (three levels up: height) its tile stays, and so does the pole it hangs from. */
+static void test_place_below_shared(void)
+{
+    g3o_place_t p;
+    int n, col[3], pole;
+    for (int refused = 0; refused < 2; refused++) {
+        plate_init();
+        float_at(10, 10, 2, 750);
+        float_at(10, 12, refused ? 4 : 2, 750u | 2u << 14);
+        pole = blk(757, 97, 5, 0, 0, 0);
+        col[0] = FIELD, col[1] = pole, col[2] = 0;
+        column(10, 11, 2, col);
+        place_tables(&p, &n);
+        if (!refused) {
+            CHECK(n == 2 && p.placed == 2);
+            CHECK(g3o_skip(&p, 10, 11, 1, V3D_LEFT) && g3o_skip(&p, 10, 11, 1, V3D_RIGHT));
+        } else {
+            CHECK(n == 1 && p.height == 1 && g3o_skip(&p, 10, 10, 2, V3D_LID) && !g3o_skip(&p, 10, 12, 4, V3D_LID));
+            CHECK(!g3o_skip(&p, 10, 11, 1, V3D_LEFT) && !g3o_skip(&p, 10, 11, 1, V3D_RIGHT));
+        }
+        g3o_place_free(&p);
+    }
+}
+
 static void test_place_base(void)
 {
     g3o_place_t p;
@@ -1019,6 +1045,7 @@ int main(int argc, char **argv)
     test_place_lamp_rotations();
     test_place_refuse();
     test_place_below();
+    test_place_below_shared();
     test_place_base();
     test_place_two_lights();
     test_pair_chain();
@@ -1029,6 +1056,7 @@ int main(int argc, char **argv)
     test_object_pose();
     test_object_pose_unknown();
     if (argc >= 4) test_real_props_table(argv[2], argv[3]);
+    else printf("FAIL the shipped table and the prop names were not given (argv[2], argv[3])\n"), failures++;
     g3o_close(&cache);
     g3o_table_free(&table);
     if (failures) { printf("%d failure(s)\n", failures); return 1; }

@@ -93,6 +93,7 @@
 #include "gta2_view3d_map.h"
 #include "gta2_view3d_peds.h"
 #include "gta2_view3d_shadow.h"
+#include "gta2_view3d_props.h"
 #include "gta2_view3d_shaders.metal.h"
 #include "gta2_view3d_spr.h"
 #include "gta2_view3d_tiles.h"
@@ -791,14 +792,16 @@ static v3d_vert_t *put_face(v3d_vert_t *o, const v3d_face_t *f) {
 static int chunk_build(int ci) {
     chunk_t *c = &g_ch[ci];
     int cx = ci % 16, cy = ci / 16;
-    size_t n = v3d_chunk_faces(&g_map, cx, cy, NULL, 0);
+    void *sctx;                                      /* the faces the street props replace (gta2_view3d_props.h), else none */
+    v3d_face_skip_fn skip = gta2_view3d_props_skip(&sctx);
+    size_t n = v3d_chunk_faces_skip(&g_map, cx, cy, skip, sctx, NULL, 0);
     if (n > g_faces_cap) {
         free(g_faces);
         g_faces_cap = n + n / 2;
         g_faces = malloc(sizeof *g_faces * g_faces_cap);
         if (!g_faces) { g_faces_cap = 0; return -1; }
     }
-    n = v3d_chunk_faces(&g_map, cx, cy, g_faces, n);
+    n = v3d_chunk_faces_skip(&g_map, cx, cy, skip, sctx, g_faces, n);
     if (6 * n > g_verts_cap) {
         free(g_verts);
         g_verts_cap = 6 * n + 3 * n;
@@ -841,8 +844,7 @@ static void map_update(void) {
     uint32_t key[4] = { MEM32(dmap + 0x40008), MEM32(dmap + 0x4000C), MEM32(dmap + 0x40000), MEM32(dmap + 0x40004) };
     int all = dmap != g_dmap_va || level != g_level || !g_map_live || memcmp(key, g_dmap_key, sizeof key);
     uint32_t tick = MEM16(TICK_VA);
-    int range[2][2], nrange;
-    if (!all && !(nrange = v3d_sweep_next(&g_sweep, tick, range))) return;
+    int range[2][2], nrange = all ? 0 : v3d_sweep_next(&g_sweep, tick, range);
     double t0 = now_s();
     if (all) {
         map_free();
@@ -856,13 +858,22 @@ static void map_update(void) {
         v3d_sweep_done(&g_sweep, tick);
         nrange = 1, range[0][0] = 0, range[0][1] = NCHUNK;
     }
-    int rebuilt = 0, failed = 0;
+    static uint8_t need[NCHUNK];
+    int changed = 0, rebuilt = 0, failed = 0;
+    memset(need, 0, sizeof need);
     for (int k = 0; k < nrange; k++)
         for (int i = range[k][0]; i < range[k][1]; i++) {
             uint64_t h = v3d_chunk_hash(&g_map, i % 16, i / 16);
             if (g_ch[i].have && g_ch[i].hash == h) continue;
+            g_ch[i].hash = h, g_ch[i].have = 1, need[i] = 1, changed++;
+        }
+    /* the street props (gta2_view3d_props.h): placed anew on a new map or a changed chunk, the option followed; the
+     * chunks whose hidden faces that changed are made again too (a lamp's pole can stand in a chunk not changed) */
+    int props = gta2_view3d_props_map(&g_map, all ? 2 : changed ? 1 : 0, need);
+    for (int i = 0; i < NCHUNK; i++)
+        if (need[i]) {
             if (chunk_build(i) != 0) failed++;
-            g_ch[i].hash = h, g_ch[i].have = 1, rebuilt++;
+            rebuilt++;
         }
     if (failed) {
         static int said;
@@ -876,8 +887,8 @@ static void map_update(void) {
                 (unsigned long long)g_map_faces, (unsigned long long)(v / 3), NCHUNK, (now_s() - t0) * 1000.0);
         props_level();                               /* GTA2_3D_CHECK=props */
     } else if (rebuilt) {
-        fprintf(stderr, "[3d] map: %d chunk%s changed at tick %u, made again in %.2f ms\n", rebuilt, rebuilt == 1 ? "" : "s",
-                tick, (now_s() - t0) * 1000.0);
+        fprintf(stderr, "[3d] map: %d chunk%s changed at tick %u, made again in %.2f ms%s\n", rebuilt, rebuilt == 1 ? "" : "s",
+                tick, (now_s() - t0) * 1000.0, props ? " (with the street props' chunks)" : "");
     }
 }
 
@@ -2503,6 +2514,7 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
         v3d_uni_t u;
         uniforms(&u, vp, g_cam.eye, 1, 1);
         draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
+        gta2_view3d_props_draw(e, g_cam.eye, &u, sizeof u, FOG_END);   /* the GTA III street props, after the city's faces */
         draw_sprites(e, view, g_cam.eye, &u, g_game_t);
         draw_arrows(e, vp, view, (float)color.width, (float)color.height, &u);
     }

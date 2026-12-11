@@ -164,6 +164,7 @@ if(APPLE)
             src/macos/gta2_view3d_cars.m
             src/macos/gta2_view3d_fx.m
             src/macos/gta2_view3d_peds.m
+            src/macos/gta2_view3d_props.m
             src/macos/gta2_cars3d.c
             src/macos/gta2_g3tex.c
             src/macos/gta2_peds3d.c
@@ -208,12 +209,14 @@ if(APPLE)
         # These files manage their own memory (no ARC).
         set_source_files_properties(${GTA2_HLE_METAL} src/macos/gta2_metal_present.m
             src/macos/gta2_present_hle.m src/macos/gta2_smaa.m src/macos/gta2_view3d.m src/macos/gta2_view3d_cars.m
-            src/macos/gta2_view3d_fx.m src/macos/gta2_view3d_peds.m src/macos/gta2_view3d_shadow.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
+            src/macos/gta2_view3d_fx.m src/macos/gta2_view3d_peds.m src/macos/gta2_view3d_shadow.m src/macos/gta2_view3d_props.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
         # The GTA2 -> GTA III cars table beside the program (and its ini), where gta2_view3d_cars.m reads it.
         configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-cars.txt" COPYONLY)
         # The GTA2 -> GTA III peds table and the GTA III animation groups, beside the program likewise.
         configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-peds.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-peds.txt" COPYONLY)
         configure_file("${CMAKE_SOURCE_DIR}/config/gta3-ped-animgroups.txt" "${CMAKE_BINARY_DIR}/bin/gta3-ped-animgroups.txt" COPYONLY)
+        # The GTA2 tile -> GTA III street prop table, beside the program likewise (gta2_view3d_props.m).
+        configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-props.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-props.txt" COPYONLY)
         set_target_properties(gta2 PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
             OUTPUT_NAME gta2)

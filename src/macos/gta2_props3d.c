@@ -680,7 +680,9 @@ int g3o_place_init(g3o_place_t *p, uint32_t max_instances)
     p->skip = calloc(NCELL, 1);
     p->state = calloc(NCELL, 1);
     p->queue = calloc(NCELL, sizeof *p->queue);
-    if (!p->inst || !p->skip || !p->state || !p->queue) {
+    p->pole_left = calloc(256 * 256, 1);
+    p->below = calloc(max_instances ? max_instances : 1, sizeof *p->below);
+    if (!p->inst || !p->skip || !p->state || !p->queue || !p->pole_left || !p->below) {
         g3o_place_free(p);
         return -1;
     }
@@ -695,6 +697,8 @@ void g3o_place_free(g3o_place_t *p)
     free(p->skip);
     free(p->state);
     free(p->queue);
+    free(p->pole_left);
+    free(p->below);
     memset(p, 0, sizeof *p);
 }
 
@@ -917,15 +921,50 @@ static void count_reason(g3o_place_t *p, int rc)
 
 static uint16_t chunk_of(int x, int y) { return (uint16_t)((y >> 4) * 16 + (x >> 4)); }
 
+/* The column of the group's pole point P (the mean of its tiles' pole points, as fit_lamp takes it): 1, or 0 off the map. */
+static int pole_cell(const g3o_tile_rule_t *r, const grp_t *g, int *cx, int *cy)
+{
+    float P[2] = { 0, 0 };
+    int k;
+    for (k = 0; k < g->n; k++) {
+        float q[2];
+        tile_to_block(g->word[k], r->pole, q);
+        P[0] += ((float)g->x[k] + q[0]) / (float)g->n, P[1] += ((float)g->y[k] + q[1]) / (float)g->n;
+    }
+    if (!(P[0] >= 0 && P[1] >= 0 && P[0] < 256 && P[1] < 256)) return 0;
+    *cx = (int)P[0], *cy = (int)P[1];
+    return 1;
+}
+
+/* GTA2's pole: its column's sides of the rule's listed tiles, from the ground's next level to the lamp's. */
+static void hide_below(g3o_place_t *p, const v3d_dmap_t *m, const g3o_below_t *b)
+{
+    int j, e, k;
+    for (j = b->z0; j <= b->z1; j++) {
+        const uint8_t *blk = v3d_block(m, b->x, b->y, j);
+        if (!blk) continue;
+        for (e = 0; e < 4; e++) {
+            unsigned tile = u16at(blk + 2 * e) & 0x3FF;
+            for (k = 0; k < b->rule->nbelow; k++)
+                if (b->rule->below[k] == tile) { hide(p, b->x, b->y, j, V3D_LEFT + e); break; }
+        }
+    }
+}
+
+/* A lamp: placed, its lid hidden and its pole's sides kept for later (hide_below, once every lamp is judged); or refused,
+ * its pole point's column then keeps GTA2's pole for every lamp (Ruling L: a lamp card is never left without its pole). */
 static void place_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, const grp_t *g)
 {
     const g3o_model_t *md = pick_model(r, c, g->x[0], g->y[0], g->z);
     float mat[12];
-    int fx = 0, fy = 0, glvl = 0, rc, k, e, j;
-    if (!md || !md->nlights) { p->nomodel++; return; }
-    if (p->n >= p->cap) { p->full++; return; }
-    rc = fit_lamp(m, r, md, g, mat, &fx, &fy, &glvl);
-    if (rc != R_OK) { count_reason(p, rc); return; }
+    int fx = 0, fy = 0, glvl = 0, rc = R_OK, k, pcx = 0, pcy = 0;
+    if (!md || !md->nlights) p->nomodel++, rc = R_NOMODEL;
+    else if (p->n >= p->cap) p->full++, rc = -1;
+    else if ((rc = fit_lamp(m, r, md, g, mat, &fx, &fy, &glvl)) != R_OK) count_reason(p, rc);
+    if (rc != R_OK) {
+        if (pole_cell(r, g, &pcx, &pcy)) p->pole_left[pcy * 256 + pcx] = 1;
+        return;
+    }
     {
         g3o_inst_t *in = &p->inst[p->n++];
         in->model = md;
@@ -936,14 +975,9 @@ static void place_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_
         p->placed = p->n;
     }
     for (k = 0; k < g->n; k++) hide(p, g->x[k], g->y[k], g->z, V3D_LID);
-    for (j = glvl + 1; fx >= 0 && j <= g->z; j++) {     /* GTA2's pole: its column's sides of the listed tiles, ground to the lid's level */
-        const uint8_t *b = v3d_block(m, fx, fy, j);
-        if (!b) continue;
-        for (e = 0; e < 4; e++) {
-            unsigned tile = u16at(b + 2 * e) & 0x3FF;
-            for (k = 0; k < r->nbelow; k++)
-                if (r->below[k] == tile) { hide(p, fx, fy, j, V3D_LEFT + e); break; }
-        }
+    if (fx >= 0 && r->nbelow) {
+        g3o_below_t *b = &p->below[p->nbelow++];        /* at most one a placed lamp: below has cap entries */
+        b->rule = r, b->x = (uint8_t)fx, b->y = (uint8_t)fy, b->z0 = (uint8_t)(glvl + 1), b->z1 = (uint8_t)g->z;
     }
 }
 
@@ -1017,7 +1051,9 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
     if (!p || !p->skip) return 0;
     memset(p->skip, 0, NCELL);
     memset(p->state, 0, NCELL);
+    memset(p->pole_left, 0, 256 * 256);
     p->n = p->placed = p->road = p->solid = p->offmap = p->noground = p->height = p->nomodel = p->reach = p->patch_partial = p->full = 0;
+    p->pole_kept = p->nbelow = 0;
     if (!m || !t || !style || !c) return 0;
     for (y = 0; y < 256; y++)
         for (x = 0; x < 256; x++)
@@ -1065,5 +1101,9 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
                 }
                 place_lamp(p, m, r, c, &g);
             }
+    for (uint32_t i = 0; i < p->nbelow; i++) {        /* Ruling L: the pole goes only when every lamp whose pole point is in it was placed */
+        if (p->pole_left[p->below[i].y * 256 + p->below[i].x]) p->pole_kept++;
+        else hide_below(p, m, &p->below[i]);
+    }
     return (int)p->n;
 }

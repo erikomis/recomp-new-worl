@@ -320,6 +320,8 @@ void gta2_view3d_cars_start(void), gta2_view3d_cars_exit(void);   /* gta2_view3d
 void gta2_view3d_fx_exit(void);                                  /* gta2_view3d_fx.m */
 void gta2_view3d_peds_start(void), gta2_view3d_peds_exit(void);   /* gta2_view3d_peds.m */
 void gta_menu_gta2_toggle_peds3d(void);                          /* gta_menu.c: F10's "3D people" */
+void gta2_view3d_props_start(void), gta2_view3d_props_stop(void); /* gta2_view3d_props.m */
+void gta_menu_gta2_toggle_props3d(void);                         /* gta_menu.c: F10's "3D objects" */
 void gta_menu_gta2_toggle_cars3d(void);                          /* gta_menu.c */
 void gta_menu_gta2_toggle_fx3d(void);                            /* ...F10's "3D effects" */
 static int cli_3d;
@@ -452,6 +454,7 @@ static void gta2_on_exit(int code) {
     (void)code;
     gta2_view3d_shutdown();
     gta2_view3d_peds_exit();                 /* the people's GPU objects and cache, likewise */
+    gta2_view3d_props_stop();                /* the street props' GPU objects and cache, likewise */
     gta2_view3d_fx_exit();                   /* the effects' GPU objects, likewise (before the cars': they use its textures) */
     gta2_view3d_cars_exit();                 /* freed if this is the drawing thread, else left to _exit too */
 }
@@ -503,6 +506,7 @@ static atomic_int g_3d_req;              /* host-3d presses waiting for the pump
 static atomic_int g_cars3d_req;          /* ...and host-cars3d's */
 static atomic_int g_fx3d_req;            /* ...and host-fx3d's */
 static atomic_int g_peds3d_req;          /* ...and host-peds3d's */
+static atomic_int g_props3d_req;         /* ...and host-props3d's */
 static uint32_t g_win_report_at;
 static const char *g_win_why = "start";
 static void host_command(const char *cmd) {
@@ -513,6 +517,7 @@ static void host_command(const char *cmd) {
     else if (!strcasecmp(cmd, "cars3d")) atomic_fetch_add(&g_cars3d_req, 1);   /* F10's "3D cars": in the pump too, as the menu */
     else if (!strcasecmp(cmd, "fx3d")) atomic_fetch_add(&g_fx3d_req, 1);       /* F10's "3D effects", likewise */
     else if (!strcasecmp(cmd, "peds3d")) atomic_fetch_add(&g_peds3d_req, 1);   /* F10's "3D people", likewise */
+    else if (!strcasecmp(cmd, "props3d")) atomic_fetch_add(&g_props3d_req, 1); /* F10's "3D objects", likewise */
     else if (!strcasecmp(cmd, "3d")) atomic_fetch_add(&g_3d_req, 1);   /* F9, from a key script's thread: done in the pump, as F9 itself */
     else fprintf(stderr, "[window] no host command '%s'\n", cmd);
 }
@@ -539,6 +544,7 @@ static void window_pump(uint32_t now) {
     for (int n = atomic_exchange(&g_cars3d_req, 0); n > 0; n--) gta_menu_gta2_toggle_cars3d();
     for (int n = atomic_exchange(&g_fx3d_req, 0); n > 0; n--) gta_menu_gta2_toggle_fx3d();
     for (int n = atomic_exchange(&g_peds3d_req, 0); n > 0; n--) gta_menu_gta2_toggle_peds3d();
+    for (int n = atomic_exchange(&g_props3d_req, 0); n > 0; n--) gta_menu_gta2_toggle_props3d();
     int req = g_win_req;
     if (req) {
         g_win_req = 0;
@@ -768,6 +774,7 @@ int main(int argc, char **argv) {
     }
     gta2_view3d_cars_start();            /* 3D on and [game] cars3d=gta3: the GTA III models read now (else at F9) */
     gta2_view3d_peds_start();            /* ...and [game] peds3d=gta3: the GTA III people */
+    gta2_view3d_props_start();           /* ...and [game] props3d=gta3: the GTA III street props */
     if (g_res_w) g_rm.res_w = g_res_w, g_rm.res_h = g_res_h;   /* --res wins, this run */
     if (g_rm.res_w > GTA2_MAX_RES || g_rm.res_h > GTA2_MAX_RES || g_rm.res_w < 640 || g_rm.res_h < 480)
         g_rm.res_w = 1920, g_rm.res_h = 1080;

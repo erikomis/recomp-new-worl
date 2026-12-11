@@ -147,15 +147,24 @@ typedef struct {
 } g3o_inst_t;
 
 typedef struct {
+    const g3o_tile_rule_t *rule;
+    uint8_t x, y, z0, z1;           /* GTA2's pole column and its levels, from the ground's next to the lamp's */
+} g3o_below_t;                      /* a placed lamp's `below` sides, hidden once every lamp is judged */
+
+typedef struct {
     g3o_inst_t *inst;
     uint32_t cap, n;                /* the pool and its fill; n is what g3o_place_map returns */
     /* why groups were not placed (a group counted once, its first reason; a patch counted as patch_partial when it
      * has any refused tree, and each refused tree counted by its reason too; reach: the model's base would stand more
-     * than a block from the tile's own pole point) */
-    uint32_t placed, road, solid, offmap, noground, height, nomodel, reach, patch_partial, full;
+     * than a block from the tile's own pole point; pole_kept: a placed lamp's GTA2 pole column whose sides stay, because
+     * another lamp whose pole point falls in it was not placed, Ruling L) */
+    uint32_t placed, road, solid, offmap, noground, height, nomodel, reach, patch_partial, full, pole_kept;
     uint8_t *skip;                  /* [256*256*8]: bit V3D_* kind of the block (x, y, z) is hidden */
     uint8_t *state;                 /* scratch of g3o_place_map */
     uint32_t *queue;                /* scratch of g3o_place_map */
+    uint8_t *pole_left;             /* scratch: [256*256] a lamp that was not placed has its pole point in that column */
+    g3o_below_t *below;             /* scratch: [cap] the placed lamps' pole sides */
+    uint32_t nbelow;
 } g3o_place_t;
 
 /* The pool and its scratch, all allocated here: 0 ok, -1 out of memory (nothing kept). */

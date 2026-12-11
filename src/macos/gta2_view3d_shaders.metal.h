@@ -231,6 +231,49 @@ V3D_MSL_U
 "    return float4(rgb, a);\n"
 "}\n";
 
+/* GTA III's street props (gta2_view3d_props.m), a library of their own,
+ * drawn instanced. A vertex is the props cache's (gta2_props3d.h's
+ * g3o_vertex_t: place, uv, prelight, 24 bytes) in its model's space; an
+ * instance (buffer 2) is the model-to-world 3x4 as three float4 rows and
+ * misc.x the light level (0..3) of the ground's lid at its foot; buffer 3
+ * lists the instances drawn (instance_id indexes it). U is the city's (buffer
+ * 1 of the vertex, 0 of the fragment stage); PD the material's (buffer 1 of
+ * the fragment stage): its colour, light.x the ambient (the cars' factor),
+ * light.y textured, light.z blended (a see-through material: its alpha kept,
+ * else 1). Lit as the cars are but with no sun (the models have no normals):
+ * prelight + ambient, times the material and its texture, times the scene's
+ * tint and the lid's light level at the foot, then the city's fog. */
+static const char *k_v3d_props_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+"struct OV { packed_float3 p; packed_float2 uv; uchar4 pre; };\n"
+"struct OI { float4 r0, r1, r2, misc; };\n"
+"struct OD { float4 col; float4 light; };\n"
+"struct OO { float4 pos [[position]]; float2 uv; float3 pre; float3 shade; float dist; };\n"
+"vertex OO v3d_prop_vs(uint vid [[vertex_id]], uint iid [[instance_id]], const device OV *v [[buffer(0)]],\n"
+"                      constant U &u [[buffer(1)]], const device OI *inst [[buffer(2)]], constant uint *vis [[buffer(3)]]) {\n"
+"    OV a = v[vid];\n"
+"    OI m = inst[vis[iid]];\n"
+"    float4 p = float4(float3(a.p), 1);\n"
+"    float3 w = float3(dot(m.r0, p), dot(m.r1, p), dot(m.r2, p));\n"
+"    OO o; o.pos = u.vp * float4(w, 1); o.uv = float2(a.uv);\n"
+"    o.pre = float3(a.pre.rgb) / 255.0f;\n"
+"    o.shade = u.tint.rgb * u.lid[min(uint(m.misc.x), 3u)];\n"
+"    o.dist = distance(w, u.eye.xyz);\n"
+"    return o;\n"
+"}\n"
+"fragment float4 v3d_prop_fs(OO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],\n"
+"                            constant U &u [[buffer(0)]], constant OD &d [[buffer(1)]]) {\n"
+"    float4 c = d.col;\n"
+"    if (d.light.y > 0) c *= t.sample(s, in.uv);\n"
+"    if (d.light.z > 0) { if (c.a < 0.5f / 255.0f) discard_fragment(); }\n"
+"    else c.a = 1;\n"
+"    float3 rgb = c.rgb * (in.pre + d.light.x) * in.shade;\n"
+"    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
+"    return float4(rgb, c.a);\n"
+"}\n";
+
 /* GTA III's particles (gta2_view3d_fx.m), a library of their own: a quad's
  * vertices already in the world (blocks), facing the camera; the texture is
  * the cache's (particle.txd's smoke, flame and explosion images), times the
