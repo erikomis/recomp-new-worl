@@ -39,11 +39,13 @@
  *    explosion on, 0x7D01, the spec's decision 1) or a wreck the game places
  *    (the table's burnt) is drawn charred, as GTA III draws a wreck: the
  *    paint near black, the textures darkened, no env map, the prelight
- *    halved (CHAR_*; tuned by eye against GTA III);
+ *    halved (CHAR_*; tuned by eye against GTA III); a placed wreck is also
+ *    always dented (g3c_dent_state);
  *  - a smoking, burning or wrecked car gives off GTA III's engine smoke and
  *    fire at its model's engine point (gta2_view3d_fx.h), the wreck only
  *    once GTA2 lights its own fire (car+0xA9, the countdown to the wreck's
- *    sprite, back at 0): none during the explosion, as in GTA2;
+ *    sprite, back at 0): none during the explosion, as in GTA2; a placed
+ *    wreck never (g3c_emit_state): only the fire GTA2 draws for it;
  *  - no lights: GTA III's coronas would need the car's lights or siren
  *    state, and none was found readable (said once; see the report of
  *    Task 6: the car's delta mask at [car+8], which sub_0044B0C0 compares at
@@ -591,15 +593,16 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     const float *eye = (const float *)(const void *)(g_u + 64);   /* U.eye, after the 4x4 */
     float dist = hypotf(hypotf(pl.centre[0] - eye[0], pl.centre[1] - eye[1]), pl.centre[2] - eye[2]);
     int extra = g->nextra ? g->extra[v3d_car_extra(car->car, g->nextra)] : -1;
-    int state = g3c_car_state(car->damage, car->stage), charred = g3c_charred(state, en && en->burnt);
-    draw_model(e, dev, mi, mat, col, shade, extra, dist, state, charred);
-    if (state != G3C_INTACT && (state != G3C_WRECKED || car->wreck_countdown == 0)) {
+    int burnt = en && en->burnt, state = g3c_car_state(car->damage, car->stage), charred = g3c_charred(state, burnt);
+    int dent = g3c_dent_state(state, burnt), emit = g3c_emit_state(state, burnt, car->wreck_countdown);
+    draw_model(e, dev, mi, mat, col, shade, extra, dist, dent, charred);
+    if (emit != G3C_INTACT) {
         /* the engine point (v2's; else, a v1 cache, the converter's bbox rule), into the world by the car's matrix */
         float ep[3] = { 0, 0.75f * m->bbox_max[1], 0.6f * m->bbox_max[2] }, w[3];
         if (m->has_engine) memcpy(ep, m->engine, sizeof ep);
         for (int r = 0; r < 3; r++) w[r] = mat[r] * ep[0] + mat[4 + r] * ep[1] + mat[8 + r] * ep[2] + mat[12 + r];
         w[2] += ENGINE_LIFT;
-        gta2_view3d_fx_engine(car->car, state, w);
+        gta2_view3d_fx_engine(car->car, emit, w);
     }
 
     if (wg) {
@@ -613,7 +616,7 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
             /* GTA III turns the left wheels half a turn to face out; turning right is clockwise from above (-z) */
             wheel_local(m->wheels[k].pos, (front ? -steer : 0) + (left ? PI_F : 0), left ? spin : -spin, m->wheel_scale, wg->centre, w);
             mul(mat, w, wm);
-            draw_model(e, dev, g->wheel, wm, col, shade, -1, dist, state, charred);
+            draw_model(e, dev, g->wheel, wm, col, shade, -1, dist, dent, charred);
         }
     }
     g_n_model++;

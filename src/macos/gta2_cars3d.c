@@ -734,6 +734,17 @@ int g3c_charred(int state, int burnt_entry)
     return state == G3C_WRECKED || burnt_entry != 0;
 }
 
+int g3c_dent_state(int state, int burnt_entry)
+{
+    return burnt_entry ? G3C_WRECKED : state;
+}
+
+int g3c_emit_state(int state, int burnt_entry, uint8_t wreck_countdown)
+{
+    if (burnt_entry || (state == G3C_WRECKED && wreck_countdown != 0)) return G3C_INTACT;
+    return state;
+}
+
 void g3c_fit(const g3c_model_t *m, float gta2_len, float flip, float out_m[12])
 {
     float len = m->bbox_max[1] - m->bbox_min[1];

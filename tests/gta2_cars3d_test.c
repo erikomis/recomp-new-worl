@@ -120,6 +120,28 @@ static void test_state_from_fields(void)
     CHECK(!g3c_charred(G3C_BURNING, 0) && !g3c_charred(G3C_SMOKING, 0) && !g3c_charred(G3C_INTACT, 0));
 }
 
+/* A wreck the game places is dented whatever its fields say and never gives off engine fire of its own;
+ * a blown-up car gives none until its wreck's fire is lit (car+0xA9 back at 0). */
+static void test_dent_and_emit(void)
+{
+    static const int all[] = { G3C_INTACT, G3C_SMOKING, G3C_BURNING, G3C_WRECKED };
+    for (int i = 0; i < 4; i++) {
+        CHECK(g3c_dent_state(all[i], 1) == G3C_WRECKED);
+        CHECK(g3c_dent_state(all[i], 0) == all[i]);
+        for (int a9 = 0; a9 <= 50; a9 += 49) CHECK(g3c_emit_state(all[i], 1, (uint8_t)a9) == G3C_INTACT);
+    }
+    CHECK(g3c_emit_state(G3C_WRECKED, 0, 50) == G3C_INTACT);
+    CHECK(g3c_emit_state(G3C_WRECKED, 0, 1) == G3C_INTACT);
+    CHECK(g3c_emit_state(G3C_WRECKED, 0, 0) == G3C_WRECKED);
+    CHECK(g3c_emit_state(G3C_BURNING, 0, 0) == G3C_BURNING);
+    CHECK(g3c_emit_state(G3C_BURNING, 0, 7) == G3C_BURNING);   /* the countdown means something only once blown up */
+    CHECK(g3c_emit_state(G3C_SMOKING, 0, 0) == G3C_SMOKING);
+    CHECK(g3c_emit_state(G3C_INTACT, 0, 0) == G3C_INTACT);
+    /* a placed wreck whose damage reads blown up, its countdown at 0: still no engine fire */
+    CHECK(g3c_emit_state(g3c_car_state(0x7D01, 0), 1, 0) == G3C_INTACT);
+    CHECK(g3c_dent_state(g3c_car_state(0, 0), 1) == G3C_WRECKED);
+}
+
 static const int states[] = { G3C_INTACT, G3C_SMOKING, G3C_BURNING, G3C_WRECKED };
 
 /* For every state: a part and the part it names as its pair are never both
@@ -498,6 +520,7 @@ int main(int argc, char **argv)
     test_open_fixture();
     if (argc > 4) test_open_fixture_v2(argv[4]);
     test_state_from_fields();
+    test_dent_and_emit();
     test_part_drawn(argc > 4 ? argv[4] : NULL);
     test_light_points();
     test_open_missing_dir();

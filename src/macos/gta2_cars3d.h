@@ -127,6 +127,18 @@ int g3c_part_drawn(const g3c_model_t *m, uint32_t i, int state);
 /* 1 if the car is drawn charred: WRECKED, or its table entry says burnt. */
 int g3c_charred(int state, int burnt_entry);
 
+/* The state whose dented parts are drawn (g3c_part_drawn): a wreck the game
+ * places (the table's burnt) is always dented, whatever its fields say;
+ * any other car by its state. */
+int g3c_dent_state(int state, int burnt_entry);
+
+/* The state the car's engine particles follow (gta2_fx3d.h's
+ * g3fx_emit_rate), G3C_INTACT for none: none for a wreck the game places
+ * (only the fire GTA2 itself draws for it), and none for a blown-up car
+ * until GTA2 lights its wreck's fire (car+0xA9, the countdown to the
+ * wreck's sprite, back at 0); else the car's state. */
+int g3c_emit_state(int state, int burnt_entry, uint8_t wreck_countdown);
+
 /* The model-to-GTA2 transform (3 rows x 4, row-major): a uniform scale s with
  * (bbox_max.y - bbox_min.y) * s == gta2_len (the caller multiplies the
  * entry's scale in), the bbox centre in x/y at the origin, bbox_min.z at 0.
