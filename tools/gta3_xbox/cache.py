@@ -530,3 +530,317 @@ def fixture_v2():
     c.fx = [("fire", "testfire")]
     c.version = VERSION_2
     return c
+
+
+# =============================================================================
+# The GTA III peds cache, format v1 (tools/gta3_xbox_peds.py writes it).
+#
+# index.txt:
+#     g3peds 1 <sha256-hex of the disc image>
+#     ped <gta3name> <file> <animgroup>      one per ped
+#     anims anims.bin                        the last line
+# textures.bin: the same G3TX v1 as above.
+#
+# <name>.g3p (one ped), little-endian:
+#     'G3PD', u32 version = 1, f32 bbox_min[3], bbox_max[3] (bind pose, model
+#         space, +Z up, GTA III's units)
+#     u32 nbones (at most 16), then per bone:
+#         char[24] name, i32 parent (-1 for the root, else an earlier bone),
+#         f32 local[12] (the bind-pose local 3x4, row-major, as above),
+#         f32 inv[12] (the Skin PLG's inverse bind, relative to the atomic's frame)
+#     u32 nparts, then per part:
+#         char[24] name, i32 bone (-1 for the skinned body, else the bone a
+#         rigid head or hand follows), f32 m[12] (part to bone; the identity
+#         for the body), u32 nverts, nidx, nsub
+#         nverts x 44 bytes: f32 pos[3], nrm[3], uv[2], u8 rgba prelight,
+#             u8 w[4] (sum 255), u8 bone[4] (skeleton indices, 0..nbones-1)
+#         nidx x u16 (a triangle list)
+#         nsub x the 20-byte sub-mesh above (paint 0, envmap 0)
+#
+# anims.bin: 'G3AN', u32 version = 1, u32 nanims, then per anim:
+#     char[24] name, f32 duration, u32 ntracks, then per track:
+#         char[24] bone name, u32 nkeys, u32 has_trans, then nkeys x
+#         (f32 time, f32 q[4] xyzw, and f32 t[3] if has_trans)
+#     The quaternions are stored in the convention the player applies directly.
+# =============================================================================
+
+PEDS_INDEX_MAGIC = "g3peds"
+PED_MAGIC = b"G3PD"
+ANIMS_MAGIC = b"G3AN"
+MAX_BONES = 16
+
+_PED_HEAD = struct.Struct("<4sI6fI")             # 36 bytes, then the bones
+_BONE = struct.Struct("<24si24f")                # 124 bytes
+_PED_PART_HEAD = struct.Struct("<24si12fIII")    # 88 bytes
+_PED_VERTEX = struct.Struct("<3f3f2f4B4B4B")     # 44 bytes
+_ANIMS_HEAD = struct.Struct("<4sII")
+_ANIM_HEAD = struct.Struct("<24sfI")             # 32 bytes
+_TRACK_HEAD = struct.Struct("<24sII")            # 32 bytes
+
+
+@dataclass
+class Bone:
+    name: str
+    parent: int
+    local: tuple                    # 12 floats
+    inv: tuple                      # 12 floats
+
+
+@dataclass
+class PedPart:
+    name: str
+    bone: int                       # -1 for the skinned body
+    matrix: tuple                   # 12 floats
+    vertices: list                  # (x, y, z, nx, ny, nz, u, v, r, g, b, a, w0..w3, b0..b3)
+    indices: list
+    subs: list
+
+
+@dataclass
+class PedModel:
+    bbox_min: tuple
+    bbox_max: tuple
+    bones: list
+    parts: list
+
+
+@dataclass
+class PedTrack:
+    bone: str
+    has_trans: bool
+    keys: list                      # (time, (x, y, z, w), (x, y, z)); the last is None without translation
+
+
+@dataclass
+class PedAnim:
+    name: str
+    duration: float
+    tracks: list
+
+
+@dataclass
+class PedCache:
+    sha256: str
+    peds: list                      # (gta3name, file, animgroup)
+    models: dict = field(default_factory=dict)      # file -> PedModel
+    anims: list = field(default_factory=list)
+    textures: list = field(default_factory=list)
+
+
+def write_ped(path, m):
+    if not 0 < len(m.bones) <= MAX_BONES:
+        raise ValueError("%d bones, 1..%d wanted" % (len(m.bones), MAX_BONES))
+    with open(path, "wb") as f:
+        f.write(_PED_HEAD.pack(PED_MAGIC, VERSION, *m.bbox_min, *m.bbox_max, len(m.bones)))
+        for i, b in enumerate(m.bones):
+            if not -1 <= b.parent < i or len(b.local) != 12 or len(b.inv) != 12:
+                raise ValueError("bone %r: parent %d at %d, %d + %d floats" % (b.name, b.parent, i, len(b.local), len(b.inv)))
+            f.write(_BONE.pack(_name(b.name, 24, "bone name"), b.parent, *b.local, *b.inv))
+        f.write(struct.pack("<I", len(m.parts)))
+        for p in m.parts:
+            if len(p.vertices) > 0x10000:
+                raise ValueError("part %r has %d vertices, more than u16 indices reach" % (p.name, len(p.vertices)))
+            if len(p.matrix) != 12 or not -1 <= p.bone < len(m.bones):
+                raise ValueError("part %r: bone %d, %d transform floats" % (p.name, p.bone, len(p.matrix)))
+            f.write(_PED_PART_HEAD.pack(_name(p.name, 24, "part name"), p.bone, *p.matrix,
+                                        len(p.vertices), len(p.indices), len(p.subs)))
+            f.write(b"".join(_PED_VERTEX.pack(*v) for v in p.vertices))
+            f.write(struct.pack("<%dH" % len(p.indices), *p.indices))
+            for s in p.subs:
+                f.write(_SUB.pack(s.first, s.count, s.tex, 0, 0, 0, *s.rgba))
+
+
+def read_ped(path, n_textures=None):
+    name = os.path.basename(str(path))
+    with open(path, "rb") as f:
+        r = _Bytes(f.read(), name)
+    magic, version, *box, nbones = r.take(_PED_HEAD)
+    if magic != PED_MAGIC or version != VERSION:
+        raise ValueError("%s: not a v%d ped model (%r, version %d)" % (name, VERSION, magic, version))
+    if not 0 < nbones <= MAX_BONES:
+        raise ValueError("%s: %d bones, 1..%d wanted" % (name, nbones, MAX_BONES))
+    bones = []
+    for i in range(nbones):
+        bname, parent, *mats = r.take(_BONE)
+        if not -1 <= parent < i:
+            raise ValueError("%s: bone %d has parent %d" % (name, i, parent))
+        bones.append(Bone(r.string(bname), parent, tuple(mats[:12]), tuple(mats[12:])))
+    m = PedModel(tuple(box[:3]), tuple(box[3:]), bones, [])
+    (nparts,) = r.take(struct.Struct("<I"))
+    for _ in range(nparts):
+        at = r.at
+        pname, bone, *rest = r.take(_PED_PART_HEAD)
+        pname = r.string(pname)
+        matrix, (nv, ni, ns) = tuple(rest[:12]), rest[12:]
+        where = "%s: part %r at %d" % (name, pname, at)
+        if not -1 <= bone < nbones:
+            raise ValueError("%s: bone %d of %d" % (where, bone, nbones))
+        vb = r.raw(_PED_VERTEX.size * nv)
+        verts = [_PED_VERTEX.unpack_from(vb, k * _PED_VERTEX.size) for k in range(nv)]
+        idx = list(struct.unpack("<%dH" % ni, r.raw(2 * ni)))
+        subs = []
+        for _ in range(ns):
+            first, count, tex, paint, env, _, *rgba = r.take(_SUB)
+            if paint or env:
+                raise ValueError("%s: sub-mesh paint %d, envmap %d" % (where, paint, env))
+            subs.append(SubMesh(first, count, tex, 0, 0, tuple(rgba)))
+        if ni % 3:
+            raise ValueError("%s: %d indices are not whole triangles" % (where, ni))
+        if any(i >= nv for i in idx):
+            raise ValueError("%s: an index past its %d vertices" % (where, nv))
+        for v in verts:
+            if sum(v[12:16]) != 255 or any(b >= nbones for b in v[16:20]):
+                raise ValueError("%s: a vertex with weights %s, bones %s" % (where, v[12:16], v[16:20]))
+        for s in subs:
+            if s.first % 3 or s.count % 3 or s.first + s.count > ni:
+                raise ValueError("%s: sub-mesh %d+%d outside its %d indices" % (where, s.first, s.count, ni))
+            if s.tex != NO_TEXTURE and n_textures is not None and s.tex >= n_textures:
+                raise ValueError("%s: texture %d of %d" % (where, s.tex, n_textures))
+        m.parts.append(PedPart(pname, bone, matrix, verts, idx, subs))
+    r.end()
+    return m
+
+
+def write_anims(path, anims):
+    with open(path, "wb") as f:
+        f.write(_ANIMS_HEAD.pack(ANIMS_MAGIC, VERSION, len(anims)))
+        for a in anims:
+            f.write(_ANIM_HEAD.pack(_name(a.name, 24, "animation name"), a.duration, len(a.tracks)))
+            for t in a.tracks:
+                f.write(_TRACK_HEAD.pack(_name(t.bone, 24, "bone name"), len(t.keys), 1 if t.has_trans else 0))
+                for time, q, tr in t.keys:
+                    f.write(struct.pack("<5f", time, *q))
+                    if t.has_trans:
+                        f.write(struct.pack("<3f", *tr))
+
+
+def read_anims(path):
+    name = os.path.basename(str(path))
+    with open(path, "rb") as f:
+        r = _Bytes(f.read(), name)
+    magic, version, count = r.take(_ANIMS_HEAD)
+    if magic != ANIMS_MAGIC or version != VERSION:
+        raise ValueError("%s: not a v%d animation file (%r, version %d)" % (name, VERSION, magic, version))
+    key5, key8 = struct.Struct("<5f"), struct.Struct("<8f")
+    out = []
+    for _ in range(count):
+        aname, duration, ntracks = r.take(_ANIM_HEAD)
+        a = PedAnim(r.string(aname), duration, [])
+        for _ in range(ntracks):
+            bone, nkeys, trans = r.take(_TRACK_HEAD)
+            if trans > 1:
+                raise ValueError("%s: animation %r: has_trans %d" % (name, a.name, trans))
+            keys = []
+            for _ in range(nkeys):
+                k = r.take(key8 if trans else key5)
+                keys.append((k[0], tuple(k[1:5]), tuple(k[5:8]) if trans else None))
+            a.tracks.append(PedTrack(r.string(bone), bool(trans), keys))
+        out.append(a)
+    r.end()
+    return out
+
+
+def write_peds_index(path, sha256, peds):
+    for name in [sha256] + [x for t in peds for x in t]:
+        if not name or not name.isprintable() or any(c.isspace() for c in name) or "/" in name:
+            raise ValueError("index.txt: name %r is empty, holds a space, a '/' or an unprintable byte" % name)
+    lines = ["%s %d %s" % (PEDS_INDEX_MAGIC, VERSION, sha256)]
+    lines += ["ped %s %s %s" % p for p in peds]
+    lines.append("anims anims.bin")
+    with open(path, "w", encoding="latin-1", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def read_peds_index(path):
+    """(sha256, [(gta3name, file, animgroup)])."""
+    with open(path, encoding="latin-1", newline="") as f:
+        lines = f.read().split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    head = lines[0].split(" ") if lines else []
+    if len(head) != 3 or head[0] != PEDS_INDEX_MAGIC or head[1] != str(VERSION) or len(head[2]) != 64:
+        raise ValueError("index.txt: first line %r is not 'g3peds 1 <sha256>'" % (lines[0] if lines else ""))
+    if lines[-1] != "anims anims.bin":
+        raise ValueError("index.txt: the last line is %r, not 'anims anims.bin'" % lines[-1])
+    out = []
+    for k, line in enumerate(lines[1:-1], 2):
+        f = line.split(" ")
+        if len(f) != 4 or f[0] != "ped" or not all(f[1:]) or "/" in f[2]:
+            raise ValueError("index.txt line %d: %r" % (k, line))
+        out.append(tuple(f[1:]))
+    return head[2], out
+
+
+def peds_read(folder):
+    """The whole peds cache folder, checked."""
+    sha, peds = read_peds_index(os.path.join(folder, "index.txt"))
+    c = PedCache(sha, peds)
+    c.textures = read_textures(os.path.join(folder, "textures.bin"))
+    c.anims = read_anims(os.path.join(folder, "anims.bin"))
+    for _, f, _ in peds:
+        if f not in c.models:
+            c.models[f] = read_ped(os.path.join(folder, f), len(c.textures))
+    return c
+
+
+def peds_write(folder, c):
+    """A whole PedCache into an existing, empty folder."""
+    tw = TextureWriter(os.path.join(folder, "textures.bin"))
+    try:
+        for t in c.textures:
+            tw.add(t)
+    finally:
+        tw.close()
+    for f, m in c.models.items():
+        write_ped(os.path.join(folder, f), m)
+    write_anims(os.path.join(folder, "anims.bin"), c.anims)
+    write_peds_index(os.path.join(folder, "index.txt"), c.sha256, c.peds)
+
+
+def peds_fixture():
+    """A tiny synthetic peds cache: ped "testped" (3 bones in a chain, a
+    4-vertex skinned body, one rigid part on bone 2), one 2x2 BGRA8 texture,
+    and anims test_walk (1.0 s, the root moves +Y 1.0) and test_idle (2.0 s,
+    no translation). Every float is exact in f32."""
+    tex = Texture("testtex", FORMATS["BGRA8"], 2, 2,
+                  [bytes([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128]),
+                   bytes([64, 64, 64, 255])], True)
+    ident = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+
+    def up(z):
+        return (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, z)
+
+    def down(z):
+        return (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -z)
+
+    bones = [Bone("root", -1, up(1.0), down(1.0)),
+             Bone("child", 0, up(0.5), down(1.5)),
+             Bone("grandchild", 1, up(0.5), down(2.0))]
+    n = (0.0, -1.0, 0.0)
+    body_verts = [(-0.25, 0.0, 0.0) + n + (0.0, 0.0) + (255, 255, 255, 255) + (255, 0, 0, 0) + (0, 0, 0, 0),
+                  (0.25, 0.0, 0.0) + n + (1.0, 0.0) + (255, 255, 255, 255) + (127, 128, 0, 0) + (0, 1, 0, 0),
+                  (0.25, 0.0, 1.0) + n + (1.0, 1.0) + (255, 255, 255, 255) + (0, 255, 0, 0) + (0, 1, 0, 0),
+                  (-0.25, 0.0, 1.0) + n + (0.0, 1.0) + (255, 255, 255, 255) + (63, 192, 0, 0) + (1, 2, 0, 0)]
+    body = PedPart("body", -1, ident, body_verts, [0, 1, 2, 0, 2, 3],
+                   [SubMesh(0, 6, 0, 0, 0, (255, 255, 255, 255))])
+    head_verts = [(0.0, 0.0, 0.0) + (0.0, 0.0, 1.0) + (0.0, 0.0) + (0, 0, 0, 255) + (255, 0, 0, 0) + (2, 0, 0, 0),
+                  (0.125, 0.0, 0.0) + (0.0, 0.0, 1.0) + (1.0, 0.0) + (0, 0, 0, 255) + (255, 0, 0, 0) + (2, 0, 0, 0),
+                  (0.0, 0.125, 0.0) + (0.0, 0.0, 1.0) + (0.0, 1.0) + (0, 0, 0, 255) + (255, 0, 0, 0) + (2, 0, 0, 0)]
+    head = PedPart("head", 2, up(0.25), head_verts, [0, 1, 2],
+                   [SubMesh(0, 3, NO_TEXTURE, 0, 0, (200, 150, 100, 255))])
+    model = PedModel((-0.25, 0.0, 0.0), (0.25, 0.125, 2.0), bones, [body, head])
+    q0 = (0.0, 0.0, 0.0, 1.0)
+    walk = PedAnim("test_walk", 1.0, [
+        PedTrack("root", True, [(0.0, q0, (0.0, 0.0, 0.0)), (1.0, q0, (0.0, 1.0, 0.0))]),
+        PedTrack("child", False, [(0.0, q0, None), (1.0, (0.0, 0.0, 0.5, 0.5), None)]),
+        PedTrack("grandchild", False, [])])
+    idle = PedAnim("test_idle", 2.0, [
+        PedTrack("root", False, [(0.0, q0, None), (2.0, q0, None)]),
+        PedTrack("child", False, [(0.0, q0, None), (2.0, (0.5, 0.0, 0.0, 0.5), None)])])
+    sha = hashlib.sha256(b"g3peds fixture").hexdigest()
+    return PedCache(sha, [("testped", "testped.g3p", "man")], {"testped.g3p": model}, [walk, idle], [tex])
+
+
+__all__ += ["Bone", "PedPart", "PedModel", "PedTrack", "PedAnim", "PedCache", "write_ped", "read_ped",
+            "write_anims", "read_anims", "write_peds_index", "read_peds_index", "peds_read", "peds_write",
+            "peds_fixture", "MAX_BONES"]
