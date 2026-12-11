@@ -6,8 +6,11 @@
  *
  * A vertex (v3d_vert_t in gta2_view3d.m): its place in blocks, its tile's
  * texel coordinates (0..1 across the tile), and info: the tile (bits 0-9),
- * a lid's light level (10-11), the face's kind (12-14, V3D_LID..V3D_BOTTOM)
- * and the flat bit (15). The tiles are one 64x64 texture array, a slice a
+ * a lid's light level (10-11), the face's kind (12-14, V3D_LID..V3D_BOTTOM),
+ * the flat bit (15), the face's ambient occlusion marks (16-23,
+ * v3d_face_t.ao: edges 0-3, corners 4-7) and, on a marked face only, the
+ * face's corner the vertex is (24-25), which gives the place across the face
+ * (st: (0,0) (1,0) (1,1) (0,1)). The tiles are one 64x64 texture array, a slice a
  * tile, alpha 0 where a texel is index 0 (seen through on flat faces only).
  * The tile drawn is the game's animation's frame of it (buffer 2, a word a
  * tile, gta2_view3d_tiles.h); buffer 3 gives that tile's slice + 1 in the
@@ -18,14 +21,22 @@
  * the sides' shade by kind, misc: x, y map the 0..1 texel coordinates into
  * the tile as d3ddll does (63 texels of 64, see gta2_view3d.m), and the
  * tint: the game's own colour of its lit tiles (their vertex colour), which
- * the light level and the side's shade scale.
+ * the light level and the side's shade scale, and ao: the corners' ambient
+ * occlusion, x its strength (0 off) and y its radius in blocks.
+ *
+ * The ambient occlusion is a term of its own, worked out per fragment
+ * (ambient_ao, the twin of gta2_view3d_map.c's v3d_ao_factor: the fall-off
+ * varies inside a face): on a marked face, a lid's shade is the tint times
+ * the smaller of its light level and the term (a lid darker than the corner
+ * stays as dark), a side's is its shade times the term. An unmarked face, or
+ * ao.x 0, keeps its shade as it is.
  *
  * The water (v3d_water_*): the lids gta2_view3d_water.h calls water, drawn
  * with GTA III's water_old (texture 2, sampler 1, repeating) in place of
  * their tile, fixed to the world (its x, y in blocks / V3D_WATER_BLOCKS)
  * and scrolled by misc.z (v3d_water_phase), times misc.w (V3D_WATER_TONE).
  * Its vertex shader is v3d_vs's (v3d_vert: the same place, light, tint and
- * fog distance), and its colour goes through the same lit().
+ * fog distance; no ambient occlusion), and its colour goes through the same lit().
  *
  * The _id fragment functions also write each pixel's face class (1 + kind *
  * 4 + light, + 32 on a flat face, 0 nothing) into a second target, for the top-down check;
@@ -53,14 +64,15 @@
 #define V3D_MSL_STR(x) V3D_MSL_STR_(x)
 
 /* The uniforms (U, v3d_uni_t in gta2_view3d.m), one definition for every library here. */
-#define V3D_MSL_U "struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+#define V3D_MSL_U "struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; float4 ao; };\n"
 
 static const char *k_v3d_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 "struct V { packed_float3 p; packed_float2 uv; uint info; };\n"
 V3D_MSL_U
-"struct VO { float4 pos [[position]]; float2 uv; float dist; uint tile [[flat]]; uint hd [[flat]]; float3 shade [[flat]]; uint id [[flat]]; };\n"
+"struct VO { float4 pos [[position]]; float2 uv; float dist; uint tile [[flat]]; uint hd [[flat]]; float3 shade [[flat]]; uint id [[flat]];\n"
+"            float2 st; uint ao [[flat]]; float lidl [[flat]]; };\n"
 "static VO v3d_vert(V a, constant U &u, constant ushort *anim, constant ushort *hd) {\n"
 "    float3 p = float3(a.p);\n"
 "    uint tile = anim[a.info & 0x3FFu] & 0x3FFu, light = (a.info >> 10) & 3u, kind = (a.info >> 12) & 7u;\n"
@@ -71,14 +83,37 @@ V3D_MSL_U
 "    o.tile = tile, o.hd = hd[tile];\n"
 "    o.shade = u.tint.rgb * (kind == 0u ? u.lid[light] : u.side[min(kind, 4u) - 1u]);\n"
 "    o.id = 1u + kind * 4u + light + ((a.info >> 15) & 1u) * 32u;\n"
+"    uint corner = (a.info >> 24) & 3u;\n"
+"    o.st = float2(corner == 1u || corner == 2u ? 1 : 0, corner >= 2u ? 1 : 0);\n"
+"    o.ao = (a.info >> 16) & 0xFFu;\n"
+"    o.lidl = kind == 0u ? u.lid[light] : -1;\n"
 "    return o;\n"
 "}\n"
 "vertex VO v3d_vs(uint vid [[vertex_id]], const device V *v [[buffer(0)]], constant U &u [[buffer(1)]],\n"
 "                 constant ushort *anim [[buffer(2)]], constant ushort *hd [[buffer(3)]]) {\n"
 "    return v3d_vert(v[vid], u, anim, hd);\n"
 "}\n"
+/* v3d_ao_factor (gta2_view3d_map.c), line for line. */
+"static float ambient_ao(float2 st, uint ao, float strength, float radius) {\n"
+"    if ((ao & 0xFFu) == 0u || strength == 0 || !(radius > 0)) return 1.0f;\n"
+"    const float d[4] = { st.y, 1 - st.x, 1 - st.y, st.x };\n"
+"    const float KX[4] = { 0, 1, 1, 0 }, KY[4] = { 0, 0, 1, 1 };\n"
+"    float occ = 0;\n"
+"    for (uint i = 0; i < 8u; i++) if ((ao >> i) & 1u) {\n"
+"        float dist = i < 4u ? d[i] : length(float2(st.x - KX[i - 4u], st.y - KY[i - 4u]));\n"
+"        float q = dist / radius; if (q > 1) q = 1;\n"
+"        float w = (1 - q) * (1 - q);\n"
+"        if (w > occ) occ = w;\n"
+"    }\n"
+"    return 1 - strength * occ;\n"
+"}\n"
 "static float4 lit(VO in, float4 c, constant U &u) {\n"
-"    float3 rgb = c.rgb * in.shade;\n"
+"    float3 shade = in.shade;\n"
+"    if (in.ao != 0u && u.ao.x > 0) {\n"
+"        float f = ambient_ao(in.st, in.ao, u.ao.x, u.ao.y);\n"
+"        shade = in.lidl >= 0 ? u.tint.rgb * min(in.lidl, f) : in.shade * f;\n"
+"    }\n"
+"    float3 rgb = c.rgb * shade;\n"
 "    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
 "    return float4(rgb, 1);\n"
 "}\n"
@@ -101,6 +136,7 @@ V3D_MSL_U
 "    V a = v[vid];\n"
 "    VO o = v3d_vert(a, u, anim, hd);\n"
 "    o.uv = float2(a.p[0], a.p[1]);\n"
+"    o.ao = 0u;\n"
 "    return o;\n"
 "}\n"
 "fragment float4 v3d_water_fs(VO in [[stage_in]], texture2d<float> w [[texture(2)]], sampler s [[sampler(1)]],\n"

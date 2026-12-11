@@ -101,6 +101,9 @@ void gta2_present_aniso(int taps);
 /* Ambient occlusion over the preset's: strength 0..1 (0 off), radius in
  * blocks; -1 keeps the preset's (Remastered: 0.6 over 0.75 blocks). */
 void gta2_present_ao(float strength, float radius);
+/* The 3D view's ambient occlusion (its corners, gta2_view3d.m): the same strength (0 off), and the radius in blocks
+ * --ao gives, else 0.35 (the 2D's 0.75 is for its distances). */
+void gta2_present_ao3d(float *strength, float *radius);
 int gta2_present_load_lut(const char *path, float strength);   /* a .cube colour LUT */
 /* The scaler (gta2_metal_present_scaler): 0 off, 1 lanczos, 2 metalfx. */
 int gta2_present_scaler_of(const char *name);       /* -1 if unknown */

@@ -148,7 +148,8 @@ static void flip_hook(void *cmdbuf, void *frame, int slot, const uint32_t bits[4
  * only compares); then SMAA on the world, in place, so the HUD drawn over it
  * keeps its pixels; then bloom's bright parts, of the world alone. Ambient
  * occlusion by distance needs the 2D draw's distances, which the 3D view
- * leaves undrawn: off under it, said once. */
+ * leaves undrawn: off under it, said once; the 3D view darkens its own
+ * corners instead (gta2_present_ao3d). */
 static void world_cb(void *cmdbuf, void *color, const uint32_t bits[4]) {
     static int told, told_aa, told_ao, told_ao3d;
     int v3d = gta2_view3d_active();
@@ -157,7 +158,9 @@ static void world_cb(void *cmdbuf, void *color, const uint32_t bits[4]) {
     float block_px = 0;
     void *dist = hle_metal_world_dist(&block_px);
     if (v3d && gta2_view3d_drawn() && gta2_metal_present_ao_on()) {
-        if (!told_ao3d) told_ao3d = 1, fprintf(stderr, "[3d] ambient occlusion by distance is off in the 3D view\n");
+        if (!told_ao3d)
+            told_ao3d = 1, fprintf(stderr, "[3d] ambient occlusion: the 2D's by distance is off in the 3D view; the 3D view's own "
+                                           "darkens the map's corners\n");
     } else if (gta2_metal_present_ao_world(cmdbuf, color, dist, block_px) != 0 && !told_ao) {
         told_ao = 1;
         fprintf(stderr, "[present] ambient occlusion: the world's could not be made; shown without it\n");
@@ -280,6 +283,8 @@ static int g_shadows_set = -1;                      /* --shadows, over the prese
 static float g_ao_set[2] = { -1, -1 };              /* --ao, over the preset's */
 static int g_aniso_set = -1;                        /* --aniso, over the preset's */
 #define SOFT_SHADOW_TEXELS 1.5f
+#define AO3D_RADIUS 0.35f                           /* blocks: the 3D view's corners, unless --ao gives a radius */
+static float ao_strength(void) { return g_ao_set[0] >= 0 ? g_ao_set[0] : g_preset == 2 ? 0.6f : 0; }   /* --ao, else the preset's */
 static void picture_apply(void) {
     float fx[6] = { 0 }, bl[2] = { 0, 0.75f };
     if (g_preset >= 0) memcpy(fx, k_presets[g_preset].fx, sizeof k_presets[g_preset].fx);
@@ -301,8 +306,7 @@ static void picture_apply(void) {
     /* Anisotropic filtering: Direct3D on the GPU; software Direct3D samples as before. */
     hle_metal_aniso(g_aniso_set > 0 ? g_aniso_set : 0);   /* opt-in: no preset turns it on */
     /* Ambient occlusion: Direct3D keeps the distances only while it is on. */
-    float ao[2] = { g_preset == 2 ? 0.6f : 0, 0.75f };
-    if (g_ao_set[0] >= 0) ao[0] = g_ao_set[0];
+    float ao[2] = { ao_strength(), 0.75f };
     if (g_ao_set[1] >= 0) ao[1] = g_ao_set[1];
     gta2_metal_present_ao(ao[0], ao[1]);
     hle_metal_ao(g_on && ao[0] > 0);
@@ -336,6 +340,10 @@ void gta2_present_ao(float strength, float radius) {
     picture_apply();
     fprintf(stderr, "[present] ambient occlusion: %s%.2f over %.2f blocks%s\n", strength < 0 ? "the preset's, " : "",
             strength < 0 ? 0 : strength, radius < 0 ? 0.75f : radius, g_on ? "" : " (frames through memory: none)");
+}
+void gta2_present_ao3d(float *strength, float *radius) {
+    *strength = ao_strength();
+    *radius = g_ao_set[1] >= 0 ? g_ao_set[1] : AO3D_RADIUS;
 }
 void gta2_present_aniso(int taps) {
     g_aniso_set = taps >= 2 && taps <= 16 ? taps : 0;

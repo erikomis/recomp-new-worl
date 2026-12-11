@@ -84,6 +84,7 @@
 #include "win32hle.h"
 #include "d3d_raster.h"
 #include "gta2_hle_extensions.h"
+#include "gta2_metal_present.h"                  /* gta2_present_ao3d: the corners' strength and radius */
 #include "gta2_view3d.h"
 #include "gta2_view3d_arrow.h"
 #include "gta2_view3d_cam.h"
@@ -661,7 +662,7 @@ static void atlas_free(void) {
  * y both (0x0046BCD0, 0x0046BD06). sub_0046BBF0 takes x - camx and y - camy
  * (+0x98, +0x9C) for the lights. */
 typedef struct { float p[3]; float uv[2]; uint32_t info; } v3d_vert_t;   /* the shaders' V */
-typedef struct { float vp[16]; float eye[4], fog[4], sky[4], lid[4], side[4], misc[4], tint[4]; } v3d_uni_t;   /* ...and U */
+typedef struct { float vp[16]; float eye[4], fog[4], sky[4], lid[4], side[4], misc[4], tint[4], ao[4]; } v3d_uni_t;   /* ...and U */
 #define DMAP_PTR_VA 0x00662C08u
 #define STYLE_VA 0x00670684u
 #define FRONT_VA 0x005EC070u                         /* +0x403: the level's number (sub_0045E550) */
@@ -797,16 +798,21 @@ static v3d_face_t *g_faces;
 static size_t g_faces_cap;
 static v3d_vert_t *g_verts;
 static size_t g_verts_cap;
+/* A vertex's info (the shaders' V, gta2_view3d_shaders.metal.h): bits 0-15 the face's, 16-23 its ambient occlusion
+ * marks and, on a marked face only, 24-25 the face's corner the vertex is (0..3); an unmarked face's is as before. */
 static uint32_t face_info(const v3d_face_t *f) {
-    return (uint32_t)f->tile | (uint32_t)(f->light & 3) << 10 | (uint32_t)(f->kind & 7) << 12 | (uint32_t)(f->flat & 1) << 15;
+    return (uint32_t)f->tile | (uint32_t)(f->light & 3) << 10 | (uint32_t)(f->kind & 7) << 12 | (uint32_t)(f->flat & 1) << 15 |
+           (uint32_t)f->ao << 16;
 }
 static v3d_vert_t *put_face(v3d_vert_t *o, const v3d_face_t *f) {
     static const int T[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
     int tri = !memcmp(f->p[3], f->p[2], sizeof f->p[2]);   /* a triangle repeats its last corner */
+    uint32_t info = face_info(f);
     for (int t = 0; t < (tri ? 1 : 2); t++)
         for (int k = 0; k < 3; k++, o++) {
             int i = T[t][k];
-            memcpy(o->p, f->p[i], sizeof o->p), memcpy(o->uv, f->uv[i], sizeof o->uv), o->info = face_info(f);
+            memcpy(o->p, f->p[i], sizeof o->p), memcpy(o->uv, f->uv[i], sizeof o->uv);
+            o->info = f->ao ? info | (uint32_t)i << 24 : info;
         }
     return o;
 }
@@ -917,6 +923,12 @@ static int water_tiles_read(uint8_t out[V3D_TILES], char *src, size_t n) {
     return recs;
 }
 
+/* The ambient occlusion of the map's corners (v3d_face_t.ao), drawn under --ao and Remastered: map_update follows
+ * gta2_present_ao3d each draw, and makes every chunk again when it turns on or off. */
+static int g_ao_marks;                               /* the chunks were made with their marks */
+static float g_ao_strength, g_ao_radius;             /* gta2_present_ao3d's, read by map_update */
+static uint64_t g_ao_marked, g_ao_out;               /* the faces chunk_build made with a mark, and those the rule leaves out */
+
 static int chunk_build(int ci) {
     chunk_t *c = &g_ch[ci];
     int cx = ci % 16, cy = ci / 16;
@@ -929,7 +941,9 @@ static int chunk_build(int ci) {
         g_faces = malloc(sizeof *g_faces * g_faces_cap);
         if (!g_faces) { g_faces_cap = 0; return -1; }
     }
-    n = v3d_chunk_faces_skip(&g_map, cx, cy, skip, sctx, g_faces, n);
+    v3d_ao_t ao = { .on = g_ao_marks };              /* the marks only with a real buffer: they count the faces written */
+    n = v3d_chunk_faces_ao(&g_map, cx, cy, skip, sctx, &ao, g_faces, n);
+    g_ao_marked += ao.marked, g_ao_out += ao.out;
     if (6 * n > g_verts_cap) {
         free(g_verts);
         g_verts_cap = 6 * n + 3 * n;
@@ -963,8 +977,12 @@ static int chunk_build(int ci) {
 }
 
 /* Each draw: the chunks of this draw's share of the tick's round (v3d_sweep_next) whose hash changed made again;
- * the whole map on a new map or level. */
+ * the whole map on a new map or level, or when the corners' ambient occlusion turns on or off. With it on, a changed
+ * chunk's 8 neighbours are made again too (their marks read its blocks); the worst chunk with its neighbours takes
+ * under 0.5 ms in wil, ste and bil (the map test), so they are made in the same draw. */
 static void map_update(void) {
+    gta2_present_ao3d(&g_ao_strength, &g_ao_radius);
+    int ao_want = g_ao_strength > 0;
     uint32_t gmap = MEM32(DMAP_PTR_VA), dmap = gmap ? MEM32(gmap) : 0;   /* [[0x662C08]]: sub_004653C0 takes esi = [ecx], ecx = [0x662C08] */
     int level = MEM8(FRONT_VA + 0x403);
     if (!dmap) { if (g_map_live) map_free(); return; }
@@ -989,6 +1007,7 @@ static void map_update(void) {
         memcpy(g_dmap_key, key, sizeof key);
         g_water_n = water_tiles_read(g_water, g_water_src, sizeof g_water_src);   /* before any chunk_build */
         g_water_faces = g_water_log_tile = 0;
+        g_ao_marked = g_ao_out = 0;
         v3d_sweep_done(&g_sweep, tick);
         nrange = 1, range[0][0] = 0, range[0][1] = NCHUNK;
     }
@@ -1001,6 +1020,15 @@ static void map_update(void) {
             if (g_ch[i].have && g_ch[i].hash == h) continue;
             g_ch[i].hash = h, g_ch[i].have = 1, need[i] = 1, changed++;
         }
+    if (ao_want != g_ao_marks) {                     /* every chunk made again, with its marks or without */
+        g_ao_marks = ao_want, g_ao_marked = g_ao_out = 0;
+        memset(need, 1, sizeof need);
+        if (g_ao_marks)
+            fprintf(stderr, "[3d] ambient occlusion: corners on at %.2f over %.2f blocks\n", g_ao_strength, g_ao_radius);
+        else
+            fprintf(stderr, "[3d] ambient occlusion: corners off\n");
+    }
+    if (g_ao_marks && changed && !all) v3d_chunks_grow(need);   /* before the props: theirs come on top */
     /* the street props (gta2_view3d_props.h): placed anew on a new map or a changed chunk, the option followed; the
      * chunks whose hidden faces that changed are made again too (a lamp's pole can stand in a chunk not changed) */
     int props = gta2_view3d_props_map(&g_map, all ? 2 : changed ? 1 : 0, need);
@@ -1017,9 +1045,10 @@ static void map_update(void) {
     if (all) {
         uint64_t v = 0, w = 0;
         for (int i = 0; i < NCHUNK; i++) v += g_ch[i].nopaque + g_ch[i].none + g_ch[i].nalpha + g_ch[i].nwater, w += g_ch[i].nwater;
-        fprintf(stderr, "[3d] map: rebuilt for %s: %llu faces, %llu triangles in %d chunks (%llu of them water), %.1f ms\n",
-                level_name(name, sizeof name), (unsigned long long)g_map_faces, (unsigned long long)(v / 3), NCHUNK,
-                (unsigned long long)(w / 3), (now_s() - t0) * 1000.0);
+        fprintf(stderr, "[3d] map: rebuilt for %s: %llu faces, %llu triangles in %d chunks (%llu of them water), %.1f ms, "
+                "corners: %llu marked, %llu left out\n", level_name(name, sizeof name), (unsigned long long)g_map_faces,
+                (unsigned long long)(v / 3), NCHUNK, (unsigned long long)(w / 3), (now_s() - t0) * 1000.0,
+                (unsigned long long)g_ao_marked, (unsigned long long)g_ao_out);
         props_level();                               /* GTA2_3D_CHECK=props */
         /* g_anim as a builder sees it: map_update runs before the frame's anim_update (the spec's builder check) */
         static int said_none;
@@ -1418,6 +1447,8 @@ static void uniforms(v3d_uni_t *u, const float vp[16], const float eye[3], int f
      * d3d_metal-present.patch): the same here, from the first texel's centre to the last's. */
     u->misc[0] = 63.0f / 64.0f, u->misc[1] = 0.5f / 64.0f;
     u->misc[2] = v3d_water_phase(now_s()), u->misc[3] = V3D_WATER_TONE;   /* the water's scroll and tone (gta2_view3d_water.h) */
+    if (lit && g_ao_marks && !topdown_on())          /* the corners' ambient occlusion; 0 (none) when unlit or checked */
+        u->ao[0] = g_ao_strength, u->ao[1] = g_ao_radius;
 }
 
 /* The city's draws, into an encoder: the opaque faces, then the flat ones with alpha test, one-sided, then both sides,
