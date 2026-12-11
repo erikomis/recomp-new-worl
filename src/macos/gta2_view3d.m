@@ -3178,7 +3178,9 @@ static void ped_log(void) {
  *    not the driver), and its place and heading.
  *  - A who line once per (remap, set, w238, w240, hp, wpn, car model) for the pool peds within 20 blocks.
  *  - The player's weapon, wanted points (the word ped+0x20A) and the police level [[0x66B7A0]+0x65C], each on a
- *    change; once a level, the drawn peds whose [spr+8] was their [ped+0x168]. */
+ *    change; once a level, the drawn peds whose [spr+8] was their [ped+0x168].
+ *  - Every 5 s of the wall clock while the world runs, an "at HH:MM:SS" line: the local time and the player's
+ *    state (a live session's log, lined up with what the owner did). */
 #define P2_POOL_VA 0x005E5BBCu
 #define P2_MAX 1024
 typedef struct {
@@ -3321,6 +3323,25 @@ static void peds2_log(void) {
         int32_t v = 0;
         if (!guest_read(0x0066B7A0u, &pm, 4) && pm && !guest_read(pm + 0x65C, &v, 4) && v != said_lvl)
             said_lvl = v, fprintf(stderr, "[3d] peds2: tick %u police level %d\n", t16, v);
+    }
+    {   /* every 5 s of the wall clock while the world runs: the local time and the player, to line a live session's
+         * log up with what the owner did (trace.sh live) */
+        static time_t t0, next;
+        time_t now = time(NULL);
+        if (!t0) t0 = now;
+        if (now >= next) {
+            struct tm lt;
+            uint32_t c[0x70 / 4];
+            int have_c = pl->chr && !guest_read(pl->chr, c, sizeof c);
+            uint32_t car = pl->car16C ? pl->car16C : pl->car154;
+            next = now + 5;
+            localtime_r(&now, &lt);
+            fprintf(stderr, "[3d] peds2: at %02d:%02d:%02d (+%lds) tick %u player st %d f %d hp %d pst %d/%d car %08X model %d door %d "
+                            "wpn %d wanted %d flags %08X pos %.2f %.2f %.2f\n",
+                    lt.tm_hour, lt.tm_min, lt.tm_sec, (long)(now - t0), t16, have_c ? (int)c[0x6C / 4] : -1,
+                    have_c ? ((const uint8_t *)c)[0x68] : -1, pl->hp, (int)pl->pst[0], (int)pl->pst[1], car, car_model_of(car), pl->door,
+                    pw_type, pl->wanted, pl->flags, px, py, (float)pl->pos[2] / 16384.0f);
+        }
     }
     uint32_t cars[64];
     int ncars = 0, nlines = 0, over = 0;

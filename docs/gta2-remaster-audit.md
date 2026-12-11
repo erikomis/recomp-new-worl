@@ -4110,8 +4110,13 @@ carro, cada arma, atropelamento, 10 minutos procurado; tabela completa em
   8 lança-chamas, 9 metralhadora com silenciador, 10 pistola dupla; a 7
   não veio com `GODOFGTA`); policiais com tipo 0.
 
+A cada 5 s do relógio, enquanto o mundo roda, uma linha `at HH:MM:SS` com
+a hora local e o estado do jogador (estado, vida, carro, arma, pontos de
+procurado, posição), para alinhar uma sessão ao vivo com o que o dono fez.
+
 **Não alcançado por roteiro** (fica para uma sessão ao vivo do dono, com
-`trace.sh live`): os estados 11 e 17 (eletrocutado: a eletroarma atirou e não
+`trace.sh live`: o menu normal do jogo, o teclado e o controle do dono, uma
+captura a cada 2 s; o roteiro em `work/peds2/ROTEIRO-DONO.txt`): os estados 11 e 17 (eletrocutado: a eletroarma atirou e não
 acertou ninguém), mais de uma estrela de procurado (o jogador morre logo e
 renasce sem armas), portanto SWAT, FBI e exército, e médico e bombeiro (nenhuma
 ambulância nem caminhão de bombeiros veio em 60 a 80 s).
