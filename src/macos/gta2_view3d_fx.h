@@ -18,6 +18,13 @@
  * smoke is see-through (SRCALPHA, INVSRCALPHA); all are drawn far to near
  * among the game's blended sprites, depth tested, not written.
  *
+ * The weapons (gta2_shots3d.h, from the shots trace): the flamethrower's jet
+ * (rel 0x49..0x58) is a GTA III flame, as the fire's; the electro gun's
+ * pieces (0xAF..0xBE) are a streek ribbon along the piece's own axis, in the
+ * colour measured from GTA2's own frame (gta2_view3d_fx_electro_colour), with
+ * a fainter coronastar at its middle. A cache without the shot textures keeps
+ * the electro gun's sprites (and says so once); the jet needs only the flames.
+ *
  * Only what is drawn changes: the game's memory is read, never written.
  */
 #ifndef GTA2_VIEW3D_FX_H
@@ -35,9 +42,19 @@ typedef struct {
     float shade[3];          /* the game's light of it, before the fade */
     float fade;              /* the view's edge fade, 0..1 */
     float d;                 /* its distance from the eye: its place among the blended sprites */
+    uint32_t addr;           /* the sprite's guest address */
+    float axis[3], len, wid; /* g3sh_axis on its corners: corner 0 -> 3, forward (gta2_shots3d.h) */
+    uint32_t tick;           /* the game's world tick, unwrapped (gta2_view3d.m's g_game_n) */
 } v3d_fx_sprite_t;
 
 void gta2_view3d_fx_exit(void);          /* gta2_main.c's exit, as gta2_view3d_cars_exit */
+
+/* The electro gun's colour: the mean (0..1) of the texels that show of GTA2's
+ * own electro frame (g3sh_mean_rgb), over `texels` of them. gta2_view3d.m
+ * calls it once a level, at the level's first electro sprite (again until its
+ * texels are at hand). texels 0: not measured (a level anew forgets the last
+ * one); until a colour is measured the electro gun's sprites stay the game's. */
+void gta2_view3d_fx_electro_colour(const float rgb[3], int texels);
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>

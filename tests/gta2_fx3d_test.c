@@ -28,7 +28,7 @@ static void test_classify_base(void)
         { 0x14, G3FX_EXPLOSION, 0, 17 },  { 0x23, G3FX_EXPLOSION, 15, 17 }, { 0x24, G3FX_EXPLOSION, 16, 17 },
         { 0x29, G3FX_EXPLOSION, 0, 15 },  { 0x37, G3FX_EXPLOSION, 14, 15 },
         { 0x38, G3FX_EXPLOSION, 0, 17 },  { 0x48, G3FX_EXPLOSION, 16, 17 },
-        { 0x49, G3FX_NONE, 0, 0 },
+        { 0x49, G3FX_JET, 0, 16 },
         { 0x5F, G3FX_NONE, 0, 0 },
         { 0x60, G3FX_SMOKE, 0, 15 },      { 0x61, G3FX_SMOKE, 1, 15 },      { 0x6E, G3FX_SMOKE, 14, 15 },
         { 0x6F, G3FX_NONE, 0, 0 },
@@ -54,7 +54,7 @@ static void test_classify_base(void)
     }
     /* phase and len may be NULL */
     CHECK(g3fx_classify(0x94, NULL, NULL) == G3FX_FIRE);
-    CHECK(g3fx_classify(0x50, NULL, NULL) == G3FX_NONE);
+    CHECK(g3fx_classify(0x50, NULL, NULL) == G3FX_JET);
 }
 
 /* Each ring rel is RING (one GTA III explosion per sprite), phase 0..3 of 4,
@@ -68,6 +68,33 @@ static void test_classify_ring(void)
     }
     CHECK(classify(0x24, &phase, &len) == G3FX_EXPLOSION);
     CHECK(classify(0x29, &phase, &len) == G3FX_EXPLOSION);
+}
+
+/* The flamethrower's jet (0x49..0x58) and the electro gun's pieces (0xAF..0xBE): the exact ranges the shots
+ * trace saw (shots-findings 9), the neighbours unchanged. */
+static void test_classify_jet_electro(void)
+{
+    int rel, phase, len;
+    CHECK(classify(0x48, &phase, &len) == G3FX_EXPLOSION);
+    CHECK(classify(0x49, &phase, &len) == G3FX_JET && phase == 0 && len == 16);
+    CHECK(classify(0x58, &phase, &len) == G3FX_JET && phase == 15 && len == 16);
+    CHECK(classify(0x59, &phase, &len) == G3FX_NONE && phase == 0 && len == 0);
+    CHECK(classify(0xAE, &phase, &len) == G3FX_NONE);
+    CHECK(classify(0xAF, &phase, &len) == G3FX_ELECTRO && phase == 0 && len == 16);
+    CHECK(classify(0xBE, &phase, &len) == G3FX_ELECTRO && phase == 15 && len == 16);
+    CHECK(classify(0xBF, &phase, &len) == G3FX_NONE);
+    /* the jet's phase and len over its 16 frames */
+    for (rel = 0x49; rel <= 0x58; rel++) {
+        CHECK(classify(rel, &phase, &len) == G3FX_JET);
+        CHECK(phase == rel - 0x49 && len == 16);
+    }
+    /* what stays GTA2's: the ambient dot, the fire's sparks; the smoke the fire plan's */
+    CHECK(classify(0x10, &phase, &len) == G3FX_NONE && classify(0x00, &phase, &len) == G3FX_NONE);
+    for (rel = 0x03; rel <= 0x11; rel++) CHECK(classify(rel, &phase, &len) == G3FX_NONE);
+    for (rel = 0x61; rel <= 0x6E; rel++) CHECK(classify(rel, &phase, &len) == G3FX_SMOKE && phase == rel - 0x60 && len == 15);
+    /* the classes the caller sets, never the classifier's */
+    for (rel = -1; rel < 0x200; rel++) CHECK(g3fx_classify(rel, NULL, NULL) != G3FX_BULLET);
+    CHECK(G3FX_PED_FLAME == 5 && G3FX_KINDS == 11);
 }
 
 static void test_pool_cap(void)
@@ -158,6 +185,7 @@ int main(void)
 {
     test_classify_base();
     test_classify_ring();
+    test_classify_jet_electro();
     test_pool_cap();
     test_pool_step();
     test_emit_rate();

@@ -92,6 +92,7 @@
 #include "gta2_view3d_corona.h"
 #include "gta2_view3d_cars.h"
 #include "gta2_fx3d.h"
+#include "gta2_shots3d.h"
 #include "gta2_view3d_fx.h"
 #include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
@@ -132,6 +133,7 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  float corner[4][3]; float part[4]; uint16_t over_rect[4]; float over_uv[4][2]; float over_shade[4];
                  uint32_t car; int key; uint8_t roof[3], roof_ok;
                  int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage, car_a9;
+                 uint32_t va;                                             /* the sprite's guest address (g_pend_va) */
                  uint32_t ped, owner; int anim_state, ped_set; int remap; float ped_pos[3];   /* a ped's: see ped_read */
                  uint32_t ped_flags; uint8_t ped_in_car, ped_head_ok; float ped_heading;
                  uint32_t obj; int obj_model, obj_frame;   /* a loose object's: see obj_read */
@@ -297,6 +299,7 @@ static void blend_note(const v3d_sprite_t *s) {
 }
 static void corner_check(const v3d_sprite_t *s, const rvert_t *a, const rvert_t *b, const rvert_t *c);
 static void fire_note_image(int w, int h);
+static void electro_note_image(int rel, const surf_t *t, int x0, int y0, int w, int h);
 static void shots_note_image(int w, int h);
 static void over_note(const v3d_sprite_t *s);
 static int topdown_on(void);
@@ -447,6 +450,7 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
     if (g_nspr == MAX_SPRITES) { g_full = 1, g_ck_skipped++; return; }
     v3d_sprite_t *s = &g_spr[g_nspr];
     *s = g_pend;
+    s->va = g_pend_va;
     if (atlas_put(st, a, b, c, s->atlas_rect, s->uv) != 0) return;
     g_body = g_nspr++, g_body_xy[0] = a->x, g_body_xy[1] = a->y;
     texrect_t r = tex_rect(st->tex, a, b, c);
@@ -454,6 +458,7 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
         opaque_part(st->tex, &r, s->part, s->roof, &s->roof_ok);   /* and its roof colour (a lamp bar's: its lamp's), kept with it */
     else opaque_part(st->tex, &r, s->part, NULL, NULL);
     fire_note_image(r.w, r.h);
+    electro_note_image(s->fx_rel, st->tex, r.x0, r.y0, r.w, r.h);   /* the electro gun's colour, once a level */
     shots_note_image(r.w, r.h);
     float ds = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
     float dt = (b->u - a->u) * (c->v - a->v) - (b->v - a->v) * (c->u - a->u);
@@ -1659,6 +1664,9 @@ static int fx_take(const v3d_sprite_t *s, int i, const float eye[3]) {
     memcpy(f.shade, g_shade0[i], sizeof f.shade);
     f.fade = g_fade[i];
     f.d = hypotf(hypotf(s->pos[0] - eye[0], s->pos[1] - eye[1]), s->pos[2] - eye[2]);
+    f.addr = s->va;
+    g3sh_axis(s->corner, f.axis, &f.len, &f.wid);    /* V3D_FX_AXIS: corner 0 -> 3, forward (-1: len 0, drawn as a square) */
+    f.tick = g_game_n;
     return gta2_view3d_fx_sprite(&f);
 }
 static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], const float eye[3], const v3d_uni_t *u, double game_t) {
@@ -3148,6 +3156,24 @@ static void fx_read(uint32_t spr, uint32_t type, v3d_sprite_t *s) {
 /* GTA2_3D_CHECK=fire: the captured image's size (texels) of the particle just noted, if it is this sprite's. */
 static void fire_note_image(int w, int h) {
     if (fire_on() && g_nfp && g_fp[g_nfp - 1].spr == g_pend_va) g_fp[g_nfp - 1].px[0] = w, g_fp[g_nfp - 1].px[1] = h;
+}
+
+/* The electro gun's colour (gta2_view3d_fx_electro_colour): the mean of the texels that show (g3sh_mean_rgb) of the
+ * level's first electro sprite (rel 0xAF..0xBE) whose texels are at hand, read as arrow_seen reads them (the cache
+ * d3d_raster_prepare made for this draw). A level anew (g_fx_key) forgets the last colour at its first electro sprite,
+ * so another city's frame is never drawn in the last one's colour; until a measure, the effects keep the game's sprite. */
+static void electro_note_image(int rel, const surf_t *t, int x0, int y0, int w, int h) {
+    static uint32_t key[3];
+    static int state;                                /* this level: 0 not tried, 1 tried (texels not at hand), 2 measured */
+    if (g3fx_classify(rel, NULL, NULL) != G3FX_ELECTRO) return;
+    if (memcmp(key, g_fx_key, sizeof key)) memcpy(key, g_fx_key, sizeof key), state = 0;
+    if (state == 2) return;
+    float rgb[3] = { 0, 0, 0 };
+    int n = 0;
+    if (t && t->argb && t->argb_gen == t->gen && t->argb_w == t->w && t->argb_h == t->h && w > 0 && h > 0)
+        n = g3sh_mean_rgb(t->argb, t->keyed, t->w, x0, y0, w, h, rgb);
+    if (n > 0 || state == 0) gta2_view3d_fx_electro_colour(rgb, n);
+    state = n > 0 ? 2 : 1;
 }
 
 /* A second's counts of particle frames, as "rel:count" runs (hex rel). */

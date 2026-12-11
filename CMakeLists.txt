@@ -180,6 +180,7 @@ if(APPLE)
             src/macos/gta2_peds3d_fall.c
             src/macos/gta2_props3d.c
             src/macos/gta2_fx3d.c
+            src/macos/gta2_shots3d.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
@@ -345,6 +346,15 @@ if(APPLE)
             target_link_libraries(gta2_fx3d_test PRIVATE m)
             add_test(NAME gta2_fx3d COMMAND gta2_fx3d_test)
             set_tests_properties(gta2_fx3d PROPERTIES ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
+            # GTA3 shots for GTA2's 3D view: the axis, the ribbon, the mean colour and the textures a kind needs. Pure C,
+            # under ASan/UBSan.
+            add_executable(gta2_shots3d_test tests/gta2_shots3d_test.c src/macos/gta2_shots3d.c)
+            target_include_directories(gta2_shots3d_test PRIVATE src/macos)
+            target_compile_options(gta2_shots3d_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_shots3d_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_shots3d_test PRIVATE m)
+            add_test(NAME gta2_shots3d COMMAND gta2_shots3d_test)
+            set_tests_properties(gta2_shots3d PROPERTIES ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # GTA III people for GTA2's 3D view: the peds cache loader, the tables, the pose and the pool. Pure C, under
             # ASan/UBSan; the fixture cache is written into the build dir first (a fixture test). The real cache in bin/gta3-peds
             # is checked too when the user has converted one there (skipped otherwise).

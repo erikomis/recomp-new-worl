@@ -1,0 +1,63 @@
+/* GTA3 shots for GTA2's 3D view: what is new and testable in drawing GTA2's
+ * weapon particles with GTA III's textures (the flamethrower's jet, the
+ * electro gun's pieces; later the bullet's tracer, the sparks, the puff and
+ * the flash). Pure C: no game data, no drawing, no allocation. Nothing here
+ * is written to the game. The facts are the shots trace's
+ * (.superpowers/sdd/fx2-research/shots-findings.md). */
+#ifndef GTA2_SHOTS3D_H
+#define GTA2_SHOTS3D_H
+
+#include <stdint.h>
+
+/* ---- a sprite's axis --------------------------------------------------- */
+
+/* The axis of a sprite the game draws along its angle, from its four corners
+ * (gta2_view3d.m's v3d_sprite_t corner[]: [[spr+4]+0x0C..] in blocks, corner
+ * 0 the image's top-left, then round). V3D_FX_AXIS (shots-findings 3): the
+ * edge corner 0 -> corner 3 (the image's left edge) is the long side and
+ * points forward along the sprite's angle word, for the flash, the jet, the
+ * bullet and (one life traced only: M) the electro gun's pieces.
+ * axis = that edge as a unit vector in xy, z 0; len its length; wid the
+ * other side's (corner 0 -> corner 1). Returns 0, or -1 when the 0 -> 3 edge
+ * is degenerate (shorter than 1e-6 block): axis is then (1, 0, 0) and len 0
+ * (wid is still the other side's). */
+int g3sh_axis(const float corner[4][3], float axis[3], float *len, float *wid);
+
+/* ---- a ribbon ------------------------------------------------------------- */
+
+/* A strip of the given width from a to b, turned to face the eye as far as it
+ * can: out = a-s, a+s, b+s, b-s with s = normalize((b - a) x (eye - mid)) *
+ * width/2 (mid = (a + b) / 2), so out[0] is the image's top-left, round to
+ * out[3] its bottom-left (the image's v runs from a to b).
+ * Seen end-on or of no length (that cross product under 1e-6, or a = b), it
+ * is a square of side width facing the eye, centred at mid: mid -s -t, mid
+ * +s -t, mid +s +t, mid -s +t with s = right * width/2 and t square to right
+ * and the view (normalize(right x (eye - mid)) * width/2; a fixed axis square
+ * to right when the eye is at mid). Always finite for finite input. */
+void g3sh_ribbon(const float a[3], const float b[3], float width, const float eye[3], const float right[3],
+                 float out[4][3]);
+
+/* ---- a frame's colour ----------------------------------------------------- */
+
+/* The mean colour (0..1) of the texels of the w x h rect at (x0, y0) of an
+ * image of row stride `stride` (argb: 0xAARRGGBB; keyed: nonzero where the
+ * colour key cuts, may be NULL) that show as the atlas copy shows them: not
+ * keyed, alpha at least half (0x80). Returns how many; 0 leaves rgb untouched. */
+int g3sh_mean_rgb(const uint32_t *argb, const uint8_t *keyed, int stride, int x0, int y0, int w, int h, float rgb[3]);
+
+/* ---- the textures ------------------------------------------------------- */
+
+/* The shot textures the cars converter keeps by name in textures.bin, from
+ * particle.txd (tools/gta3_xbox_cars.py SHOT_TEXTURES): all added (BC1) but
+ * bullethitsmoke, see-through (BC3). */
+enum { G3SH_GUNFLASH1, G3SH_GUNFLASH2, G3SH_GUNFLASH3, G3SH_GUNFLASH4, G3SH_STREEK, G3SH_WHITE, G3SH_CORONASTAR, G3SH_SMOKE,
+       G3SH_TEXS };
+extern const char *const g3sh_tex_name[G3SH_TEXS];
+
+/* 1 when a G3FX_* kind (gta2_fx3d.h) can be drawn from these texture indices
+ * (-1 absent): JET always (it uses the fx cache's flame role); ELECTRO needs
+ * STREEK and CORONASTAR; BULLET STREEK; SPARK STREEK and WHITE; FLASH all
+ * four GUNFLASH. Any other kind: 0. */
+int g3sh_have(const int tex[G3SH_TEXS], int kind);
+
+#endif
