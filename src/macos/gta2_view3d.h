@@ -36,6 +36,7 @@ void gta2_view3d_shutdown(void);    /* the process is leaving (hle_on_exit, any 
 void gta2_view3d_pass(void *cmdbuf, void *color);  /* hle_metal_at_target's callback when gta2_view3d_active() (latched per frame): the city */
 int  gta2_view3d_active(void);      /* 1: the 3D pass has work this frame (on at its start, the map and tiles ready): the city or the check */
 int  gta2_view3d_drawn(void);       /* 1: the 3D pass draws the world this frame (on, ready, not the top-down check) */
+const char *v3d_style_name(void);  /* the style the game loaded: "wil", "ste", "bil" (wil.sty, ste.sty, bil.sty, the path at [0x5EC070+0x100]) or NULL */
 struct surf;
 void gta2_view3d_forget(struct surf *s);   /* a texture going away (hle_metal_free_hook): its kept sprite parts go */
 

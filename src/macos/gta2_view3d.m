@@ -769,6 +769,7 @@ static void map_free(void) {
     memset(&g_sweep, 0, sizeof g_sweep);
 }
 
+static void props_level(void);
 static v3d_face_t *g_faces;
 static size_t g_faces_cap;
 static v3d_vert_t *g_verts;
@@ -872,6 +873,7 @@ static void map_update(void) {
         for (int i = 0; i < NCHUNK; i++) v += g_ch[i].nopaque + g_ch[i].none + g_ch[i].nalpha;
         fprintf(stderr, "[3d] map: rebuilt for %s: %llu faces, %llu triangles in %d chunks, %.1f ms\n", level_name(name, sizeof name),
                 (unsigned long long)g_map_faces, (unsigned long long)(v / 3), NCHUNK, (now_s() - t0) * 1000.0);
+        props_level();                               /* GTA2_3D_CHECK=props */
     } else if (rebuilt) {
         fprintf(stderr, "[3d] map: %d chunk%s changed at tick %u, made again in %.2f ms\n", rebuilt, rebuilt == 1 ? "" : "s",
                 tick, (now_s() - t0) * 1000.0);
@@ -3129,6 +3131,151 @@ static void ped_log(void) {
     }
 }
 
+/* ---- the style the game loaded, and GTA2_3D_CHECK=props (the map's furniture, read and logged) ----
+ *
+ * The style's name. The frontend object 0x5EC070 keeps the level's three file
+ * paths, 256 bytes each: +0 the map, +0x100 the style, +0x200 the script
+ * (the setters sub_0045E410, sub_0045E430 and sub_0045E450 copy 0xFF bytes to
+ * +0, +0x100 and +0x200; the getters sub_0045E4E0 and sub_0045E4F0 return +0
+ * and +0x100). The level's load takes the style from there: 0x0045B4A4 calls
+ * sub_0045E4F0 and 0x0045B4B0 hands that path to sub_004C0820 with ecx =
+ * [0x670684], the style object; 0x0045B4BA..0x0045B4C6 do the same with the
+ * map path and sub_00464990. The path is "data\<name>.sty" (the default at
+ * 0x5738A0 is "data\style.sty"). So the name is the file the game opened, not
+ * a guess from its contents: "wil", "ste" or "bil" for wil.sty, ste.sty and
+ * bil.sty, any case, the multiplayer and bonus maps that use them included;
+ * NULL for any other style, or when it cannot be read. One checked read. */
+#define FRONT_STY_OFF 0x100u
+const char *v3d_style_name(void) {
+    char p[256];
+    if (guest_read(FRONT_VA + FRONT_STY_OFF, p, sizeof p)) return NULL;
+    p[sizeof p - 1] = 0;
+    const char *b = p;
+    for (const char *q = p; *q; q++)
+        if (*q == '\\' || *q == '/' || *q == ':') b = q + 1;
+    static const char *names[] = { "wil", "ste", "bil" };
+    for (int i = 0; i < 3; i++)
+        if (!strncasecmp(b, names[i], 3) && !strcasecmp(b + 3, ".sty")) return names[i];
+    return NULL;
+}
+
+/* GTA2_3D_CHECK=props: a read-only log, for the street props of mode B.
+ *  - Once per level, at the map's rebuild (map_update): the style's name and
+ *    its path, then the map's floating lids by tile, commonest first. A
+ *    floating lid is a block above its column's ground (the first block from
+ *    the bottom with a lid and ground type 1..3) whose four sides are tile 0,
+ *    with a lid, slope 0 and ground type 0 (air): the same rule as the
+ *    research's census (.superpowers/sdd/objects-research/gta2-objects.md
+ *    2.3). The block layout is v3d_dmap_t's.
+ *  - Every 1 s, at the first sprite drawn after the second is up: that frame's
+ *    each type 4 or 5 sprite (code and map objects; the game's own
+ *    IsObjectSprite, sub_0040FE80, is type 4, 5 or 1, and GetObject,
+ *    sub_0040FEC0, returns [spr+8] for those). Type 8 (particles) is never
+ *    read as an object. Per sprite: obj = [spr+8], the model [obj+0x18]
+ *    (sub_00483990 writes it), its info [obj+8] and that info's kind
+ *    [info+0x24] (the check: equal to the model), [obj+4] (the check: the
+ *    sprite itself), and the animation sub-object [obj+0x0C]: its byte +7 is
+ *    the frame within the model (sub_00485FD0 steps it, 0x00485FFA..
+ *    0x00486011, and wraps it at the byte [info+0x6C], the frame count), its
+ *    byte +6 the ticks within that frame (wrapped at the signed byte
+ *    [info+0x64]), its word +4 the loops left (at 0 sub_00485FD0 calls
+ *    SetKind, sub_00485760, with [info+0x3C], 0x0048604D..0x00486051); the
+ *    sprite's frame is [info+0x1E] + the byte +7 (0x0048602B..0x00486038).
+ *    Also [spr+0x22], the sprite's frame, and its place and heading.
+ *  - At once, each change of a drawn object's model, and of a map object's
+ *    (type 5) animation frame (up to PROPS_TRACK objects followed by
+ *    address): the falling states (a cone's 3 -> 155 -> 53) last under a
+ *    second. A code object's frame (the spinning collectables) is not followed.
+ * Everything through guest_read (a page not mapped is not read); nothing is written. */
+static int props_check_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "props");
+    return on;
+}
+#define PROPS_TRACK 256                              /* a power of two */
+static struct { uint32_t obj, model; int frame; } g_props_tk[PROPS_TRACK];
+static uint32_t g_props_t;                           /* the last per-second log (hle_ticks_ms) */
+static uint64_t g_props_frame = UINT64_MAX;          /* the frame (g_ck_frames) that logs every object */
+static void props_level(void) {
+    if (!props_check_on() || !g_map_live) return;
+    memset(g_props_tk, 0, sizeof g_props_tk);       /* a level anew: the objects' addresses mean other objects */
+    char lname[64], path[256];
+    if (guest_read(FRONT_VA + FRONT_STY_OFF, path, sizeof path)) path[0] = 0;
+    path[sizeof path - 1] = 0;
+    for (char *c = path; *c; c++)
+        if (*c < 0x20 || *c >= 0x7F) { *c = 0; break; }
+    const char *st = v3d_style_name();
+    static uint32_t count[1024];
+    memset(count, 0, sizeof count);
+    uint32_t total = 0;
+    for (int y = 0; y < 256; y++)
+        for (int x = 0; x < 256; x++) {
+            int ground = -1;
+            for (int z = 0; z < 8; z++) {
+                const uint8_t *b = v3d_block(&g_map, x, y, z);
+                if (!b) continue;
+                uint16_t lid = (uint16_t)(b[8] | b[9] << 8) & 0x3FF;
+                if (ground < 0) {
+                    if (lid && (b[11] & 3)) ground = z;
+                    continue;
+                }
+                int sides = 0;
+                for (int k = 0; k < 4; k++) sides |= (b[2 * k] | b[2 * k + 1] << 8) & 0x3FF;
+                if (lid && !sides && b[11] == 0) count[lid]++, total++;   /* slope 0 (b[11] >> 2) and ground type 0 (b[11] & 3) */
+            }
+        }
+    fprintf(stderr, "[3d] props: %s: style %s (\"%s\" at 0x%08X), %u floating lids\n", level_name(lname, sizeof lname),
+            st ? st : "unknown", path, FRONT_VA + FRONT_STY_OFF, total);
+    char line[512];
+    int len = 0, shown = 0;
+    for (;;) {                                       /* commonest first, 12 a line */
+        uint32_t best = 0;
+        int bt = -1;
+        for (int t = 0; t < 1024; t++)
+            if (count[t] > best) best = count[t], bt = t;
+        if (bt < 0) break;
+        len += snprintf(line + len, sizeof line - (size_t)len, " %d:%u", bt, best);
+        count[bt] = 0;
+        if (++shown % 12 == 0) fprintf(stderr, "[3d] props: %s lids by tile:%s\n", st ? st : "unknown", line), len = 0;
+    }
+    if (len) fprintf(stderr, "[3d] props: %s lids by tile:%s\n", st ? st : "unknown", line);
+}
+static void props_note(uint32_t spr, uint32_t type, const v3d_sprite_t *s) {
+    if (!props_check_on() || (type != 4 && type != 5)) return;
+    uint32_t now = hle_ticks_ms();
+    if (g_props_frame != g_ck_frames && (!g_props_t || now - g_props_t >= 1000)) g_props_t = now, g_props_frame = g_ck_frames;
+    uint32_t obj = 0, ospr = 0, model = 0, info = 0, anim = 0, ikind = 0;
+    uint16_t sfr = 0, ifirst = 0, loops = 0;
+    uint8_t a6 = 0, a7 = 0, icount = 0;
+    int8_t idelay = 0;
+    int ok = !guest_read(spr + 8, &obj, 4) && obj && !guest_read(obj + 4, &ospr, 4) && !guest_read(obj + 8, &info, 4) &&
+             !guest_read(obj + 0x0C, &anim, 4) && !guest_read(obj + 0x18, &model, 4);
+    guest_read(spr + 0x22, &sfr, 2);
+    int iok = ok && info && !guest_read(info + 0x24, &ikind, 4) && !guest_read(info + 0x1E, &ifirst, 2) &&
+              !guest_read(info + 0x6C, &icount, 1) && !guest_read(info + 0x64, &idelay, 1);
+    int aok = ok && anim && !guest_read(anim + 4, &loops, 2) && !guest_read(anim + 6, &a6, 1) && !guest_read(anim + 7, &a7, 1);
+    char what[200];
+    if (!ok) snprintf(what, sizeof what, "obj %08X not read", obj);
+    else
+        snprintf(what, sizeof what, "obj %08X model %u (info %08X kind %u%s, owner %s) anim %08X frame %d/%d tick %d/%d loops %d first %d",
+                 obj, model, info, ikind, !iok ? " not read" : ikind == model ? "" : " DIFFERS", ospr == spr ? "ok" : "DIFFERS", anim,
+                 aok ? a7 : -1, iok ? icount : -1, aok ? a6 : -1, iok ? idelay : -1, aok ? loops : -1, iok ? ifirst : -1);
+    if (g_props_frame == g_ck_frames)
+        fprintf(stderr, "[3d] props: obj tick %u spr %08X type %u frame %u %s at %.3f,%.3f,%.3f heading %.1f\n", MEM16(TICK_VA), spr, type,
+                sfr, what, s->pos[0], s->pos[1], s->pos[2], s->heading);
+    if (!ok) return;
+    uint32_t h = (obj >> 3) * 2654435761u >> 24, k = 0;
+    while (k < PROPS_TRACK && g_props_tk[h].obj && g_props_tk[h].obj != obj) h = (h + 1) & (PROPS_TRACK - 1), k++;
+    if (k == PROPS_TRACK) return;                    /* full: no change followed */
+    int fr = aok && type == 5 ? a7 : -1;              /* a map object's frame; a code object's spin is not followed */
+    if (g_props_tk[h].obj == obj && g_props_tk[h].model == model && g_props_tk[h].frame == fr) return;
+    if (g_props_tk[h].obj == obj)
+        fprintf(stderr, "[3d] props: change tick %u obj %08X model %u frame %d -> model %u frame %d (spr %08X type %u frame %u %s at %.3f,%.3f,%.3f heading %.1f)\n",
+                MEM16(TICK_VA), obj, g_props_tk[h].model, g_props_tk[h].frame, model, fr, spr, type, sfr, what, s->pos[0], s->pos[1], s->pos[2],
+                s->heading);
+    g_props_tk[h].obj = obj, g_props_tk[h].model = model, g_props_tk[h].frame = fr;
+}
+
 void gta2_view3d_sprite(uint32_t spr) {
     if (!g_phase) return;
     sprite_done();
@@ -3141,6 +3288,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));
     g_pend.kind = kind_of_type(type);
     fx_read(spr, type, &g_pend);                     /* the fire's fields (reads only) */
+    props_note(spr, type, &g_pend);                  /* GTA2_3D_CHECK=props (reads only) */
     g_pend_va = spr;
     target_note(spr, type, g_pend.pos, g_pend.heading);
     g_pend_tex = g_over_tex = NULL, g_body = -1;

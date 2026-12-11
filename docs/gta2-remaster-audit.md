@@ -3864,3 +3864,79 @@ estão conferidas pela tabela e pelos testes de unidade, não vistas em jogo;
 os tamanhos, alfas e velocidades da fumaça e do fogo foram ajustados a olho
 contra as capturas (`src/macos/gta2_fx3d.h`), sem referência do GTA III ao
 lado. (`work/f6/`, evidência local, não versionada.)
+
+## Vista 3D com objetos do GTA III: a mobília do mapa, lida e registrada (11 de dezembro de 2026)
+
+**O estilo carregado.** `v3d_style_name()` (`src/macos/gta2_view3d.m`) devolve
+"wil", "ste" ou "bil" pelo arquivo de estilo que o jogo abriu, não por um
+hash. O objeto do frontend em 0x5EC070 guarda três caminhos de 256 bytes:
++0 o mapa, +0x100 o estilo, +0x200 o script (`sub_0045E410`,
+`sub_0045E430`, `sub_0045E450` os copiam; `sub_0045E4F0` devolve +0x100).
+A carga do nível pega o estilo dali: 0x0045B4A4 chama `sub_0045E4F0` e
+0x0045B4B0 passa o caminho a `sub_004C0820` com ecx = [0x670684]. Uma
+leitura conferida (`guest_read`); qualquer outro estilo dá NULL.
+
+**`GTA2_3D_CHECK=props`.** Só lê, e só com a variável:
+- uma vez por nível, na reconstrução do mapa: o estilo, o caminho, e as
+  tampas flutuantes por ladrilho (bloco acima do chão da coluna, quatro
+  lados 0, com tampa, rampa 0, tipo de chão 0);
+- a cada 1 s, cada sprite de tipo 4 ou 5 desenhado: `obj = [spr+8]`, o
+  modelo `[obj+0x18]`, `[obj+0x0C]` (a animação: byte +7 o quadro, +6 os
+  ticks no quadro, palavra +4 as voltas que faltam), `[info+0x24]` igual ao
+  modelo, `[obj+4]` igual ao sprite, o quadro `[spr+0x22]`, o lugar e a
+  direção. O tipo 8 (partícula) nunca é lido como objeto;
+- na hora, cada troca de modelo de um objeto desenhado, e cada troca de
+  quadro de um objeto de mapa (tipo 5).
+
+**Medido** (`work/o3/`, evidência local, não versionada; wil, ste e bil com
+a vista 3D). O estilo saiu `data\wil.sty`, `data\ste.sty`, `data\bil.sty`; as
+tampas flutuantes lidas da memória (2465, 5700, 4205) e a lista por ladrilho
+batem com a contagem feita no arquivo `.gmp`. Nenhuma leitura de objeto
+falhou nem divergiu.
+
+**O que as imagens dos ladrilhos mostram (corrige o plano).**
+- Os ladrilhos que o plano tinha como postes de ste (55, 891, 892) e de bil
+  (830, 886) são fios aéreos, não postes.
+- Os postes de ste e bil são ste 96 e 98 e bil 576, 578 e 895. wil tem um
+  terceiro, 750 (luminária de braço em poste alto no canteiro central),
+  além de 203 e 737.
+- wil 203 e 737 são luminárias de parede: o braço sai da borda de cima do
+  ladrilho e entra na parede de um prédio (818 de 820 e 301 de 301). O par
+  espelhado de 203 é uma luminária só: a carcaça atravessa a borda comum.
+- Nenhum lado "flat" embaixo de um ladrilho de poste é o poste do GTA 2:
+  o 194 de wil é uma grade (sob 14 de 820); o 832 de bil e o 990 e o 112 de
+  ste ficam sob fios (tábuas, uma moldura, uma treliça). O poste do GTA 2
+  existe, como dois lados flat em X, mas na coluna vizinha, do outro lado da
+  borda em que o braço termina: wil 757, ste 97, bil 577. Em ste e bil um
+  poste desses carrega uma luminária de cada lado; o resto das 96 de ste
+  pendura de pórticos de placa sobre a rua.
+- As copas: uma por cidade, wil 856, ste 526, bil 219.
+
+**O semáforo.** Não é ladrilho nem ladrilho animado (as animações do ANIM
+são janelas, placas e pisca-piscas). É um par de objetos de código, criado
+por `sub_004C3C70` nos cruzamentos: o tipo 0xAA (170, a caixa, quadro 548) e
+o 0xFF (255, a barra de luz, quadros 549, 550, 551: vermelho, verde,
+amarelo), por `sub_004852E0` em 0x004C3D61/0x004C3DE2 e mais três vezes. A
+cor é posta pelo código, não pela animação do objeto. Visto em jogo em wil
+em (144, 148), (141, 152) e (147, 152), e em ste e bil.
+
+**O cone.** Conferido em jogo em ste, nos cones do MOBJ em (50..52; 145,81). Andando
+até eles pelo caminho lido em `ste.gmp`, o jogador derruba o cone em
+51,047: o modelo vai de 3 para 155 no tick 1490 (quadro do sprite 29) e de
+155 para 53 no tick 1506 (quadro 31, deitado), no mesmo objeto, depois de
+deslizar 1,16 bloco. Numa segunda execução, com o código de nome GODOFGTA e
+tiros, os quatro cones fizeram 3 → 155 → 53, e um cone deitado atingido de
+novo fez 53 → 155 → 53. O estado 155 durou de 10 a 38 ticks. Nenhuma
+leitura falhou ou divergiu.
+
+**Não há fração de queda num campo.** Em 155 o quadro da animação
+(`[[obj+0x0C]+7]`) gira 0, 1, 2, um por tick, com a palavra de voltas `+4` em
+0xFFFF, então `sub_00485FD0` nunca encerra a queda por ali. Quem troca 155
+por 53 é o passo de movimento `sub_00487A30`, quando a palavra
+`[[obj+0x10]+0x28]` chega a 0 (0x00487B49..0x00487BAA); essa contagem pula
+alguns ticks, e por isso a duração varia. O quadro do sprite diz o estado (28
+em pé, 29..31 tombando, 31 deitado), não quanto falta.
+
+Os pontos de lâmpada e de poste de cada ladrilho, com as imagens, estão
+nas notas da tarefa (`.superpowers/sdd/2026-12-11-gta2-3d-props-gta3/task-3-findings.md`,
+fora do repositório versionado).
