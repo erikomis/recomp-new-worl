@@ -7,7 +7,7 @@ Estado: abordagem aprovada pelo dono em 11 de dezembro de 2026 ("pode ser esse f
 - antes de cada parte, uma rodada no jogo confirma o que ainda é suposição;
 - o que puder correr em paralelo, corre em paralelo.
 
-Este documento ainda espera a aprovação do dono. Em 11 de dezembro de 2026 o dono escolheu: estado sem nome → última pose 3D conhecida; motorista do lado oposto ao volante → desliza com `CAR_shuffle`.
+Documento aprovado pelo dono em 11 de dezembro de 2026 ("pode ser assim"). Em 11 de dezembro de 2026 o dono escolheu: estado sem nome → última pose 3D conhecida; motorista do lado oposto ao volante → desliza com `CAR_shuffle`.
 
 ## Intenção
 
