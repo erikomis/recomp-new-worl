@@ -3940,3 +3940,68 @@ em pé, 29..31 tombando, 31 deitado), não quanto falta.
 Os pontos de lâmpada e de poste de cada ladrilho, com as imagens, estão
 nas notas da tarefa (`.superpowers/sdd/2026-12-11-gta2-3d-props-gta3/task-3-findings.md`,
 fora do repositório versionado).
+
+## Vista 3D com as sombras do GTA III: medido e escrito (2026-12-11)
+
+**O que mudou.** Com "3D effects" em `gta3` (`[game] fx3d=gta3`), cada carro
+desenhado com modelo do GTA III ganha a mancha macia `shad_car` do próprio
+GTA III embaixo, e cada pessoa desenhada com modelo ganha `shad_ped` reta
+embaixo dos pés. Sai o retângulo preto duro (alfa 0,35 sobre a pegada do
+sprite do GTA 2, mais 0,08 bloco) que a vista 3D desenhava embaixo de todo
+carro desde as caixas do modo A. **A pasta de carros precisa ser convertida
+de novo:** `tools/gta3_xbox_cars.py convert` agora grava também `shad_car` e
+`shad_ped` (de `models/particle.txd`, pelo nome; o formato não muda). Uma
+pasta antiga não tem as duas: o jogo escreve uma vez `[3d] cars: convert
+again for GTA III shadows` e o retângulo de hoje fica.
+
+**Como foi medido.**
+- A margem do carro: em `shad_car` (32x32) o alfa é pelo menos metade do pico
+  de 1 a 29 de 32 na largura e de 1 a 28 na altura, 0,89 do quadrado. O
+  quadrado é o meio-tamanho do corpo (caixa do modelo vezes a escala do
+  ajuste) sobre 0,89, mais 0,04 bloco da borda macia: `V3D_SHADOW_CAR_MARGIN`
+  0,07 bloco. Um recorte 6x de uma van mostrou a borda 1 a 2 pixels além do
+  corpo, sem degrau duro; o valor ficou.
+- A pessoa: os 79 modelos têm 0,73 unidade do GTA III de largura na mediana
+  (pose de bind, braços abertos), 0,138 bloco a 0,1888 bloco por unidade;
+  em `shad_ped` o alfa é pelo menos metade do pico em 0,7 do quadrado:
+  0,138 / 0,7 = 0,197, `V3D_SHADOW_PED` 0,20 bloco.
+- Força: 150/255 (o `Shdw` do meio-dia do `timecyc.dat`) vezes o alfa da
+  textura, vezes o fade do sprite, vezes a névoa da vista 3D.
+
+**Sustentado.**
+- Repetições: caminhada (1037 ticks), direção (1483) e fogo (1661 e 1712)
+  com 0 ticks diferentes do 3D desligado, em `gta3` (com F9, "3D effects" e
+  "3D cars" alternados) e em `sprites`.
+- `leaks`: 419 vazamentos, 20048 bytes, igual ao programa instalado sem as
+  sombras.
+- Pasta antiga (`fire-v2-cache`): o retângulo fica e a linha aparece uma vez.
+- "3D effects" desligado e ligado no meio do jogo: com `sprites` só o
+  retângulo (e nenhuma sombra de pessoa), com `gta3` só a mancha; nunca as
+  duas juntas (capturas em `work/s1/toggle/`).
+- Taxa, `--fps 120`, média (janela mais baixa de 5 s), três execuções por
+  opção alternando a ordem, primeira janela descartada (`work/s1/fps.sh`):
+
+  | Cidade | Resolução | gta3 | sprites |
+  |---|---|---|---|
+  | wil, direção | 1080p | 94,8 (69,8) / 87,2 (76,6) / 90,7 (82,6) | 104,4 (80,2) / 93,4 (79,6) / 108,9 (89,8) |
+  | wil, direção | 4K | 78,6 (62,8) / 83,2 (64,6) / 93,6 (85,8) | 86,2 (64,8) / 101,5 (88,2) / 94,9 (88,4) |
+  | ste | 1080p | 109,7 (106,6) / 112,9 (93,6) / 116,5 (106,8) | 102,8 (78,2) / 113,1 (94,8) / 103,2 (80,6) |
+  | ste | 4K | 93,0 (73,2) / 103,0 (80,8) / 90,8 (66,8) | 82,6 (72,2) / 117,8 (116,4) / 77,0 (73,4) |
+
+  **Ressalva:** as execuções foram ruidosas (máquina compartilhada, carga
+  média cerca de 3,5; a direção de wil a 1080p deu 87 a 109 onde sessões
+  anteriores deram 115). A variação entre execuções da mesma opção (até 40
+  quadros por segundo a 4K em ste) é do tamanho da diferença entre as
+  opções, e a diferença vai nos dois sentidos (ste a favor das sombras, wil
+  a favor do retângulo em 4 a 14 nas médias). Não dá para afirmar nem
+  descartar um custo; o trabalho de GPU são 30 a 60 quadrados com textura
+  por quadro. Não medido com a máquina ociosa, a 60 fps nem a 1440p.
+
+**Limites, como escritos em docs/macos.md:** sem sombra de prédios; sem
+deslocamento por sol (a sombra fica reta embaixo, o GTA 2 não tem sol e a do
+GTA III inclina para longe do dele); força fixa do meio-dia (sem noite nem
+tempo, o GTA 2 não tem relógio); nada para objetos de rua, postes ou peças
+voando; uma pessoa jogada ou caindo só tem sombra enquanto é modelo; carro
+em rampa ou em salto só coberto por teste de unidade, sem captura (nenhum foi
+alcançado); margem e tamanho da pessoa ajustados a olho contra as capturas.
+(`work/s1/`, evidência local, não versionada.)

@@ -1454,6 +1454,69 @@ this repository or its builds.
 - The 3D view's night, lights and the rest of mode B are not done for the
   people.
 
+**GTA III's shadows under cars and people** (`gta2_view3d_shadow.{c,h,m}`).
+With "3D effects" on `gta3` (`[game] fx3d=gta3`), a car drawn as a GTA III
+model gets GTA III's own soft `shad_car` texture under it, and a person drawn
+as a GTA III model gets `shad_ped` straight under the feet, in place of the
+hard black rectangle the 3D view drew under every car since mode A's boxes.
+- **The cars' cache must be converted again.** `tools/gta3_xbox_cars.py
+  convert` now also stores `shad_car` and `shad_ped` (from
+  `models/particle.txd`, by name; the cache's format does not change). A cache
+  made before has neither: the game logs `[3d] cars: convert again for GTA III
+  shadows` once and keeps today's rectangle, nothing is lost.
+- **Where they lie.** A car's quad is its model's box (bounding box times the
+  fit scale) plus `V3D_SHADOW_CAR_MARGIN` (0.07 block: shad_car is at least
+  half opaque across 0.89 of its quad, so the quad is the body over 0.89 plus
+  0.04 block of the soft rim), turned with the car. A person's is a square
+  of `V3D_SHADOW_PED` (0.20 block: the 79 ped models are 0.73 GTA III units
+  wide at the median, 0.138 block, over the 0.7 of shad_ped that is at least
+  half opaque). Each corner is put on the map's ground at its own x, y
+  (`v3d_ground_z`) plus 0.01, so the quad follows a ramp and a kerb; it is
+  drawn depth tested and not written, after the opaque models, with the
+  texture's alpha times 150/255 times the sprite's fade times the city's fog.
+- **A car in the air** keeps its shadow on the ground under it; with no ground
+  within two levels below there is none (and no rectangle: a model car never
+  has both).
+- **Unchanged:** `fx3d=sprites`, a car drawn as a box (`cars3d=boxes`), a
+  person who is a sprite, a missing map or a cache without the textures keep
+  today's drawing; toggling "3D effects" mid-game switches between the two
+  (checked with captures, never both together). The logic is untouched: walk
+  (1037 ticks), drive (1483) and fire (1661 and 1712) differ in 0 ticks from
+  the 3D-off runs for `gta3` and `sprites`; `leaks` 419 blocks / 20048 bytes,
+  the same as the build without them.
+- **The rate.** `--fps 120`, frames a second, mean (lowest 5 s window), `fx3d=gta3`
+  (shadows) against `sprites` (rectangle), both with `cars3d=gta3` and
+  `peds3d=gta3`, three runs each alternating the order, the first window left
+  out (`work/s1/fps.sh`, local evidence, not committed; wil is
+  `classic-driving`'s drive, ste `city-ste`'s walk):
+
+  | City | Res | gta3, runs 1 / 2 / 3 | sprites, runs 1 / 2 / 3 |
+  |---|---|---|---|
+  | wil drive | 1080p | 94.8 (69.8) / 87.2 (76.6) / 90.7 (82.6) | 104.4 (80.2) / 93.4 (79.6) / 108.9 (89.8) |
+  | wil drive | 4K | 78.6 (62.8) / 83.2 (64.6) / 93.6 (85.8) | 86.2 (64.8) / 101.5 (88.2) / 94.9 (88.4) |
+  | ste | 1080p | 109.7 (106.6) / 112.9 (93.6) / 116.5 (106.8) | 102.8 (78.2) / 113.1 (94.8) / 103.2 (80.6) |
+  | ste | 4K | 93.0 (73.2) / 103.0 (80.8) / 90.8 (66.8) | 82.6 (72.2) / 117.8 (116.4) / 77.0 (73.4) |
+
+  These runs were noisy: the machine was shared (load average about 3.5) and
+  wil's 1080p drive read 87-109 where earlier sessions read 115, so the table
+  is not comparable to the older ones. Within it the spread between runs of
+  one option (up to 40 frames a second at 4K in ste) is as large as the gap
+  between options and the gap goes both ways (ste favours the shadows, wil
+  the rectangle by 4 to 14 on the means), so no cost of the shadows can be
+  claimed or ruled out from these runs: their GPU work is 30 to 60 small
+  textured quads a frame. Not measured with an idle machine, at 60 fps or at
+  1440p.
+- **Limits.** No shadows of buildings (nothing falls on the streets), no sun
+  offset (a car's and a person's shadow lie straight under them: GTA2 has no
+  sun, and GTA III's ped shadow leans away from its sun), a fixed strength
+  (GTA III's midday 150/255: no night or weather change, GTA2 has no clock),
+  no shadows for street objects, lamp posts or flying parts, a person thrown
+  or falling has one only while drawn as a model (the thrown states are
+  sprites), and a car on a slope or in a jump was covered by unit tests but
+  not captured (none was reached). The margin and the person's size were fitted by eye
+  against captures (a van's rim showed 1-2 pixels past the body), with no
+  GTA III picture beside them.
+
 **Known limits.**
 - People stand upright as flat cards showing their top-down art (a walking
   sprite seen from above), facing the camera; there is nothing else to
