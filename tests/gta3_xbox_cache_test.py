@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests"))
-from gta3_xbox import cache, rw, txd, xdvdfs  # noqa: E402
+from gta3_xbox import cache, derive, rw, txd, xdvdfs  # noqa: E402
 import gta3_xbox_cars as cars  # noqa: E402
 import gta3_xbox_disc_test as disct  # noqa: E402  (the synthetic XDVDFS and Xbox container builders)
 import gta3_xbox_rw_test as rwt  # noqa: E402  (the RenderWare chunk builders)
@@ -85,13 +85,13 @@ def img_archive(entries):
     return d, data
 
 
-def geometry(positions, tris, mats):
-    """A plain (not native) geometry: normals +z, uv from x and y, no prelight.
+def geometry(positions, tris, mats, uvs=None):
+    """A plain (not native) geometry: normals +z, uv from x and y (or uvs), no prelight.
     tris: (a, b, c, material)."""
     flags = rw.GEO_POSITIONS | rw.GEO_TEXTURED | rw.GEO_NORMALS | rw.GEO_LIGHT | rw.GEO_MODULATE
     n = len(positions)
     body = struct.pack("<IIII", flags | 1 << 16, len(tris), n, 1)
-    body += b"".join(struct.pack("<2f", p[0], p[1]) for p in positions)
+    body += b"".join(struct.pack("<2f", *(uvs[i] if uvs else positions[i][:2])) for i in range(n))
     body += b"".join(struct.pack("<4H", b, a, m, c) for a, b, c, m in tris)
     body += struct.pack("<4fII", 0, 0, 0, 9, 1, 1)
     body += b"".join(struct.pack("<3f", *p) for p in positions)
@@ -153,6 +153,22 @@ def testcar_dff():
     return rwt.clump(frames, [body, bonnet, far], [(1, 0), (3, 1), (4, 2), (5, 2), (6, 2)])
 
 
+def ring_tube_dff():
+    """A square tube of rings every 1.0 in y from -4 to 4 (length 8), whose uv repeats every 2: period 2."""
+    corners = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+    pos, uvs, tris = [], [], []
+    for r in range(9):
+        for i, (x, z) in enumerate(corners):
+            pos.append((x, r - 4.0, z))
+            uvs.append((i / 4.0, float(r % 2)))
+    for r in range(8):
+        for i in range(4):
+            a, b = r * 4 + i, r * 4 + (i + 1) % 4
+            tris += [(a, b, b + 4, 0), (a, b + 4, a + 4, 0)]
+    body = geometry(pos, tris, [rwt.material((200, 200, 200, 255), "bodytex")], uvs)
+    return rwt.clump([frame("testtrain", -1), frame("chassis_hi", 0)], [body], [(1, 0)])
+
+
 def wheels_dff():
     frames = [frame("Group01", -1), frame("wheel_test", 0, pos=(5, 0, 0)),
               frame("wheel_test_l0", 1, pos=(0.01, 0, 0)), frame("wheel_test_l1", 1)]
@@ -204,11 +220,12 @@ def weapons_dff():
 
 
 def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", "coronastar", "shad_car", "shad_ped", "water_old"),
-                   weapons=True, misc=True):
+                   weapons=True, misc=True, train=False):
     """The hand-built disc. extra_cars: more ide car lines; damaged: a model
     whose .dff in the archive overruns its clump; particle: the textures of
     models/particle.txd (None: no such file); weapons: models/Generic/weapons.dff;
-    misc: models/misc.txd, the weapons' textures."""
+    misc: models/misc.txd, the weapons' textures; train: an IDE entry
+    of type train, testtrain, with a ring-tube model."""
     entries = [("testcar.dff", disct.xbox_entry(testcar_dff())),
                ("testcar.txd", tex_dict([("bodytex", "bc1"), ("unused", "bc1")])),
                ("wheels.txd", tex_dict([("wheeltex", "bc1")]))]
@@ -217,8 +234,11 @@ def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", 
         if name == damaged:
             dff = dff[:len(dff) // 2]
         entries += [(name + ".dff", dff), (name + ".txd", tex_dict([("bodytex", "bc1")]))]
+    if train:
+        entries += [("testtrain.dff", ring_tube_dff()), ("testtrain.txd", tex_dict([("bodytex", "bc1")]))]
     d, data = img_archive(entries)
-    extra = "".join("93,\t%s, %s, car, TESTCAR, X, ignore, 1, 7, 0, 160, 0.7\n" % (n, n) for n in extra_cars)
+    extra = "95,\ttesttrain, testtrain, train, TRAIN, X, ignore, 1, 7, 0\n" if train else ""
+    extra += "".join("93,\t%s, %s, car, TESTCAR, X, ignore, 1, 7, 0, 160, 0.7\n" % (n, n) for n in extra_cars)
     files = {} if particle is None else {"models/particle.txd": tex_dict([(n, "bc1") for n in particle])}
     if weapons:
         files["models/Generic/weapons.dff"] = weapons_dff()
@@ -512,6 +532,9 @@ class Convert(unittest.TestCase):
                                    "water: water_old from particle.txd\n"
                                    "people points: frontseat 1, backseat 0, doors lf 1 rf 1 lr 0 rr 0\n"
                                    "weapons: testgun from weapons.dff\n"
+                                   "derived: none; not written: train_s (no model train), "
+                                   "train_flat (no model train_s), linerun_cab (no model linerun), "
+                                   "linerun_box (no model linerun)\n"
                                    "textures not found (drawn untextured): testcar: missingtex\n")
         self.assertEqual(sorted(p.name for p in out.iterdir()),
                          ["index.txt", "testcar.g3m", "textures.bin", "weapon_testgun.g3m",
@@ -611,6 +634,49 @@ class Convert(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertFalse(old.exists())
         self.assertEqual(cache.read(out).cars, [("testcar", "testcar.g3m")])
+
+    def test_synthetic_derived(self):
+        iso = self.dir / "s.iso"
+        synthetic_disc(iso, train=True)
+        lst = self.dir / "derived.txt"
+        lst.write_text("testtrain_s testtrain periods:-3,3,4,3.5,5\n"
+                       "testtrain_x testtrain periods:-3,3,4,7.5,9\n"
+                       "testtrain_c testtrain close:-1,1\n"
+                       "testtrain_f testtrain_c erase:-inf,inf,-inf,inf,0,inf\n")
+        out = self.dir / "cars"
+        r = run_tool("convert", iso, out, "--derived", lst)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        derived = [x for x in r.stdout.splitlines() if x.startswith("derived: ")]
+        self.assertEqual(len(derived), 1)
+        self.assertRegex(derived[0], r"^derived: testtrain_s \(testtrain, closed 2 x 2 between y -3 and 3: "
+                                     r"4\.00 x 2\.00 x 2\.00.*\), testtrain_c \(testtrain, closed y -1\.\.1: ")
+        self.assertTrue(derived[0].endswith("; not written: testtrain_x (no whole number of periods gives a "
+                                            "length in [7.5, 9] (period 2, length 8, 1 to 3 periods))"), derived[0])
+        self.assertIn(", testtrain_f (testtrain_c, erased ", derived[0])
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ["index.txt", "testcar.g3m", "testtrain_c.g3m", "testtrain_f.g3m", "testtrain_s.g3m",
+                          "textures.bin", "weapon_testgun.g3m", "wheel_test.g3m"])
+        c = cache.read(out)
+        self.assertIn(("testtrain_s", "testtrain_s.g3m"), c.cars)
+        self.assertEqual([n for n, _ in c.cars], ["testcar", "testtrain_s", "testtrain_c", "testtrain_f"])
+        self.assertNotIn("testtrain.g3m", c.models)
+        m = c.models["testtrain_s.g3m"]
+        self.assertEqual(m.bbox_max[1] - m.bbox_min[1], 4.0)
+        self.assertEqual((m.wheel_name, m.wheel_points), ("", []))
+        self.assertEqual(c.models["testtrain_c.g3m"].bbox_max[1] - c.models["testtrain_c.g3m"].bbox_min[1], 6.0)
+        self.assertEqual(c.models["testtrain_f.g3m"].bbox_max[2], 0.0)       # a later line derives from an earlier one
+        self.assertIn("bodytex", [t.name for t in c.textures])                # the train's textures are stored
+
+    def test_derived_name_of_a_car_is_refused(self):
+        iso = self.dir / "s.iso"
+        synthetic_disc(iso, train=True)
+        lst = self.dir / "derived.txt"
+        lst.write_text("testcar testtrain close:-1,1\n")
+        r = run_tool("convert", iso, self.dir / "cars", "--derived", lst)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("derived model named like GTA III's car testcar", r.stderr)
+        self.assertFalse((self.dir / "cars").exists())
 
     def test_weapons_absent(self):
         iso = self.dir / "nw.iso"
@@ -743,6 +809,10 @@ class Convert(unittest.TestCase):
         self.assertIn("missing.iso", r.stderr)
 
 
+TRAIN_FLOOR_Z = 1.0005          # train_flat's erase floor in derived.txt
+DERIVED = {d.name for d in derive.parse_list((ROOT / "tools" / "gta3_xbox" / "derived.txt").read_text())}
+
+
 @unittest.skipUnless(os.environ.get("GTA3_XBOX_ISO"), "GTA3_XBOX_ISO not set (the user's own GTA III Xbox disc image)")
 class RealConvert(unittest.TestCase):
     def test_real_convert(self):
@@ -768,11 +838,14 @@ class RealConvert(unittest.TestCase):
             for _, f in c.cars:
                 m = c.models[f]
                 self.assertTrue(m.parts)
+                if f[:-4] in DERIVED:
+                    continue                                 # no wheel (the train), or the box's, or the cab's alone
                 self.assertTrue(m.wheel_name)
                 self.assertIn((m.wheel_name, m.wheel_name + ".g3m"), c.wheels)
                 self.assertFalse(any("_vlo" in p.name or "_lo" in p.name for p in m.parts))
                 self.assertLessEqual(len(m.colpairs), 8)
                 self.assertEqual([n for n, _ in m.fx_points], ["engine", "exhaust"])
+            self.assertEqual({f[:-4] for _, f in c.cars} & DERIVED, DERIVED)
             names = {t.name for t in c.textures}
             self.assertLessEqual({"shad_car", "shad_ped"}, names)     # GTA III's blob shadows
             self.assertIn("water_old", names)                         # GTA III's water
@@ -781,6 +854,33 @@ class RealConvert(unittest.TestCase):
                 lines_of_role = [t for r, t in c.fx if r == role]
                 self.assertGreaterEqual(len(lines_of_role), 1, role)
                 self.assertTrue(set(lines_of_role) <= names)
+
+    def test_real_derived(self):
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "gta3-cars"
+            r = run_tool("convert", os.environ["GTA3_XBOX_ISO"], out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            line = [x for x in r.stdout.splitlines() if x.startswith("derived: ")]
+            self.assertEqual(len(line), 1)
+            print("\n" + line[0], file=sys.stderr)
+            c = cache.read(out)
+            written = {f[:-4] for _, f in c.cars} & DERIVED
+            for name in DERIVED - written:
+                self.assertRegex(line[0], r"%s \(" % name)           # listed with a reason
+            length = lambda m: m.bbox_max[1] - m.bbox_min[1]
+            if "train_s" in written:
+                self.assertTrue(7.5 <= length(c.models["train_s.g3m"]) <= 12)
+                self.assertEqual(c.models["train_s.g3m"].wheel_name, "")
+            if "train_flat" in written:
+                flat, short = c.models["train_flat.g3m"], c.models["train_s.g3m"]
+                self.assertAlmostEqual(length(flat), length(short), places=4)   # float32 boxes
+                self.assertLessEqual(flat.bbox_max[2], TRAIN_FLOOR_Z)
+            if "linerun_cab" in written:
+                self.assertTrue(4.1 <= length(c.models["linerun_cab.g3m"]) <= 6.9)
+            if "linerun_box" in written:
+                names = [n for n, _ in c.models["linerun_box.g3m"].wheel_points]
+                self.assertNotIn("wheel_lf_dummy", names)
+                self.assertNotIn("wheel_rf_dummy", names)
 
     def test_real_convert_v2(self):
         with tempfile.TemporaryDirectory() as t:

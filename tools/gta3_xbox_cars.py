@@ -2,7 +2,7 @@
 """Convert the cars of the user's own GTA III Xbox disc image into the cache
 folder GTA2's 3D view draws them from (format v3: tools/gta3_xbox/cache.py).
 
-    python3 tools/gta3_xbox_cars.py convert <iso> <outdir>
+    python3 tools/gta3_xbox_cars.py convert <iso> <outdir> [--derived PATH]
     python3 tools/gta3_xbox_cars.py fixture <outdir>       (v1, for the C loader's tests)
     python3 tools/gta3_xbox_cars.py fixture-v2 <outdir>
     python3 tools/gta3_xbox_cars.py fixture-v3 <outdir>
@@ -57,6 +57,16 @@ at the identity (as the wheels are), textures from generic.txd, then models/misc
 (where the disc keeps the weapons' own, colt_all ...), listed in
 the index's weapon lines. Without that file there are none.
 
+The derived models (tools/gta3_xbox/derived.txt, or --derived PATH; grammar
+in gta3_xbox/derive.py): a list of "<name> <source> <op> ..." lines applied in
+order after the cars. A source is a car or an earlier derived model; an IDE
+entry of type "train" is built like a car (no wheel, wheel scale 1.0) only as
+a source, when the list names it: it is not written or indexed, and its
+textures go into textures.bin when it is built. Each derived model is written
+as <name>.g3m with an index line "car <name> <name>.g3m"; one that cannot be
+made (no source, no period ...) is not written and the summary says why. A
+derived name equal to a GTA III car is an error.
+
 The particle textures (the index's fx lines, FX_TEXTURES below) are taken
 from models/particle.txd by name, 2 to 6 a role, in phase order.
 
@@ -84,7 +94,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gta3_xbox import cache, img, rw, txd, xdvdfs  # noqa: E402
+from gta3_xbox import cache, derive, img, rw, txd, xdvdfs  # noqa: E402
 
 PROG = "gta3_xbox_cars"
 IDENTITY = ((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0))
@@ -105,6 +115,7 @@ MISC_TXD = "models/misc.txd"          # holds the weapons' textures (colt_all, a
 ENV_MAP = "reflection01"            # the cars' env map, in particle.txd (lower case: the dicts' keys)
 CARCOLS_SECTIONS = ("col", "car")
 MAX_COLOUR_PAIRS = 8                # GTA III reads at most 16 indices a line
+DERIVED_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gta3_xbox", "derived.txt")
 CACHE_FILE = re.compile(r"^(index\.txt|textures\.bin|[^/]+\.g3m)$")
 
 
@@ -392,8 +403,11 @@ def env_map(disc, textures):
     return "%s from particle.txd" % particle[ENV_MAP].name, fx, fx_say, shad_say, water_say
 
 
-def convert_into(iso, folder):
+def convert_into(iso, folder, derived_path=DERIVED_LIST):
     """Writes the cache into the empty folder; returns the summary lines."""
+    with open(derived_path, encoding="utf-8") as f:
+        derived = derive.parse_list(f.read(), os.path.basename(derived_path))
+    named = {d.source.lower() for d in derived}
     with xdvdfs.Disc(iso) as disc:
         sha = sha256_file(iso)
         cars, objs = parse_ide(disc.read("data/default.ide").decode("latin-1"))
@@ -411,25 +425,37 @@ def convert_into(iso, folder):
         try:
             textures = Textures(writer)
             done, skipped, wheels = [], [], []
+            sources = {}                                     # the models the derived list names
             have = dict.fromkeys(PEOPLE_DUMMIES, 0)          # cars with each people point
+
+            def build(car, wheel, colpairs):
+                m = car["model"]
+                for f in (m + ".dff", car["txd"] + ".txd"):
+                    if f.lower() not in in_arc:
+                        raise Skip("no %s in gta3.img" % f)
+                own = read_dict(entry(car["txd"] + ".txd"), car["txd"] + ".txd")
+                clump = rw.read_clump(entry(m + ".dff"), m + ".dff")
+                return car_model(clump, car, wheel, colpairs, (own, generic), textures)
+
             for car in cars:
                 m = car["model"]
                 try:
+                    if car["type"] == "train":              # a source for the derived list, never written
+                        if m.lower() in named:
+                            sources[m.lower()] = build(dict(car, wheel_scale=1.0), "", [])
+                        continue
                     if car["type"] != "car":
                         raise Skip(car["type"])
-                    for f in (m + ".dff", car["txd"] + ".txd"):
-                        if f.lower() not in in_arc:
-                            raise Skip("no %s in gta3.img" % f)
                     wheel = objs.get(car["wheel_id"])
                     if wheel is None:
                         raise ValueError("default.ide: car %s's wheel model id %d is not in objs"
                                          % (m, car["wheel_id"]))
-                    own = read_dict(entry(car["txd"] + ".txd"), car["txd"] + ".txd")
-                    clump = rw.read_clump(entry(m + ".dff"), m + ".dff")
-                    model = car_model(clump, car, wheel, colours.get(m.lower(), []), (own, generic), textures)
+                    model = build(car, wheel, colours.get(m.lower(), []))
                 except Skip as s:
                     skipped.append("%s (%s)" % (m, s))
                     continue
+                if m.lower() in named:
+                    sources[m.lower()] = model
                 f = m.lower() + ".g3m"
                 cache.write_model(os.path.join(folder, f), model, cache.VERSION_3)
                 done.append((m, f))
@@ -439,6 +465,23 @@ def convert_into(iso, folder):
                     wheels.append(wheel)
 
             env, fx, fx_say, shad_say, water_say = env_map(disc, textures)
+
+            taken = {c["model"].lower() for c in cars}
+            made, not_written = [], []
+            for d in derived:
+                if d.name.lower() in taken:
+                    raise ValueError("%s: a derived model named like GTA III's car %s" % (derived_path, d.name))
+                if d.source.lower() not in sources:
+                    not_written.append("%s (no model %s)" % (d.name, d.source))
+                    continue
+                model, say = derive.derive(sources, d)
+                if model is None:
+                    not_written.append("%s (%s)" % (d.name, say.split(": ", 1)[-1]))
+                    continue
+                f = d.name.lower() + ".g3m"
+                cache.write_model(os.path.join(folder, f), model, cache.VERSION_3)
+                sources[d.name.lower()] = model
+                made.append((d.name, f, say))
 
             wheel_files = []
             if wheels:
@@ -464,7 +507,8 @@ def convert_into(iso, folder):
                     weapon_files.append((w, f))
         finally:
             writer.close()
-        cache.write_index(os.path.join(folder, "index.txt"), sha, done, wheel_files, fx, cache.VERSION_3, weapon_files)
+        listed = done + [(n, f) for n, f, _ in made]
+        cache.write_index(os.path.join(folder, "index.txt"), sha, listed, wheel_files, fx, cache.VERSION_3, weapon_files)
 
     lines = ["converted %d cars, %d wheels, %d textures; skipped: %s"
              % (len(done), len(wheel_files), writer.count, ", ".join(skipped) or "none"),
@@ -481,6 +525,8 @@ def convert_into(iso, folder):
         lines.append("weapons: none (no atomic <name>_l0 of an objs entry in weapons.dff)")
     else:
         lines.append("weapons: none (no models/Generic/weapons.dff)")
+    lines.append("derived: %s; not written: %s" % (", ".join(say for _, _, say in made) or "none",
+                                                   ", ".join(not_written) or "none"))
     if textures.missing:
         by_model = {}
         for model, name in textures.missing:
@@ -502,6 +548,8 @@ def main(argv=None):
     c = sub.add_parser("convert", help="convert the disc image's cars into a cache folder")
     c.add_argument("iso")
     c.add_argument("outdir")
+    c.add_argument("--derived", default=DERIVED_LIST, metavar="PATH",
+                   help="the list of derived models (default: gta3_xbox/derived.txt beside this tool)")
     f = sub.add_parser("fixture", help="write a tiny synthetic cache (no disc needed), for tests")
     f.add_argument("outdir")
     f2 = sub.add_parser("fixture-v2", help="write a tiny synthetic v2 cache (dents, engine, fire), for tests")
@@ -511,7 +559,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         if args.cmd == "convert":
-            lines = write_atomically(args.outdir, lambda folder: convert_into(args.iso, folder))
+            lines = write_atomically(args.outdir, lambda folder: convert_into(args.iso, folder, args.derived))
         else:
             make = {"fixture": cache.fixture, "fixture-v2": cache.fixture_v2, "fixture-v3": cache.fixture_v3}[args.cmd]
             write_atomically(args.outdir, lambda folder: cache.write(folder, make()))

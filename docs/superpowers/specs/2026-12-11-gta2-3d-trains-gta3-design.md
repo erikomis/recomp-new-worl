@@ -83,7 +83,7 @@ Decisão do dono: a 2. Ela dá trem com cara de trem sem quebrar a regra de esca
 
 **Decisões do dono (todas as recomendações):**
 1. **Abordagem:** a 2 (recortar, sem esticar). Não foi escolhido esticar o vagão 2,1× na largura.
-2. **Tanque e contêiner (55, 65):** o baú do `linerun`, sem a cabine, em escala uniforme, ocupando uns 1,1 dos 2,0 blocos a partir do engate (a escolha (c)). Não foram escolhidos deixar como hoje, com o `linerun` inteiro e a segunda cabine (a), nem esticar o baú só no comprimento, cerca de 1,8× (b).
+2. **Tanque e contêiner (55, 65):** o baú do `linerun`, sem a cabine, em escala uniforme, ocupando uns 1,1 dos 2,0 blocos a partir do engate (a escolha (c)). Correção (medida no disco, 2026-12-11): o baú do `linerun` (5,09 de comprimento, na escala da cabine, 6,86 = 1 bloco) ocupa 0,74 dos 2,0 blocos (escala 0,371), não os "uns 1,1"; o baú mantém a escala real da cabine. Não foram escolhidos deixar como hoje, com o `linerun` inteiro e a segunda cabine (a), nem esticar o baú só no comprimento, cerca de 1,8× (b).
 3. **Vagão fechado (6):** fica o `securica` de hoje. Não foram escolhidos o vagão de passageiros encurtado, com janelas (a), nem o vagão plataforma (b).
 
 ## Como funciona (abordagem 2)
