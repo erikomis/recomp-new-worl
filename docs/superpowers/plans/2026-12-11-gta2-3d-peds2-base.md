@@ -11,7 +11,7 @@
 - **0a, the trace.** A read-only log under `GTA2_3D_CHECK=peds2`, in `gta2_view3d.m`. Run scripts under `work/peds2/` drive the spec's decision-7 scenarios. A findings file turns the logs into the table Parts A–D are written from.
 - **0b, the converters.**
   - The peds converter adds the clips listed in a data file, `tools/gta3_xbox/pedclips.txt`.
-  - The cars cache goes to v3. It adds the seat and door dummies, plus a weapons role read from `models/Generic/weapons.dff` with `models/generic.txd`.
+  - The cars cache goes to v3. It adds the seat and door dummies, plus a weapons role read from `models/Generic/weapons.dff` with the textures of `models/generic.txd`, then `models/misc.txd`.
   - `gta2_cars3d.c` reads v3, and still reads v1 and v2.
 - **0c, the pose engine.** New pure-C functions in `gta2_peds3d.{c,h}`, beside the stage-1 ones, which do not change. Nothing new is drawn.
 
@@ -213,7 +213,7 @@ The header changes in `gta2_cars3d.h` (Task 2) and `gta2_peds3d.h` (Task 3) only
     - The position is in model space, through the full frame chain, as the wheel points are.
     - A weapon model has 1 part at identity, with 0 wheel, fx and people points.
 - **The weapons:**
-  - They are the `objs` entries of `default.ide` that have an atomic `<name>_l0` in `models/Generic/weapons.dff`, with textures from `(generic,)`.
+  - They are the `objs` entries of `default.ide` that have an atomic `<name>_l0` in `models/Generic/weapons.dff`, with textures from `models/generic.txd`, then `models/misc.txd`.
   - The weapons live in the cars cache because they are rigid G3MD models, drawn the cars' way. Part C reads them through `g3c_weapon`.
   - This plan does not parse `data/weapon.dat`; Part C does.
 - **C, `gta2_cars3d.h`:**

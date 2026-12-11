@@ -1160,7 +1160,8 @@ their sprites. Nothing from GTA III is in this repository or its builds.
   cache too.** The v3 cars cache adds, per car, the seat points
   (`ped_frontseat`, `ped_backseat`) and the door hinge points
   (`door_lf_dummy`, `door_rf_dummy`, `door_lr_dummy`, `door_rr_dummy`), and the
-  GTA III weapons (`models/Generic/weapons.dff`: colt45, uzi, ak47, ... one
+  GTA III weapons (`models/Generic/weapons.dff`, textures from `models/generic.txd`, then
+  `models/misc.txd`: colt45, uzi, ak47, ... one
   rigid model each, `weapon_<name>.g3m`); the game still reads v1 and v2
   caches, with one log line asking you to convert again for doors, seats and
   weapons. Run `tools/gta3_xbox_cars.py convert` and

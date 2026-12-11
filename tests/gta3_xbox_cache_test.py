@@ -801,13 +801,13 @@ class RealConvert(unittest.TestCase):
                 for want in ("ped_frontseat", "door_lf_dummy", "door_rf_dummy"):
                     self.assertIn(want, names, car)
             weapons = dict(c.weapons)
-            missing = "".join(l for l in r.stdout.splitlines() if l.startswith("textures not found"))
             for w in "colt45 uzi ak47 m16 shotgun rocket flame molotov grenade sniper bat".split():
                 self.assertIn(w, weapons)
                 m = c.models[weapons[w]]
                 self.assertEqual(len(m.parts), 1, w)
                 self.assertEqual((m.wheel_points, m.fx_points, m.people_points), ([], [], []), w)
-                self.assertNotRegex(missing, r"(\): |; )%s: " % w)   # no texture of it left out
+                for i, sub in enumerate(m.parts[0].subs):   # every GTA III weapon material names a texture
+                    self.assertNotEqual(sub.tex, cache.NO_TEXTURE, "%s sub-mesh %d" % (w, i))
 
 
 if __name__ == "__main__":

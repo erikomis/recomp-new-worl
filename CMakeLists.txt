@@ -168,6 +168,7 @@ if(APPLE)
             src/macos/gta2_cars3d.c
             src/macos/gta2_g3tex.c
             src/macos/gta2_peds3d.c
+            src/macos/gta2_peds3d_arms.c
             src/macos/gta2_props3d.c
             src/macos/gta2_fx3d.c
             src/macos/gta2_saves.c
@@ -333,6 +334,17 @@ if(APPLE)
             set_tests_properties(gta2_peds3d_fixture_write PROPERTIES FIXTURES_SETUP peds3d_fixture)
             set_tests_properties(gta2_peds3d PROPERTIES FIXTURES_REQUIRED peds3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
+            # GTA III people, combat (peds2 Part C): the weapon table, the punch and throw phases and the hand matrix. Pure C,
+            # under ASan/UBSan. The real peds and cars caches (argv 1 and 2) are checked when given and present.
+            add_executable(gta2_peds3d_arms_test tests/gta2_peds3d_arms_test.c src/macos/gta2_peds3d_arms.c src/macos/gta2_peds3d.c
+                src/macos/gta2_cars3d.c src/macos/gta2_g3tex.c)
+            target_include_directories(gta2_peds3d_arms_test PRIVATE src/macos)
+            target_compile_options(gta2_peds3d_arms_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_peds3d_arms_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_peds3d_arms_test PRIVATE m)
+            add_test(NAME gta2_peds3d_arms COMMAND gta2_peds3d_arms_test "${CMAKE_BINARY_DIR}/bin/gta3-peds"
+                "${CMAKE_BINARY_DIR}/bin/gta3-cars")
+            set_tests_properties(gta2_peds3d_arms PROPERTIES ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # GTA III street props for GTA2's 3D view: the props cache loader, the table, the placement on the map's floating lids
             # and the loose objects' pose. Pure C, under ASan/UBSan; the fixture cache is written into the build dir first.
             add_executable(gta2_props3d_test tests/gta2_props3d_test.c src/macos/gta2_props3d.c src/macos/gta2_g3tex.c

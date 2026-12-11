@@ -67,7 +67,7 @@ Estas três frentes mexem em arquivos diferentes, então correm ao mesmo tempo:
 - **0b. Conversores:**
   - o de pessoas passa a exportar todas as animações que o mapeamento usa, não só as 4 de cada grupo;
   - o cache de carros vai para a versão 3, que guarda `ped_frontseat`, `ped_backseat` e as dobradiças das portas;
-  - um papel novo lê as armas: `models/Generic/weapons.dff` com as texturas de `models/generic.txd`.
+  - um papel novo lê as armas: `models/Generic/weapons.dff` com as texturas de `models/generic.txd` e, onde faltarem, de `models/misc.txd`.
 
   Tudo isso é Python e testes de Python.
 - **0c. O motor de poses** (C, `gta2_peds3d.c`), com testes de unidade:
