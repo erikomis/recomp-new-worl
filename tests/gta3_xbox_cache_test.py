@@ -101,12 +101,12 @@ def geometry(positions, tris, mats, uvs=None):
 
 
 def tex_dict(textures):
-    """textures: (name, kind) with kind "bc1" (4x4, 1 level) or "bgra" (1x1)."""
+    """textures: (name, kind) with kind "bc1" or "bc3" (4x4, 1 level) or "bgra" (1x1)."""
     out = []
     for name, kind in textures:
-        if kind == "bc1":
-            head = (0x0600, 0, 4, 4, 16, 1, 4, 0x0C)
-            payload = bytes([7]) * 8
+        if kind in ("bc1", "bc3"):
+            head = (0x0600, 0, 4, 4, 16, 1, 4, 0x0C if kind == "bc1" else 0x0F)
+            payload = bytes([7]) * (8 if kind == "bc1" else 16)
         else:
             head = (0x0500, 1, 1, 1, 32, 1, 4, 0)
             payload = bytes([1, 2, 3, 4])
@@ -220,11 +220,18 @@ def weapons_dff():
     return rwt.clump(frames, [gun, low], [(2, 0), (3, 1)])
 
 
-def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", "coronastar", "shad_car", "shad_ped", "corona", "water_old"),
+SHOT_NAMES = tuple(n for n, _ in cars.SHOT_TEXTURES)
+SHOT_FORMATS = {n: "bc3" if mode == "blend" else "bc1" for n, mode in cars.SHOT_TEXTURES}
+DEFAULT_PARTICLE = {**dict.fromkeys(("Reflection01", "shad_car", "shad_ped", "corona", "water_old"), "bc1"),
+                    **SHOT_FORMATS}
+
+
+def synthetic_disc(path, extra_cars=(), damaged=None, particle=DEFAULT_PARTICLE,
                    weapons=True, misc=True, train=False):
     """The hand-built disc. extra_cars: more ide car lines; damaged: a model
     whose .dff in the archive overruns its clump; particle: the textures of
-    models/particle.txd (None: no such file); weapons: models/Generic/weapons.dff;
+    models/particle.txd, a tuple of names (all BC1) or a {name: format} dict
+    (None: no such file); weapons: models/Generic/weapons.dff;
     misc: models/misc.txd, the weapons' textures; train: an IDE entry
     of type train, testtrain, with a ring-tube model."""
     entries = [("testcar.dff", disct.xbox_entry(testcar_dff())),
@@ -240,7 +247,8 @@ def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", 
     d, data = img_archive(entries)
     extra = "95,\ttesttrain, testtrain, train, TRAIN, X, ignore, 1, 7, 0\n" if train else ""
     extra += "".join("93,\t%s, %s, car, TESTCAR, X, ignore, 1, 7, 0, 160, 0.7\n" % (n, n) for n in extra_cars)
-    files = {} if particle is None else {"models/particle.txd": tex_dict([(n, "bc1") for n in particle])}
+    files = {} if particle is None else {"models/particle.txd": tex_dict([(n, "bc1") for n in particle] if not isinstance(particle, dict)
+                                                       else list(particle.items()))}
     if weapons:
         files["models/Generic/weapons.dff"] = weapons_dff()
     if misc:
@@ -538,7 +546,7 @@ class Convert(unittest.TestCase):
         r = run_tool("convert", iso, out)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
-        self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 9 textures; skipped: testboat (boat), "
+        self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 17 textures; skipped: testboat (boat), "
                                    "ghostcar (no ghostcar.dff in gta3.img)\n"
                                    "env map: Reflection01 from particle.txd\n"
                                    "fx textures: smoke 0, fire 0, explosion 0, flame 0; not in particle.txd: "
@@ -546,6 +554,7 @@ class Convert(unittest.TestCase):
                                    "shadows: shad_car, shad_ped from particle.txd\n"
                                    "coronas: corona from particle.txd\n"
                                    "water: water_old from particle.txd\n"
+                                   "shots: " + ", ".join(SHOT_NAMES) + " from particle.txd\n"
                                    "people points: frontseat 1, backseat 0, doors lf 1 rf 1 lr 0 rr 0\n"
                                    "weapons: testgun from weapons.dff\n"
                                    "derived: none; not written: train_s (no model train), "
@@ -562,9 +571,9 @@ class Convert(unittest.TestCase):
         self.assertEqual((c.cars, c.wheels), ([("testcar", "testcar.g3m")], [("wheel_test", "wheel_test.g3m")]))
         self.assertEqual(c.weapons, [("testgun", "weapon_testgun.g3m")])
         names = [t.name for t in c.textures]
-        # "unused" and misc.txd's "unusedmisc" are not stored; of particle.txd only the env map, the two blob shadows and the water.
-        self.assertEqual(sorted(names), ["Reflection01", "bodytex", "corona", "gentex", "misctex", "shad_car",
-                                       "shad_ped", "water_old", "wheeltex"])
+        # "unused" and misc.txd's "unusedmisc" are not stored; of particle.txd only the env map, the two blob shadows, the corona, the water and the shots.
+        self.assertEqual(sorted(names), sorted(["Reflection01", "bodytex", "corona", "gentex", "misctex", "shad_car",
+                                                "shad_ped", "water_old", "wheeltex"] + list(SHOT_NAMES)))
         tex = {t.name: t for t in c.textures}
         self.assertEqual((tex["bodytex"].format, tex["bodytex"].w, tex["bodytex"].mips),
                          (cache.FORMATS["BC1"], 4, [bytes([7]) * 8]))
@@ -739,7 +748,7 @@ class Convert(unittest.TestCase):
         # In FX_TEXTURES' (phase) order, not the file's.
         self.assertEqual(c.fx, [("smoke", "smokeII_1"), ("smoke", "smokeII_2"), ("fire", "flame1"),
                                 ("explosion", "explo01"), ("flame", "flame01")])
-        self.assertNotIn("coronastar", [t.name for t in c.textures])
+        self.assertEqual([t.name for t in c.textures].count("coronastar"), 1)      # a shot texture, not an fx one
 
     def test_env_map_absent(self):
         for particle, why in ((None, "none (no models/particle.txd)"),
@@ -753,7 +762,7 @@ class Convert(unittest.TestCase):
             self.assertIn("\nshadows: none%s; the 3D view keeps the dark rectangle\n"
                           % (" (no models/particle.txd)" if particle is None else "; not in particle.txd: shad_car, shad_ped"),
                           r.stdout)
-            self.assertIn("converted 1 cars, 1 wheels, 4 textures;", r.stdout)
+            self.assertIn("converted 1 cars, 1 wheels, %d textures;" % (4 if particle is None else 5), r.stdout)
             self.assertNotIn("Reflection01", [t.name for t in cache.read(out).textures])
 
     def test_corona_absent(self):
@@ -793,8 +802,51 @@ class Convert(unittest.TestCase):
             out = self.dir / "cars-water"
             r = run_tool("convert", iso, out)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("\nwater: %s\npeople points: " % say, r.stdout)
+            self.assertIn("\nwater: %s\nshots: " % say, r.stdout)
             self.assertNotIn("water_old", [t.name for t in cache.read(out).textures])
+
+    def test_synthetic_shots(self):
+        iso = self.dir / "sh8.iso"
+        synthetic_disc(iso, particle={"Reflection01": "bc1", **SHOT_FORMATS, "bloodsplat2": "bc1", "bloodpool_64": "bc1"})
+        out = self.dir / "cars-shots"
+        r = run_tool("convert", iso, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("\nshots: " + ", ".join(SHOT_NAMES) + " from particle.txd\npeople points: ", r.stdout)
+        tex = {t.name: t for t in cache.read(out).textures}
+        self.assertLessEqual(set(SHOT_NAMES), set(tex))
+        self.assertNotIn("bloodsplat2", tex)
+        self.assertNotIn("bloodpool_64", tex)
+        self.assertEqual({n: tex[n].format for n in SHOT_NAMES},
+                         {n: cache.FORMATS["BC3" if n == "bullethitsmoke" else "BC1"] for n in SHOT_NAMES})
+
+    def test_shots_absent(self):
+        # A particle.txd without the shots, or none at all, says so and stores none; the cache still converts.
+        for particle, say in ((("Reflection01", "gunflash1", "streek"),
+                               "gunflash1, streek from particle.txd; not in particle.txd: gunflash2, gunflash3, "
+                               "gunflash4, white, coronastar, bullethitsmoke"),
+                              (("Reflection01",), "none; not in particle.txd: " + ", ".join(SHOT_NAMES)),
+                              (None, "none (no models/particle.txd)")):
+            iso = self.dir / "sa.iso"
+            synthetic_disc(iso, particle=particle)
+            out = self.dir / "cars-shots-absent"
+            r = run_tool("convert", iso, out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("\nshots: %s\npeople points: " % say, r.stdout)
+            self.assertEqual([t.name for t in cache.read(out).textures if t.name in SHOT_NAMES],
+                             [n for n in SHOT_NAMES if n in particle] if particle else [])
+
+    def test_shot_wrong_format(self):
+        # An add shot that is not BC1 and the blend shot that is not BC3 are left out and named.
+        iso = self.dir / "wf.iso"
+        synthetic_disc(iso, particle={**SHOT_FORMATS, "streek": "bc3", "bullethitsmoke": "bc1"})
+        out = self.dir / "cars-shots-wf"
+        r = run_tool("convert", iso, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("\nshots: gunflash1, gunflash2, gunflash3, gunflash4, white, coronastar from particle.txd; "
+                      "wrong format (left out): streek (BC3, wants BC1), bullethitsmoke (BC1, wants BC3)\n", r.stdout)
+        names = [t.name for t in cache.read(out).textures]
+        self.assertNotIn("streek", names)
+        self.assertNotIn("bullethitsmoke", names)
 
     def test_unknown_texture_format_is_a_value_error(self):
         with tempfile.TemporaryDirectory() as t:
@@ -885,6 +937,10 @@ class RealConvert(unittest.TestCase):
             self.assertLessEqual({"shad_car", "shad_ped"}, names)     # GTA III's blob shadows
             self.assertIn("water_old", names)                         # GTA III's water
             self.assertIn("\nwater: water_old from particle.txd\n", r.stdout)
+            self.assertLessEqual(set(SHOT_NAMES), names)                  # GTA III's shots, by name
+            tex = {t.name: t for t in c.textures}
+            for n, mode in cars.SHOT_TEXTURES:
+                self.assertEqual(tex[n].format, cache.FORMATS["BC3" if mode == "blend" else "BC1"], n)
             for role in cache.FX_ROLES:
                 lines_of_role = [t for r, t in c.fx if r == role]
                 self.assertGreaterEqual(len(lines_of_role), 1, role)

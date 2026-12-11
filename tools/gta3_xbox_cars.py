@@ -87,6 +87,7 @@ chunk) stops the conversion with one line naming the problem and exit code
 """
 
 import argparse
+import collections
 import hashlib
 import math
 import os
@@ -110,6 +111,15 @@ SHADOW_TEXTURES = ("shad_car", "shad_ped")
 CORONA_TEXTURES = ("corona",)
 # GTA III's water texture of models/particle.txd: the 3D view of GTA2 draws its water tiles with it.
 WATER_TEXTURES = ("water_old",)
+# GTA III's shot textures of models/particle.txd, with the blend mode of their draw: the muzzle flashes, the
+# tracer, the white of the sparks and the star of the corona add (BC1), the bullet's hit smoke blends (BC3).
+# bloodsplat2 and bloodpool_64 are not here: blood is not drawn from GTA III's textures.
+SHOT_TEXTURES = (("gunflash1", "add"), ("gunflash2", "add"), ("gunflash3", "add"), ("gunflash4", "add"),
+                 ("streek", "add"), ("white", "add"), ("coronastar", "add"), ("bullethitsmoke", "blend"))
+SHOT_FORMATS = {"add": "BC1", "blend": "BC3"}
+# What env_map returns: the env map's summary, the index's fx lines, then what the summary says of the
+# sprites, shadows, coronas, water and shots.
+ParticlePass = collections.namedtuple("ParticlePass", "env fx fx_say shad_say corona_say water_say shots_say")
 LIGHT_DUMMIES = ("headlights", "taillights")
 PEOPLE_DUMMIES = cache.PEOPLE_DUMMIES
 WEAPONS_DFF = "models/Generic/weapons.dff"
@@ -368,14 +378,13 @@ def env_map(disc, textures):
     Also stores the particle sprites (FX_TEXTURES) and the blob shadows
     (SHADOW_TEXTURES, by name, no index line: the 3D view finds them in
     textures.bin), GTA III's corona (CORONA_TEXTURES, the same way) and the
-    water (WATER_TEXTURES, the same way) of the same file.
-    Returns (what the summary says of the env map, the index's fx lines,
-    what the summary says of the sprites, of the shadows, of the coronas,
-    of the water)."""
+    water (WATER_TEXTURES, the same way) and the shots (SHOT_TEXTURES, the same
+    way, those whose format fits their blend mode) of the same file.
+    Returns a ParticlePass."""
     if not any(p.lower() == "models/particle.txd" for p, _ in disc.list()):
         none = "none (no models/particle.txd)"
-        return (none, [], none, none + "; the 3D view keeps the dark rectangle", none,
-                none + "; the 3D view keeps the tiles")
+        return ParticlePass(none, [], none, none + "; the 3D view keeps the dark rectangle", none,
+                            none + "; the 3D view keeps the tiles", none)
     particle = read_dict(disc.read("models/particle.txd"), "particle.txd")
     fx, absent = [], []
     for role, names in FX_TEXTURES:
@@ -408,10 +417,26 @@ def env_map(disc, textures):
     water_say = ", ".join(wet) + " from particle.txd" if wet else "none"
     if dry:
         water_say += "; not in particle.txd: %s; the 3D view keeps the tiles" % ", ".join(dry)
+    shots, gone, wrong = [], [], []
+    for n, mode in SHOT_TEXTURES:
+        t = particle.get(n)
+        if t is None:
+            gone.append(n)
+        elif t.format != SHOT_FORMATS[mode]:
+            wrong.append("%s (%s, wants %s)" % (n, t.format, SHOT_FORMATS[mode]))
+        else:
+            textures.index(n, (particle,), "particle")
+            shots.append(n)
+    shots_say = ", ".join(shots) + " from particle.txd" if shots else "none"
+    if gone:
+        shots_say += "; not in particle.txd: " + ", ".join(gone)
+    if wrong:
+        shots_say += "; wrong format (left out): " + ", ".join(wrong)
+    rest = (fx, fx_say, shad_say, corona_say, water_say, shots_say)
     if ENV_MAP not in particle:
-        return "none (no %s in particle.txd)" % ENV_MAP, fx, fx_say, shad_say, corona_say, water_say
+        return ParticlePass("none (no %s in particle.txd)" % ENV_MAP, *rest)
     textures.index(ENV_MAP, (particle,), "env map")
-    return "%s from particle.txd" % particle[ENV_MAP].name, fx, fx_say, shad_say, corona_say, water_say
+    return ParticlePass("%s from particle.txd" % particle[ENV_MAP].name, *rest)
 
 
 def convert_into(iso, folder, derived_path=DERIVED_LIST):
@@ -479,7 +504,7 @@ def convert_into(iso, folder, derived_path=DERIVED_LIST):
                 if wheel not in wheels:
                     wheels.append(wheel)
 
-            env, fx, fx_say, shad_say, corona_say, water_say = env_map(disc, textures)
+            particle_pass = env_map(disc, textures)
 
             taken = {c["model"].lower() for c in cars}
             made, not_written = [], []
@@ -523,15 +548,16 @@ def convert_into(iso, folder, derived_path=DERIVED_LIST):
         finally:
             writer.close()
         listed = done + [(n, f) for n, f, _ in made]
-        cache.write_index(os.path.join(folder, "index.txt"), sha, listed, wheel_files, fx, cache.VERSION_3, weapon_files)
+        cache.write_index(os.path.join(folder, "index.txt"), sha, listed, wheel_files, particle_pass.fx, cache.VERSION_3, weapon_files)
 
     lines = ["converted %d cars, %d wheels, %d textures; skipped: %s"
              % (len(done), len(wheel_files), writer.count, ", ".join(skipped) or "none"),
-             "env map: " + env,
-             "fx textures: " + fx_say,
-             "shadows: " + shad_say,
-             "coronas: " + corona_say,
-             "water: " + water_say]
+             "env map: " + particle_pass.env,
+             "fx textures: " + particle_pass.fx_say,
+             "shadows: " + particle_pass.shad_say,
+             "coronas: " + particle_pass.corona_say,
+             "water: " + particle_pass.water_say,
+             "shots: " + particle_pass.shots_say]
     lines.append("people points: frontseat %d, backseat %d, doors lf %d rf %d lr %d rr %d"
                  % (have["ped_frontseat"], have["ped_backseat"], have["door_lf_dummy"], have["door_rf_dummy"],
                     have["door_lr_dummy"], have["door_rr_dummy"]))
