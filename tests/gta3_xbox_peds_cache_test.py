@@ -127,15 +127,15 @@ class Real(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.out = Path(cls.tmp.name) / "peds"
-        cls.run = run_tool("convert", os.environ["GTA3_XBOX_ISO"], cls.out)
+        cls.proc = run_tool("convert", os.environ["GTA3_XBOX_ISO"], cls.out)
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
     def test_real_convert(self):
-        self.assertEqual(self.run.returncode, 0, self.run.stderr)
-        self.assertRegex(self.run.stdout, r"^converted \d+ peds, \d+ anims, \d+ textures; skipped: ")
+        self.assertEqual(self.proc.returncode, 0, self.proc.stderr)
+        self.assertRegex(self.proc.stdout, r"^converted \d+ peds, \d+ anims, \d+ textures; skipped: ")
         lines = (self.out / "index.txt").read_text().split("\n")
         self.assertTrue(lines[0].startswith("g3peds 1 "))
         pl = [l for l in lines if l.startswith("ped ")]
