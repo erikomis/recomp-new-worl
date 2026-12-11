@@ -1367,6 +1367,15 @@ static int car_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s) {
     memcpy(c.roof, s->roof, sizeof c.roof), c.roof_ok = s->roof_ok;
     return gta2_view3d_cars_draw(e, &c);
 }
+/* The sprite pass's encoder state (again after the cars' see-through parts, which set their own). */
+static void spr_bind(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, const v3d_uni_t *u) {
+    [e setCullMode:MTLCullModeNone];
+    [e setVertexBuffer:vb offset:0 atIndex:0];
+    [e setVertexBytes:u length:sizeof *u atIndex:1];
+    [e setFragmentBytes:u length:sizeof *u atIndex:0];
+    [e setFragmentTexture:g_atlas atIndex:0];
+    [e setFragmentSamplerState:g_smp[g_spr_bilinear != 0][0] atIndex:0];
+}
 static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], const float eye[3], const v3d_uni_t *u, double game_t) {
     if (!g_nspr || !g_atlas) return;
     static int said_h;
@@ -1379,17 +1388,16 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     /* The cars GTA III's models take (gta2_view3d_cars.h), drawn now; the others stay boxes. */
     static uint8_t model[MAX_SPRITES];
     memset(model, 0, sizeof model);
-    if (gta2_view3d_cars_frame(e, u, sizeof *u, view, game_t, g_map_live ? &g_map : NULL)) {
-        for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_CAR) model[i] = (uint8_t)car_model(e, &g_spr[i]);
-        gta2_view3d_cars_end(e);
-    }
+    int cars = gta2_view3d_cars_frame(e, u, sizeof *u, view, game_t, g_map_live ? &g_map : NULL);
+    if (cars) for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_CAR) model[i] = (uint8_t)car_model(e, &g_spr[i]);
+    id<MTLBuffer> vb = nil;
     int ncar = 0;
     for (int i = 0; i < g_nspr; i++) ncar += g_spr[i].kind == K_CAR;
     v3d_svert_t *o = sv_room((size_t)g_nspr * SPR_VERTS + (size_t)ncar * 6), *p = o;
     if (!o) {
         static int said;
         if (!said) said = 1, fprintf(stderr, "[3d] sprites: no memory for their vertices; left out\n");
-        return;
+        goto cars_end;
     }
     static spr_far_t far[MAX_SPRITES];
     static int start[MAX_SPRITES + 1];
@@ -1410,19 +1418,14 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     qsort(far, (size_t)nb, sizeof far[0], far_first);
     for (int k = 0; k < nb; k++) start[k] = (int)(p - o), p += spr_geom(p, &g_spr[far[k].i], right);
     start[nb] = (int)(p - o);
-    if (p == o) return;
-    id<MTLBuffer> vb = [g_atlas.device newBufferWithBytes:o length:sizeof *o * (size_t)(p - o) options:MTLResourceStorageModeShared];
+    if (p == o) goto cars_end;
+    vb = [g_atlas.device newBufferWithBytes:o length:sizeof *o * (size_t)(p - o) options:MTLResourceStorageModeShared];
     if (!vb) {
         static int said;
         if (!said) said = 1, fprintf(stderr, "[3d] sprites: no vertex buffer for %d vertices; that frame's sprites left out\n", (int)(p - o));
-        return;
+        goto cars_end;
     }
-    [e setCullMode:MTLCullModeNone];
-    [e setVertexBuffer:vb offset:0 atIndex:0];
-    [e setVertexBytes:u length:sizeof *u atIndex:1];
-    [e setFragmentBytes:u length:sizeof *u atIndex:0];
-    [e setFragmentTexture:g_atlas atIndex:0];
-    [e setFragmentSamplerState:g_smp[g_spr_bilinear != 0][0] atIndex:0];
+    spr_bind(e, vb, u);
     if (nsolid) {
         [e setRenderPipelineState:g_spr_pp[0]];
         [e setDepthStencilState:g_ds_on];
@@ -1437,9 +1440,12 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     for (int k = 0; k < nb; k++) {
         id<MTLRenderPipelineState> bp = spr_blend_pp(g_spr[far[k].i].blend);
         if (!bp) continue;
+        if (cars && gta2_view3d_cars_glass(e, far[k].d)) spr_bind(e, vb, u), [e setDepthStencilState:g_ds_test];   /* farther glass first */
         [e setRenderPipelineState:bp];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)start[k] vertexCount:(NSUInteger)(start[k + 1] - start[k])];
     }
+cars_end:
+    if (cars) gta2_view3d_cars_end(e);                /* the nearest see-through car parts, after every blended sprite */
     [vb release];
 }
 

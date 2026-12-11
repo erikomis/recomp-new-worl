@@ -382,6 +382,13 @@ dispositivo, detecta chamadas/imports pendentes e distingue término esperado
 pelo watchdog de crash ou timeout. Não afirma paridade gráfica nem correção
 da simulação a partir desse resultado.
 
+A cópia da sessão leva também a tabela `gta2-gta3-cars.txt` que estiver ao
+lado de `--binary`. Quando há uma pasta `gta3-cars/` ao lado de `--binary`
+(ou com `--cars3d`/`--cars3d-dir`), a sessão ganha um `gta2-macos.ini` com
+`[game] cars3d=gta3` (ou o valor pedido) e `cars3d_dir` apontando para essa
+pasta: a vista 3D da sessão desenha os carros com os modelos do GTA III.
+Para as caixas de antes, use `--cars3d boxes`.
+
 Reprodução, sem outro jogo ou compilação em andamento, executando uma linha
 de cada vez a partir da raiz do repositório:
 

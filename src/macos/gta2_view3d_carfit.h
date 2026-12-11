@@ -11,10 +11,10 @@
  * middle. Measured, not assumed: in classic-driving (work/b6/r6), every
  * moving car of the 14 models seen moved toward its corners' bottom edge
  * (frame-to-frame steps of 0.02 to 1 block: 4,867 toward the bottom edge,
- * none toward the top). The sprite's heading [sprite+0x00] as
- * v3d_heading_of_ang16 reads it (0 north, clockwise) points the other way,
- * at the top edge, in 84% of those frames (across or opposite in the rest):
- * the car's facing is taken from the corners, not from it.
+ * none toward the top). The car's facing is taken from the corners alone,
+ * not from the sprite's Ang16 heading [sprite+0x00]: the corners are where
+ * the game draws the car, whatever that angle's convention (0 is south, as
+ * v3d_heading_of_ang16 now reads it).
  *
  * GTA III's model space is +X right, +Y forward, +Z up (right-handed); the
  * GTA2 world is left-handed (y south), so the model-to-world matrix maps the

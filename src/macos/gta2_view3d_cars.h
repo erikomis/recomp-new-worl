@@ -32,7 +32,8 @@ typedef struct {
 } v3d_car_t;
 
 void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if the option says gta3 */
-void gta2_view3d_cars_exit(void);       /* gta2_main.c's exit (any thread): everything freed on the drawing thread, else left to _exit */
+void gta2_view3d_cars_exit(void);       /* gta2_main.c's exit (any thread): everything freed on the drawing thread, else (or before
+                                           any 3D frame) left to _exit */
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>
@@ -42,10 +43,17 @@ void gta2_view3d_cars_exit(void);       /* gta2_main.c's exit (any thread): ever
  * the game time (s) the picture shows and the map. 1: models may be drawn. */
 int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, const float view[16], double game_t,
                            const v3d_dmap_t *map);
-/* 1: drawn with its model (its solid parts now, its see-through ones at
- * gta2_view3d_cars_end); 0: the caller draws the box. */
+/* 1: drawn with its model (its solid parts now, its see-through ones queued
+ * by the car's distance from the eye); 0: the caller draws the box. */
 int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> enc, const v3d_car_t *car);
-void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> enc);   /* the see-through parts, far first; the 5 s line */
+/* The queued see-through parts farther than d (the same eye distance), far
+ * first, not drawn before: called before each of the caller's own blended
+ * sprites, far to near, so a windscreen and what is behind it blend in
+ * order. Returns how many it drew: the encoder's pipeline, depth state,
+ * buffers 0-2 and textures 0-1 are then the cars', for the caller to set
+ * again. */
+int gta2_view3d_cars_glass(id<MTLRenderCommandEncoder> enc, float d);
+void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> enc);   /* the see-through parts still queued (nearest), the 5 s line */
 #endif
 
 #endif

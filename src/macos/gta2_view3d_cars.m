@@ -72,6 +72,7 @@ const char *gta_menu_gta2_dir(char *buf, size_t n);               /* ...the ini'
 #define SUN 0.6f
 #define ENV_STRENGTH 0.3f
 #define KEYS 512                                     /* keys with their model looked up once (models are bytes; the fallback is 256+) */
+#define MAX_EXTRAS 16                                /* extraN parts kept a model (GTA III's have up to 6) */
 #define MAX_TRANS 4096                               /* see-through draws a frame */
 
 typedef struct {
@@ -86,7 +87,7 @@ typedef struct {
     id<MTLBuffer> vb, ib;
     item_t *items;
     int nitems;
-    int extra[G3C_MAX_WHEEL_POINTS];                 /* the parts named extraN */
+    int extra[MAX_EXTRAS];                           /* the parts named extraN */
     int nextra;
     int wheel;                                       /* the wheel model's index, -1 none */
     float centre[3], radius;                         /* (a wheel model's) bbox centre and half its height */
@@ -121,7 +122,7 @@ static double g_game_t;
 static const v3d_dmap_t *g_map;
 typedef struct { float d; int gm; float m[16]; float col[2][4]; float shade[4]; uint32_t first; } trans_t;
 static trans_t *g_trans;
-static int g_ntrans, g_trans_lost;
+static int g_ntrans, g_trans_lost, g_trans_next, g_trans_sorted;   /* the queue, and how far gta2_view3d_cars_glass drew it */
 
 /* The 5 s line's counts. */
 static uint32_t g_rep_t0;
@@ -270,8 +271,17 @@ static id<MTLTexture> texture(id<MTLDevice> dev, uint32_t i) {
         if (!said) said = 1, fprintf(stderr, "[3d] cars: this GPU has no BC textures; those materials are drawn untextured\n");
         return nil;
     }
-    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt[t->format] width:t->w height:t->h mipmapped:t->mips > 1];
-    d.mipmapLevelCount = t->mips ? t->mips : 1;
+    uint32_t full = 1;                               /* a full chain's levels: log2(max(w, h)) + 1 */
+    for (uint32_t s = t->w > t->h ? t->w : t->h; s > 1; s >>= 1) full++;
+    uint32_t mips = t->mips ? t->mips : 1;
+    if (mips > full) {                               /* more levels than the size has: the extra ones are not drawn */
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] cars: texture %s (%ux%u) has %u mip levels, %u at most; %u used\n",
+                                     t->name, t->w, t->h, mips, full, full);
+        mips = full;
+    }
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt[t->format] width:t->w height:t->h mipmapped:mips > 1];
+    d.mipmapLevelCount = mips;
     d.usage = MTLTextureUsageShaderRead, d.storageMode = MTLStorageModeShared;
     id<MTLTexture> x = [dev newTextureWithDescriptor:d];
     if (!x) {
@@ -333,7 +343,7 @@ static int model_make(id<MTLDevice> dev, int mi) {
             for (int c = 0; c < 4; c++) it->rgba[c] = sb->rgba[c] / 255.0f;
             it->trans = sb->rgba[3] < 255 || (sb->tex < g_c.ntextures && (g_c.textures[sb->tex].flags & 1));
         }
-        if (!strncmp(pt->name, "extra", 5) && g->nextra < G3C_MAX_WHEEL_POINTS) g->extra[g->nextra++] = (int)p;
+        if (!strncmp(pt->name, "extra", 5) && g->nextra < MAX_EXTRAS) g->extra[g->nextra++] = (int)p;
         ov += pt->nverts, oi += pt->nidx;
     }
     g->vb = nv ? [dev newBufferWithBytes:v length:sizeof *v * nv options:MTLResourceStorageModeShared] : nil;
@@ -445,7 +455,7 @@ static void draw_model(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, int mi,
 
 int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, const float view[16], double game_t,
                            const v3d_dmap_t *map) {
-    g_frame_ok = 0, g_ntrans = 0;
+    g_frame_ok = 0, g_ntrans = 0, g_trans_next = 0, g_trans_sorted = 0;
     if (g_exit) return 0;
     if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
     int want = gta_menu_gta2_cars3d();
@@ -571,21 +581,26 @@ static int far_first(const void *a, const void *b) {
     return x < y ? 1 : x > y ? -1 : 0;
 }
 
-void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
-    if (g_frame_ok && g_ntrans) {
-        id<MTLDevice> dev = e.device;
-        qsort(g_trans, (size_t)g_ntrans, sizeof *g_trans, far_first);
-        bind_frame(e, 1);
-        int bound = -1;
-        for (int i = 0; i < g_ntrans; i++) {
-            const trans_t *q = &g_trans[i];
-            const gmodel_t *g = &g_gm[q->gm];
-            if (bound != q->gm) [e setVertexBuffer:g->vb offset:0 atIndex:0], bound = q->gm;
-            cd_t d;
-            cd_base(&d, q->m, q->shade, 0);
-            draw_item(e, dev, g, &g->items[q->first], &d, q->col);
-        }
+int gta2_view3d_cars_glass(id<MTLRenderCommandEncoder> e, float d) {
+    if (!g_frame_ok || g_trans_next >= g_ntrans) return 0;
+    if (!g_trans_sorted) qsort(g_trans, (size_t)g_ntrans, sizeof *g_trans, far_first), g_trans_sorted = 1;
+    if (!(g_trans[g_trans_next].d > d)) return 0;
+    id<MTLDevice> dev = e.device;
+    bind_frame(e, 1);
+    int bound = -1, n = 0;
+    for (; g_trans_next < g_ntrans && g_trans[g_trans_next].d > d; g_trans_next++, n++) {
+        const trans_t *q = &g_trans[g_trans_next];
+        const gmodel_t *g = &g_gm[q->gm];
+        if (bound != q->gm) [e setVertexBuffer:g->vb offset:0 atIndex:0], bound = q->gm;
+        cd_t c;
+        cd_base(&c, q->m, q->shade, 0);
+        draw_item(e, dev, g, &g->items[q->first], &c, q->col);
     }
+    return n;
+}
+
+void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
+    gta2_view3d_cars_glass(e, -1.0f);                 /* what is left: nearer than every blended sprite */
     g_frame_ok = 0;
     if (!g_open) return;
     uint32_t t = hle_ticks_ms();
@@ -601,12 +616,13 @@ void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
 
 void gta2_view3d_cars_exit(void) {
     g_exit = 1;
-    if (!g_draw_thread_set || pthread_equal(pthread_self(), g_draw_thread)) {
+    if (g_draw_thread_set && pthread_equal(pthread_self(), g_draw_thread)) {
         cache_close();
         free(g_trans), g_trans = NULL;
         [g_pp_solid release], [g_pp_trans release], [g_ds_write release], [g_ds_test release], [g_smp release], [g_white release];
         g_pp_solid = g_pp_trans = nil, g_ds_write = g_ds_test = nil, g_smp = nil, g_white = nil, g_gpu = 0;
     } else {
-        fprintf(stderr, "[3d] cars: the process leaves from another thread; the models are left to its end\n");
+        fprintf(stderr, "[3d] cars: the process leaves from %s; the models are left to its end\n",
+                g_draw_thread_set ? "another thread" : "before any 3D frame");
     }
 }

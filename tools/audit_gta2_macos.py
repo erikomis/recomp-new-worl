@@ -148,9 +148,12 @@ def main():
     parser.add_argument("--widescreen", action="store_true",
                         help="Hor+ on screens wider than 4:3 (changes the view the game's logic tests)")
     parser.add_argument("--cars3d", choices=("gta3", "boxes"),
-                        help="the 3D view's cars: the GTA III models or boxes (an ini beside the session's binary)")
+                        help="the 3D view's cars: the GTA III models or boxes (an ini beside the session's binary). "
+                             "Without it the session still gets a gta2-macos.ini with [game] cars3d=gta3 and cars3d_dir "
+                             "when gta3-cars/ is beside --binary")
     parser.add_argument("--cars3d-dir", type=Path,
-                        help="the GTA III models' folder (default: gta3-cars beside --binary, if it is there)")
+                        help="the GTA III models' folder (default: gta3-cars beside --binary, if it is there; "
+                             "given or found, it goes into the session's gta2-macos.ini)")
     parser.add_argument("--eager-locks", action="store_true",
                         help="read GPU pixels back at every DirectDraw lock (the earlier behaviour), for comparison")
     args = parser.parse_args()
