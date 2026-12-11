@@ -213,6 +213,7 @@ typedef struct {
     uint64_t spd_tick;
     uint32_t spd_n;                 /* ticks measured since the slot was (re)set; 0: no place yet */
     float speed;                    /* blocks/s, eased */
+    float scale, scale_from, scale_to, scale_age;   /* the drawing scale and its blend (g3p_scale_step); all 0: not set yet */
 } g3p_slot_t;
 
 typedef struct {
@@ -268,5 +269,54 @@ void g3p_pose_slot(const g3p_model_t *m, const g3p_slot_t *s, const g3p_anim_t *
  * v3d_car_matrix maps a car (a mirror: the map is y-down), scaled by scale (blocks per GTA III unit), at pos
  * with its feet (foot, model units) on pos[2]. */
 void g3p_world_matrix(float heading, const float pos[3], float foot, float scale, float w[12]);
+
+/* ---- stage 2: one-shot clips, held frames, per-bone layers, root modes ------
+ * The pose in steps, for poses that are more than stage 1's cross-fade of whole clips: sample each clip into
+ * per-bone locals (g3p_locals), mix some bones of one set over another (g3p_locals_mix), then chain them to model
+ * space (g3p_locals_pose). g3p_locals + g3p_locals_mix over G3P_ALL_BONES + g3p_locals_pose (G3P_LOOP) is what
+ * g3p_pose_blend does. No allocation: the locals are the caller's. */
+enum { G3P_LOOP = 0, G3P_HOLD = 1 };                /* t wraps over the duration; t held in 0..duration (the last key holds) */
+enum { G3P_ROOT_KEEP = 0, G3P_ROOT_DROP_XY = 1 };   /* stage 1's drop_root_xy values. KEEP: anchored (car clips: the caller
+                                                       puts the model origin at the door or seat point); DROP_XY: x and y
+                                                       zeroed, z from the clip (locomotion, falls, death) */
+#define G3P_ALL_BONES 0xFFFFu
+#define G3P_SCALE_BLEND_S 0.2f                      /* g3p_scale_step's blend, seconds */
+
+typedef struct {
+    float q[G3P_MAX_BONES][4];                      /* each bone's local rotation (x y z w, unit) ... */
+    float t[G3P_MAX_BONES][3];                      /* ... and translation */
+} g3p_locals_t;
+
+/* Samples a at t in mode (G3P_LOOP or G3P_HOLD; a NaN t samples 0). a NULL: the bind pose. A bone with no track (or
+ * a track with no keys) keeps its bind local; the root (bone 0) takes its track's translation, the others keep
+ * their bind translation, as in g3p_pose_blend. Bones past nbones: the identity rotation, no translation. */
+void g3p_locals(const g3p_model_t *m, const g3p_anim_t *a, float t, int mode, g3p_locals_t *out);
+/* For each bone i < nbones with bit i in mask: dst's rotation slerped toward src's by w (the short way), its
+ * translation lerped. w is clamped to 0..1; at w <= 0 (or NaN) dst is unchanged. */
+void g3p_locals_mix(const g3p_model_t *m, g3p_locals_t *dst, const g3p_locals_t *src, float w, uint32_t mask);
+/* The root rule (root: G3P_ROOT_KEEP or G3P_ROOT_DROP_XY), the chain and the palette, as g3p_pose_blend: either
+ * output may be NULL; bones past nbones are the identity. */
+void g3p_locals_pose(const g3p_model_t *m, const g3p_locals_t *l, int root, float out_palette[G3P_MAX_BONES][12],
+                     float out_world[G3P_MAX_BONES][12]);
+/* The bones a keys (tracks with keys, matched to the skeleton by name): bit i for bone i. */
+uint32_t g3p_anim_mask(const g3p_model_t *m, const g3p_anim_t *a);
+/* The bone named bone (case-insensitive) and every bone below it; 0 if it is absent. The upper body is
+ * g3p_subtree_mask(m, "Smid"). A partial clip's layer mask is g3p_anim_mask(m, upper) & that; a full clip used as
+ * the upper layer takes the subtree mask alone. */
+uint32_t g3p_subtree_mask(const g3p_model_t *m, const char *bone);
+/* A one-shot clip's time at phase (clamped to 0..1, NaN 0): phase * duration. 0 for a NULL clip. */
+float g3p_once_time(const g3p_anim_t *a, float phase);
+/* The phase of a GTA2 animation: (frame + clamp(ticks_in_frame / ticks_per_frame, 0, 1)) / nframes, clamped to
+ * 0..1; -1 when nframes <= 0, ticks_per_frame <= 0 or frame < 0 (the caller then keeps the last pose). */
+float g3p_game_phase(int frame, float ticks_in_frame, int ticks_per_frame, int nframes);
+/* The translation of a's root track (its first track with a translation and keys) at t in mode; 0 if it has none.
+ * A clip's travel is its end minus its start (a get-in ends on the seat). */
+void g3p_root_at(const g3p_anim_t *a, float t, int mode, float out[3]);
+
+/* The slot's drawing scale (blocks per GTA III unit) toward target: dt clamped to 0..0.1; the first call (the slot
+ * new or reset: scale_to 0) snaps to target; a new target starts a linear blend from the current scale over
+ * G3P_SCALE_BLEND_S (a ped's size does not jump at a car door). A target that is not a positive finite number
+ * changes nothing. Returns the current scale (target for a NULL slot). */
+float g3p_scale_step(g3p_slot_t *s, float target, float dt);
 
 #endif

@@ -1051,6 +1051,135 @@ void g3p_world_matrix(float heading, const float pos[3], float foot, float scale
     memcpy(w, m, sizeof m);
 }
 
+/* ---- stage 2: one-shot clips, held frames, per-bone layers, root modes ------ */
+
+/* the clip's time in mode: looped as the stage-1 pose does, or held in 0..duration (the last key holds); NaN is 0 */
+static float mode_time(const g3p_anim_t *a, float t, int mode)
+{
+    if (t != t) t = 0.0f;
+    if (mode != G3P_HOLD) return loop_time(a, t);
+    if (!a || !(a->duration > 0.0f) || !(t > 0.0f)) return 0.0f;
+    return t < a->duration ? t : a->duration;
+}
+
+static uint32_t bone_count(const g3p_model_t *m)
+{
+    uint32_t nb = m ? m->nbones : 0;
+    return nb > G3P_MAX_BONES ? G3P_MAX_BONES : nb;
+}
+
+void g3p_locals(const g3p_model_t *m, const g3p_anim_t *a, float t, int mode, g3p_locals_t *out)
+{
+    uint32_t i, nb = bone_count(m);
+    if (!out) return;
+    t = mode_time(a, t, mode);
+    for (i = 0; i < nb; i++) {
+        const g3p_bone_t *bone = &m->bones[i];
+        const g3p_track_t *tr = find_track(a, i, bone->name);
+        float bind_q[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        const float bind_t[3] = { bone->local[3], bone->local[7], bone->local[11] };
+        if (!tr) quat_from_matrix(bone->local, bind_q);
+        layer(tr, t, i == 0, bind_q, bind_t, out->q[i], out->t[i]);
+    }
+    for (i = nb; i < G3P_MAX_BONES; i++) {
+        out->q[i][0] = out->q[i][1] = out->q[i][2] = 0.0f;
+        out->q[i][3] = 1.0f;
+        out->t[i][0] = out->t[i][1] = out->t[i][2] = 0.0f;
+    }
+}
+
+void g3p_locals_mix(const g3p_model_t *m, g3p_locals_t *dst, const g3p_locals_t *src, float w, uint32_t mask)
+{
+    uint32_t i, nb = bone_count(m);
+    if (!dst || !src || !(w > 0.0f)) return;
+    if (w > 1.0f) w = 1.0f;
+    for (i = 0; i < nb; i++) {
+        float q[4];
+        int k;
+        if (!(mask >> i & 1u)) continue;
+        slerp(dst->q[i], src->q[i], w, q);
+        memcpy(dst->q[i], q, sizeof q);
+        for (k = 0; k < 3; k++) dst->t[i][k] += w * (src->t[i][k] - dst->t[i][k]);
+    }
+}
+
+void g3p_locals_pose(const g3p_model_t *m, const g3p_locals_t *l, int root, float out_palette[G3P_MAX_BONES][12],
+                     float out_world[G3P_MAX_BONES][12])
+{
+    float world[G3P_MAX_BONES][12];
+    uint32_t i, nb = l ? bone_count(m) : 0;
+    for (i = 0; i < nb; i++) {
+        const g3p_bone_t *bone = &m->bones[i];
+        float local[12];
+        quat_to_matrix(l->q[i], l->t[i], local);
+        if (i == 0 && root != G3P_ROOT_KEEP) local[3] = local[7] = 0.0f;
+        if (bone->parent < 0) memcpy(world[i], local, sizeof local);
+        else mat_mul(world[bone->parent], local, world[i]);
+    }
+    for (i = nb; i < G3P_MAX_BONES; i++) memcpy(world[i], ident, sizeof ident);
+    if (out_palette) {
+        for (i = 0; i < nb; i++) mat_mul(world[i], m->bones[i].inv, out_palette[i]);
+        for (i = nb; i < G3P_MAX_BONES; i++) memcpy(out_palette[i], ident, sizeof ident);
+    }
+    if (out_world) memcpy(out_world, world, sizeof world);
+}
+
+uint32_t g3p_anim_mask(const g3p_model_t *m, const g3p_anim_t *a)
+{
+    uint32_t i, nb = bone_count(m), mask = 0;
+    for (i = 0; i < nb; i++)
+        if (find_track(a, i, m->bones[i].name)) mask |= 1u << i;
+    return mask;
+}
+
+uint32_t g3p_subtree_mask(const g3p_model_t *m, const char *bone)
+{
+    uint32_t i, j, nb = bone_count(m), mask;
+    if (!bone) return 0;
+    for (j = 0; j < nb && strcasecmp(m->bones[j].name, bone); j++) {}
+    if (j == nb) return 0;
+    mask = 1u << j;
+    for (i = j + 1; i < nb; i++) {                  /* a parent is always an earlier bone */
+        int32_t p = m->bones[i].parent;
+        if (p >= 0 && (uint32_t)p < nb && (mask >> p & 1u)) mask |= 1u << i;
+    }
+    return mask;
+}
+
+float g3p_once_time(const g3p_anim_t *a, float phase)
+{
+    if (!a || !(phase > 0.0f)) return 0.0f;
+    if (phase > 1.0f) phase = 1.0f;
+    return phase * a->duration;
+}
+
+float g3p_game_phase(int frame, float ticks_in_frame, int ticks_per_frame, int nframes)
+{
+    float f, p;
+    if (nframes <= 0 || ticks_per_frame <= 0 || frame < 0) return -1.0f;
+    f = ticks_in_frame / (float)ticks_per_frame;
+    if (!(f > 0.0f)) f = 0.0f;
+    if (f > 1.0f) f = 1.0f;
+    p = ((float)frame + f) / (float)nframes;
+    return p > 1.0f ? 1.0f : p;
+}
+
+void g3p_root_at(const g3p_anim_t *a, float t, int mode, float out[3])
+{
+    uint32_t i;
+    float q[4];
+    if (!out) return;
+    out[0] = out[1] = out[2] = 0.0f;
+    if (!a) return;
+    t = mode_time(a, t, mode);
+    for (i = 0; i < a->ntracks; i++) {
+        const g3p_track_t *tr = &a->tracks[i];
+        if (!tr->has_trans || !tr->nkeys) continue;
+        sample(tr, t, q, out);
+        return;
+    }
+}
+
 /* ---- the pool ------------------------------------------------------------- */
 
 #define FADE_S 0.15f
@@ -1213,4 +1342,29 @@ void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, f
             s->prev_clip = s->prev2_clip = -1;
         }
     }
+}
+
+float g3p_scale_step(g3p_slot_t *s, float target, float dt)
+{
+    float f;
+    if (!s) return target;
+    if (!(target > 0.0f) || !isfinite(target)) return s->scale;
+    if (!(dt > 0.0f)) dt = 0.0f;
+    if (dt > DT_MAX) dt = DT_MAX;
+    if (!(s->scale_to > 0.0f)) {                    /* not set yet: the first call snaps */
+        s->scale = s->scale_from = s->scale_to = target;
+        s->scale_age = G3P_SCALE_BLEND_S;
+        return s->scale;
+    }
+    if (target != s->scale_to) {                    /* a new target: from where it is now */
+        s->scale_from = s->scale;
+        s->scale_to = target;
+        s->scale_age = 0.0f;
+    }
+    if (s->scale_age < G3P_SCALE_BLEND_S) {
+        s->scale_age += dt;
+        f = s->scale_age / G3P_SCALE_BLEND_S;
+        s->scale = f >= 1.0f ? s->scale_to : s->scale_from + (s->scale_to - s->scale_from) * f;
+    }
+    return s->scale;
 }
