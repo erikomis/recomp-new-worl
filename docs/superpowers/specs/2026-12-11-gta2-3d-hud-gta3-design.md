@@ -176,6 +176,24 @@ Por que ler a tabela em vez de decodificá-la uma vez e escrever no código:
 - vale para qualquer `gta2.exe` que a tradução aceite;
 - e, se um dia um tipo apontar para outro lugar, o cilindro simplesmente não aparece, em vez de aparecer debaixo de um carro.
 
+#### Resultado da etapa 0 (11 de dezembro de 2026)
+
+A tabela lida do jogo em wil (`[3d] marks: target types: ...`), a mesma em todas as rodadas:
+
+| Tipo | Destino | Classe |
+|---|---|---|
+| 0 (vazio) | `0x4C7E1D` | desconhecida (fora dos cinco; o tipo 0 é o alvo vazio e nunca é classificado) |
+| 1 | `0x4C7DF9` | lugar |
+| 2 | `0x4C7D60` | pessoa ou sprite |
+| 3 | `0x4C7DA2` | carro |
+| 4 | `0x4C7DC1` | objeto |
+| 5 | `0x4C7DF9` | lugar |
+| 6 | `0x4C7D0A` | pessoa |
+
+- **O tipo 4 não é pessoa nem carro: é objeto.** Em jogo, os alvos de tipo 4 são os das setas dos telefones (cores 1 a 3), parados nas células dos orelhões, aos pares nos telefones duplos.
+- **O tipo 5 é lugar,** como se supunha: são as três setas das gangues (cor 4).
+- Nenhuma missão foi aceita na rodada; ver o audit.
+
 ### Etapa 1: o conversor (`gta3-marks`)
 
 - **O script.** `tools/gta3_xbox_marks.py convert <iso> build-macos/bin/gta3-marks` é o quarto conversor. Usa o pacote `tools/gta3_xbox` sem leitor novo e o mesmo escritor atômico dos outros três: uma pasta própria, `index.txt` com o hash do disco e `textures.bin` no formato de hoje.

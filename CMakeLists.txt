@@ -158,6 +158,7 @@ if(APPLE)
             src/macos/gta2_view3d_spr.c
             src/macos/gta2_view3d_live.c
             src/macos/gta2_view3d_arrow.c
+            src/macos/gta2_view3d_marks.c
             src/macos/gta2_view3d_tiles.c
             src/macos/gta2_view3d_water.c
             src/macos/gta2_view3d_water.m
@@ -461,6 +462,13 @@ if(APPLE)
             target_include_directories(gta2_view3d_arrow_test PRIVATE src/macos)
             target_link_libraries(gta2_view3d_arrow_test PRIVATE m)
             add_test(NAME gta2_view3d_arrow COMMAND gta2_view3d_arrow_test)
+            # GTA III markers and radar for GTA2's 3D view: the target types' classes. Pure C, under ASan/UBSan.
+            add_executable(gta2_view3d_marks_test tests/gta2_view3d_marks_test.c src/macos/gta2_view3d_marks.c)
+            target_include_directories(gta2_view3d_marks_test PRIVATE src/macos)
+            target_compile_options(gta2_view3d_marks_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_view3d_marks_test PRIVATE -fsanitize=address,undefined)
+            add_test(NAME gta2_view3d_marks COMMAND gta2_view3d_marks_test)
+            set_tests_properties(gta2_view3d_marks PROPERTIES ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             add_test(NAME gta2_hd_pack COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_hd_pack.py")
             # GTA III Xbox disc reader (XDVDFS, IMG, LZO1X); the real-disc part runs when GTA3_XBOX_ISO names the user's own image.

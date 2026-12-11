@@ -4394,3 +4394,40 @@ mesmo quadro, e a tabela do 3D ainda não foi lida. Mesmo depois, `g_anim`
 é só o quadro atual da animação (as linhas de 5 s mostram de 8 a 11 tiles
 trocados por quadro em wil), e um quadro pode ser igual à sua base. A água
 vem, portanto, dos registros ANIM do mapa, como decidido.
+
+## Vista 3D com marcadores e radar do GTA III: os tipos de alvo lidos da tabela do jogo (11 de dezembro de 2026)
+
+`sub_004C7CF0` atualiza o lugar de cada alvo de seta a cada tick saltando por uma tabela de 7 endereços em `0x4C7E24`
+(`MEM32(eax * 4 + 0x4C7E24)` em `recomp_0021.c`, 0x004C7D03). A vista 3D lê essa tabela uma vez por nível (a mesma
+chave de `fx_level_update`), só leitura, com `guest_read`, e classifica cada destino (`gta2_view3d_marks.c`): nenhum
+número de tipo fica escrito no código. O log de abertura, igual em todas as rodadas em wil:
+
+| Tipo | Destino | Classe |
+|---|---|---|
+| 1 | `0x4C7DF9` | lugar |
+| 2 | `0x4C7D60` | pessoa ou sprite |
+| 3 | `0x4C7DA2` | carro |
+| 4 | `0x4C7DC1` | objeto |
+| 5 | `0x4C7DF9` | lugar |
+| 6 | `0x4C7D0A` | pessoa |
+
+O tipo 0 (alvo vazio) aponta para `0x4C7E1D`, fora dos cinco, e nunca é classificado.
+
+O que se viu (rodadas em wil, 3D ligado, 1080p, sem som; `work/marks/`, evidência local, não versionada):
+- **O tipo 4 é objeto,** e não pessoa nem carro: são os alvos das setas dos telefones (cores 1 a 3), parados nas
+  células dos orelhões, aos pares nos telefones duplos. O tipo 5 é lugar: as três setas das gangues.
+- **Nenhuma missão foi aceita.** O telefone do começo (158,5; 138,5) mostra "TRAINING MISSION" e "TUTORIAL!", mas
+  nenhuma seta nova apareceu em 1850 ticks; os telefones de gangue não tocavam por perto. O tipo de uma seta de missão
+  fica para as capturas da Task 8.
+- **O HUD do GTA 2 fica todo em cima:** barras de respeito, faixa do pager, cabeças de procurado, multiplicador,
+  dinheiro, corações e arma. Com `--ui-scale 1.5`, com `--widescreen` e com os dois, nada dele cai no quadrado de baixo
+  à esquerda que o radar ocupa (20% da altura vezes 1,5, mais a margem: 367 px a 1080p); só a seta de borda da própria
+  vista 3D, que o radar substitui. Textos de missão embaixo não foram vistos (não houve missão).
+- **A escala do HUD:** a 16:9, `--ui-scale 1.5` sem Hor+ não muda nada (o original já ocupa a largura) e com Hor+ é
+  limitada a 1,33, que dá o mesmo tamanho do HUD sem Hor+. `gta2_ui_scale_get()` devolve o valor pedido, não o limitado.
+- **`cam+0x78..+0x84`** é o retângulo de vista inteiro x0, x1, y0, y1 em Q14 (blocos), como diz
+  `gta2_view3d_live.h`: 9,01 × 6,76 blocos sem Hor+ (4:3) e 12,02 × 6,76 com Hor+ (16:9), centrado no alvo da câmera.
+
+`GTA2_3D_CHECK=marks` registra a cada 30 quadros o tipo, a classe, a cor e se está à vista de cada seta mostrada, e o
+retângulo do jogo. **Repetição:** o trajeto a pé duas vezes, com `marks` e o log das setas contra sem nada: 1140 ticks
+em comum, 0 diferentes.

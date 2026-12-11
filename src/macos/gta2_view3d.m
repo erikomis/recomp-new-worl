@@ -94,6 +94,7 @@
 #include "gta2_view3d_fx.h"
 #include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
+#include "gta2_view3d_marks.h"
 #include "gta2_view3d_peds.h"
 #include "gta2_view3d_shadow.h"
 #include "gta2_view3d_props.h"
@@ -2597,6 +2598,7 @@ static void arrows_report(void) {
                 (unsigned long long)g_ar_edge, (unsigned long long)g_ar_unseen, (unsigned long long)g_ar_dropped);
     g_ar_t0 = t, g_ar_frames = g_ar_shown = g_ar_view = g_ar_edge = g_ar_unseen = g_ar_dropped = 0;
 }
+static void marks_check(int i, uint32_t a, uint32_t tg, const float vp[16]);   /* GTA2_3D_CHECK=marks, beside fx_level_update */
 static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const float view[16], float W, float H, const v3d_uni_t *u) {
     g_ar_frames++;
     arrows_report();
@@ -2630,6 +2632,7 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
             if (!said) said = 1, fprintf(stderr, "[3d] arrows: arrow %d shown with its active target empty; left to the 2D\n", i);
             continue;
         }
+        marks_check(i, a, tg, vp);
         float p[3], rgba[4], head[4], clip[4];
         for (int k = 0; k < 3; k++) p[k] = (float)(int32_t)MEM32(tg + 0x14 + 4u * (uint32_t)k) / 16384.0f;
         int code = (int)MEM32(a + 0x20);
@@ -2819,6 +2822,63 @@ static void fx_level_update(void) {
                 level_name(name, sizeof name), g_fx_base, g_flame0, g_flame0 + g_flame_n - 1,
                 g_flame0 < 0 ? "not read" : n_ok ? "count from info+0x6C" : "count 8, info+0x6C not 1..64");
     }
+}
+
+/* ---- the arrow targets' classes (GTA III markers and radar, stage 0) ----
+ * sub_004C7CF0 refreshes an arrow target's place each tick through a jump table of 7 code addresses at 0x4C7E24, one
+ * per target type ([t+0x10], 0..6; recomp_0021.c, 0x004C7D03: MEM32(eax * 4 + 0x4C7E24)). The table is read once a
+ * level (the same key as fx_level_update's), through guest_read, and each destination classed (gta2_view3d_marks.c):
+ * no type number is written here. g_tgt_cls_ok 0: not read, every type unknown. */
+static int g_tgt_cls[V3D_TGT_KINDS];
+static int g_tgt_cls_ok;
+static uint32_t g_tgt_key[3];
+static int g_tgt_read;
+static void marks_level_update(void) {
+    if (g_tgt_read && !memcmp(g_tgt_key, g_fx_key, sizeof g_tgt_key)) return;
+    memcpy(g_tgt_key, g_fx_key, sizeof g_tgt_key), g_tgt_read = 1;
+    uint32_t dest[V3D_TGT_KINDS];
+    g_tgt_cls_ok = guest_read(V3D_TGT_TABLE_VA, dest, sizeof dest) == 0;
+    v3d_tgt_classes(dest, g_tgt_cls_ok, g_tgt_cls);
+    char lname[64];
+    if (!g_tgt_cls_ok) {
+        fprintf(stderr, "[3d] marks: %s: target types: the table at 0x%06X could not be read; every type unknown\n",
+                level_name(lname, sizeof lname), V3D_TGT_TABLE_VA);
+        return;
+    }
+    char line[512];
+    int n = 0;
+    for (int k = 1; k < V3D_TGT_KINDS && n < (int)sizeof line; k++)
+        n += snprintf(line + n, sizeof line - (size_t)n, "%s%d -> %06X %s", k > 1 ? ", " : "", k, dest[k], v3d_tgt_class_name(g_tgt_cls[k]));
+    fprintf(stderr, "[3d] marks: target types: %s; 0 (empty) -> %06X (%s: sub_004C7CF0's table at 0x%06X, recomp_0021.c "
+            "MEM32(eax * 4 + 0x4C7E24))\n", line, dest[0], level_name(lname, sizeof lname), V3D_TGT_TABLE_VA);
+    for (int k = 1; k < V3D_TGT_KINDS; k++)
+        if (g_tgt_cls[k] == V3D_TGT_UNKNOWN)
+            fprintf(stderr, "[3d] marks: target type %d -> %06X, not one of the five known destinations: unknown (an arrow, no "
+                    "cylinder)\n", k, dest[k]);
+}
+/* GTA2_3D_CHECK=marks: every 30 frames, each shown arrow's target type, its class, the arrow's colour and whether the
+ * target is in view; and once in those frames the game's own view rectangle (g_rect.saved, before the widening: Q14,
+ * x0 x1 y0 y1, gta2_view3d_live.h) beside the camera's target, to confirm its units. */
+static void marks_check(int i, uint32_t a, uint32_t tg, const float vp[16]) {
+    static int on = -1;
+    if (on < 0) on = getenv("GTA2_3D_CHECK") && strstr(getenv("GTA2_3D_CHECK"), "marks");
+    if (!on || g_ar_frames % 30 != 0) return;
+    static uint64_t rect_at;
+    if (rect_at != g_ar_frames) {
+        const uint32_t *r = g_rect.saved;
+        rect_at = g_ar_frames;
+        fprintf(stderr, "[3d] marks check: the game's view rect %d %d %d %d (Q14 x0 x1 y0 y1) = x %.2f..%.2f y %.2f..%.2f blocks, "
+                "%.2f x %.2f, the camera's target %.2f %.2f, tick %u\n", (int32_t)r[0], (int32_t)r[1], (int32_t)r[2], (int32_t)r[3],
+                (int32_t)r[0] / 16384.0, (int32_t)r[1] / 16384.0, (int32_t)r[2] / 16384.0, (int32_t)r[3] / 16384.0,
+                ((int32_t)r[1] - (int32_t)r[0]) / 16384.0, ((int32_t)r[3] - (int32_t)r[2]) / 16384.0, g_cam.tgt[0], g_cam.tgt[1], TICK16());
+    }
+    uint32_t kind = MEM32(tg + 0x10);
+    float p[3], clip[4];
+    for (int k = 0; k < 3; k++) p[k] = (float)(int32_t)MEM32(tg + 0x14 + 4u * (uint32_t)k) / 16384.0f;
+    int cls = g_tgt_cls_ok ? v3d_tgt_class(g_tgt_cls, kind) : V3D_TGT_UNKNOWN;
+    fprintf(stderr, "[3d] marks check: arrow %d kind %u class %s colour %u at %.2f %.2f %.2f %s, tick %u\n", i, kind,
+            v3d_tgt_class_name(cls), MEM32(a + 0x20), p[0], p[1], p[2], v3d_arrow_in_view(vp, p, clip) ? "in view" : "out of view",
+            TICK16());
 }
 
 /* GTA2_3D_CHECK=fire: this frame's particles and burning cars (gta2_view3d_sprite), looked at in fire_frame. */
@@ -3210,6 +3270,7 @@ void gta2_view3d_draw_begin(void) {
     g_city_live = 1;
     map_update();
     fx_level_update();                               /* the particles' BASE, once a level */
+    marks_level_update();                            /* the arrow targets' classes, once a level (the same key) */
     tiles_update();
     if (g_tiles) anim_update(), sky_update();
     tint_take();
