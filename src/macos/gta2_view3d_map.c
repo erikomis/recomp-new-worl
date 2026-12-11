@@ -14,39 +14,42 @@
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }  /* little-endian host */
 static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 
-int v3d_dmap_from_file(const uint8_t *gmp, size_t n, v3d_dmap_t *out) {
-    if (!gmp || !out || n < 6 || memcmp(gmp, "GBMP", 4) != 0) return -1;
-    size_t p = 6;                                     /* "GBMP" and a u16 version, then chunks: type[4], u32 size, data */
-    while (p + 8 <= n) {
-        uint32_t sz = rd32(gmp + p + 4);
-        const uint8_t *d = gmp + p + 8;
-        if (sz > n - (p + 8)) return -1;
-        if (memcmp(gmp + p, "DMAP", 4) == 0) {
-            if (sz < 0x40000 + 4) return -1;
-            void *copy = NULL;
-            if ((uintptr_t)d & 3) {                     /* the arrays are read as u32: a chunk at an odd offset (bil.gmp) is copied */
-                copy = malloc(sz);
-                if (!copy) return -1;
-                memcpy(copy, d, sz);
-                d = copy;
-            }
-            uint32_t ncol = rd32(d + 0x40000);
-            if (ncol > (sz - 0x40008) / 4) { free(copy); return -1; }
-            size_t at = 0x40004 + 4 * (size_t)ncol;
-            if (at + 4 > sz) { free(copy); return -1; }
-            uint32_t nb = rd32(d + at);
-            if (nb > (sz - at - 4) / 12) { free(copy); return -1; }
-            out->base = (const uint32_t *)(const void *)d;
-            out->ncol = ncol;
-            out->colwords = (const uint32_t *)(const void *)(d + 0x40004);
-            out->nblocks = nb;
-            out->blocks = d + at + 4;
-            out->owned = copy;
-            return 0;
-        }
-        p += 8 + (size_t)sz;
+int v3d_gbmp_chunk(const uint8_t *gmp, size_t n, const char tag[4], const uint8_t **p, size_t *len) {
+    if (!gmp || !tag || !p || !len || n < 6 || memcmp(gmp, "GBMP", 4) != 0) return -1;
+    size_t at = 6;                                    /* "GBMP" and a u16 version, then chunks: type[4], u32 size, data */
+    while (at + 8 <= n) {
+        uint32_t sz = rd32(gmp + at + 4);
+        if (sz > n - (at + 8)) return -1;
+        if (memcmp(gmp + at, tag, 4) == 0) { *p = gmp + at + 8; *len = sz; return 0; }
+        at += 8 + (size_t)sz;
     }
-    return -1;
+    return 1;
+}
+
+int v3d_dmap_from_file(const uint8_t *gmp, size_t n, v3d_dmap_t *out) {
+    const uint8_t *d; size_t sz;
+    if (!out || v3d_gbmp_chunk(gmp, n, "DMAP", &d, &sz) != 0) return -1;
+    if (sz < 0x40000 + 4) return -1;
+    void *copy = NULL;
+    if ((uintptr_t)d & 3) {                           /* the arrays are read as u32: a chunk at an odd offset (bil.gmp) is copied */
+        copy = malloc(sz);
+        if (!copy) return -1;
+        memcpy(copy, d, sz);
+        d = copy;
+    }
+    uint32_t ncol = rd32(d + 0x40000);
+    if (ncol > (sz - 0x40008) / 4) { free(copy); return -1; }
+    size_t at = 0x40004 + 4 * (size_t)ncol;
+    if (at + 4 > sz) { free(copy); return -1; }
+    uint32_t nb = rd32(d + at);
+    if (nb > (sz - at - 4) / 12) { free(copy); return -1; }
+    out->base = (const uint32_t *)(const void *)d;
+    out->ncol = ncol;
+    out->colwords = (const uint32_t *)(const void *)(d + 0x40004);
+    out->nblocks = nb;
+    out->blocks = d + at + 4;
+    out->owned = copy;
+    return 0;
 }
 
 void v3d_dmap_free(v3d_dmap_t *m) {

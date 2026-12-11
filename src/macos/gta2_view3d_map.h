@@ -33,6 +33,9 @@ typedef struct {
     void *owned;               /* v3d_dmap_from_file's copy when the chunk is not 4-aligned in the file (bil.gmp); else NULL */
 } v3d_dmap_t;
 
+/* The first chunk tagged tag (4 bytes) of a GBMP file: 0 found (*p, *len its data, inside gmp), 1 none, -1 not GBMP or a
+ * chunk overruns the file. The one walk v3d_dmap_from_file and v3d_anim_from_file share. */
+int  v3d_gbmp_chunk(const uint8_t *gmp, size_t n, const char tag[4], const uint8_t **p, size_t *len);
 int  v3d_dmap_from_file(const uint8_t *gmp, size_t n, v3d_dmap_t *out);  /* finds the DMAP chunk; 0 ok. Looks into gmp, which must outlive it */
 void v3d_dmap_free(v3d_dmap_t *m);                                        /* frees what from_file copied, if anything */
 int  v3d_dmap_from_guest(uint32_t dmap_va, v3d_dmap_t *out);  /* gta2_view3d.m. [[0x662C08]]: +0 base, +0x40000 ncol, +0x40004 nblocks, +0x40008 colwords*, +0x4000C blocks* */

@@ -275,6 +275,17 @@ if(APPLE)
             # Run from the source tree: the test's default data dir is relative, and an exported GTA2_DATA still wins.
             set_tests_properties(gta2_view3d_map PROPERTIES SKIP_RETURN_CODE 77
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+            # GTA2 in 3D's water: which lids are water, from the map's ANIM records. Pure C, under ASan/UBSan; the real part
+            # reads the user's maps from GTA2_DATA, as gta2_view3d_map does.
+            add_executable(gta2_view3d_water_test tests/gta2_view3d_water_test.c src/macos/gta2_view3d_water.c
+                src/macos/gta2_view3d_map.c)
+            target_include_directories(gta2_view3d_water_test PRIVATE src/macos)
+            target_compile_options(gta2_view3d_water_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_view3d_water_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_view3d_water_test PRIVATE m)
+            add_test(NAME gta2_view3d_water COMMAND gta2_view3d_water_test)
+            set_tests_properties(gta2_view3d_water PROPERTIES SKIP_RETURN_CODE 77
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
             # GTA2 in 3D's tiles: the game's animation table read and an HD pack's images made into the 3D array's.
             add_executable(gta2_view3d_tiles_test tests/gta2_view3d_tiles_test.c src/macos/gta2_view3d_tiles.c)
             target_include_directories(gta2_view3d_tiles_test PRIVATE src/macos)
