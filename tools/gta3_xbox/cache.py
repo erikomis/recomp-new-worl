@@ -299,20 +299,36 @@ def read_textures(path):
 
 def pair_parts(names):
     """v2's (dam, pair) of each part, from the names: "_ok" or "_dam" is
-    removed to match a part with its other state (the first of each)."""
+    removed to match a part with its other state (the first of each). The
+    names that pair no other way then go through a tolerant second pass, for
+    GTA III's few dented parts that are spelled differently from their intact
+    ones ("boot_hi_dam01" and "boot_hi_ok", "door_lf_hi_dama" and
+    "door_lf_hi_oka"): trailing digits and whitespace stripped, one "_ok" or
+    "_dam" removed, then "_hi" removed."""
     def stem(n):
         return n.replace("_dam", "", 1) if "_dam" in n else n.replace("_ok", "", 1) if "_ok" in n else None
-    ok, dam = {}, {}
-    for i, n in enumerate(names):
-        k = stem(n)
-        if k is not None:
-            (dam if "_dam" in n else ok).setdefault(k, i)
-    out = []
-    for n in names:
-        k = stem(n)
-        other = (ok if "_dam" in n else dam).get(k) if k is not None else None
-        out.append((1 if "_dam" in n else 0, -1 if other is None else other))
-    return out
+
+    def loose(n):
+        k = stem(n.rstrip(" \t\r\n0123456789"))
+        return None if k is None else k.replace("_hi", "", 1)
+
+    def match(key, left):
+        ok, dam = {}, {}
+        for i in left:
+            k = key(names[i])
+            if k is not None:
+                (dam if "_dam" in names[i] else ok).setdefault(k, i)
+        out = {}
+        for i in left:
+            k = key(names[i])
+            other = (ok if "_dam" in names[i] else dam).get(k) if k is not None else None
+            if other is not None:
+                out[i] = other
+        return out
+
+    pair = match(stem, range(len(names)))
+    pair.update(match(loose, [i for i in range(len(names)) if i not in pair]))
+    return [(1 if "_dam" in n else 0, pair.get(i, -1)) for i, n in enumerate(names)]
 
 
 def write_model(path, m, version=VERSION):

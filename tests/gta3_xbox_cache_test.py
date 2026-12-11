@@ -7,6 +7,7 @@ real conversion into a temporary folder that is removed afterwards. No game
 data is held here or written into the repository."""
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -219,7 +220,7 @@ def weapons_dff():
     return rwt.clump(frames, [gun, low], [(2, 0), (3, 1)])
 
 
-def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", "coronastar", "shad_car", "shad_ped", "water_old"),
+def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", "coronastar", "shad_car", "shad_ped", "corona", "water_old"),
                    weapons=True, misc=True, train=False):
     """The hand-built disc. extra_cars: more ide car lines; damaged: a model
     whose .dff in the archive overruns its clump; particle: the textures of
@@ -389,6 +390,20 @@ class Fixture(unittest.TestCase):
         self.assertEqual(cache.pair_parts(["door_lf_dam", "chassis_hi", "door_lf_ok", "extra1", "x_dam01"]),
                          [(1, 2), (0, -1), (0, 0), (0, -1), (1, -1)])
 
+    def test_pairs_tolerant(self):
+        # The five spellings of the disc: each dented part pairs with its intact one, both ways.
+        names = ["boot_hi_ok", "boot_hi_dam01", "wing_lf_hi_ok01", "wing_lf_hi_dam", "bump_rear_hi_ok",
+                 "bump_rear_dam", "door_rr_hi_ok", "door_rr_hi_dam\t", "door_lf_hi_oka", "door_lf_hi_dama"]
+        self.assertEqual(cache.pair_parts(names),
+                         [(0, 1), (1, 0), (0, 3), (1, 2), (0, 5), (1, 4), (0, 7), (1, 6), (0, 9), (1, 8)])
+        # No intact part to pair with: the dented part stays alone.
+        self.assertEqual(cache.pair_parts(["chassis_hi", "bump_rear_hi_dam"]), [(0, -1), (1, -1)])
+        self.assertEqual(cache.pair_parts(["chassis_hi", "bonnet_hi_ok", "windscreen_hi_ok"]),
+                         [(0, -1), (0, -1), (0, -1)])
+        # An exact pair is never taken by a tolerant match.
+        self.assertEqual(cache.pair_parts(["a_hi_ok", "a_hi_dam", "a_ok01", "a_dam"]),
+                         [(0, 1), (1, 0), (0, 3), (1, 2)])
+
     def test_fx_points(self):
         c = cache.read(self.fixture_v2())
         self.assertEqual(c.models["testcar.g3m"].fx_points,
@@ -523,18 +538,20 @@ class Convert(unittest.TestCase):
         r = run_tool("convert", iso, out)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
-        self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 8 textures; skipped: testboat (boat), "
+        self.assertEqual(r.stdout, "converted 1 cars, 1 wheels, 9 textures; skipped: testboat (boat), "
                                    "ghostcar (no ghostcar.dff in gta3.img)\n"
                                    "env map: Reflection01 from particle.txd\n"
                                    "fx textures: smoke 0, fire 0, explosion 0, flame 0; not in particle.txd: "
                                    + ", ".join(n for _, ns in cars.FX_TEXTURES for n in ns) + "\n"
                                    "shadows: shad_car, shad_ped from particle.txd\n"
+                                   "coronas: corona from particle.txd\n"
                                    "water: water_old from particle.txd\n"
                                    "people points: frontseat 1, backseat 0, doors lf 1 rf 1 lr 0 rr 0\n"
                                    "weapons: testgun from weapons.dff\n"
                                    "derived: none; not written: train_s (no model train), "
                                    "train_flat (no model train_s), linerun_cab (no model linerun), "
                                    "linerun_box (no model linerun)\n"
+                                   "unpaired: testcar door_lf_hi_dam01\n"
                                    "textures not found (drawn untextured): testcar: missingtex\n")
         self.assertEqual(sorted(p.name for p in out.iterdir()),
                          ["index.txt", "testcar.g3m", "textures.bin", "weapon_testgun.g3m",
@@ -546,8 +563,8 @@ class Convert(unittest.TestCase):
         self.assertEqual(c.weapons, [("testgun", "weapon_testgun.g3m")])
         names = [t.name for t in c.textures]
         # "unused" and misc.txd's "unusedmisc" are not stored; of particle.txd only the env map, the two blob shadows and the water.
-        self.assertEqual(sorted(names), ["Reflection01", "bodytex", "gentex", "misctex", "shad_car", "shad_ped",
-                                       "water_old", "wheeltex"])
+        self.assertEqual(sorted(names), ["Reflection01", "bodytex", "corona", "gentex", "misctex", "shad_car",
+                                       "shad_ped", "water_old", "wheeltex"])
         tex = {t.name: t for t in c.textures}
         self.assertEqual((tex["bodytex"].format, tex["bodytex"].w, tex["bodytex"].mips),
                          (cache.FORMATS["BC1"], 4, [bytes([7]) * 8]))
@@ -739,6 +756,19 @@ class Convert(unittest.TestCase):
             self.assertIn("converted 1 cars, 1 wheels, 4 textures;", r.stdout)
             self.assertNotIn("Reflection01", [t.name for t in cache.read(out).textures])
 
+    def test_corona_absent(self):
+        # A particle.txd without corona says so and stores no corona; with it, it is stored.
+        for particle, say, kept in ((("Reflection01", "shad_car", "shad_ped"), "none; not in particle.txd: corona", []),
+                                    (None, "none (no models/particle.txd)", []),
+                                    (("Reflection01", "corona"), "corona from particle.txd", ["corona"])):
+            iso = self.dir / "co.iso"
+            synthetic_disc(iso, particle=particle)
+            out = self.dir / "cars-corona"
+            r = run_tool("convert", iso, out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertRegex(r.stdout, r"\nshadows: [^\n]*\ncoronas: %s\nwater: " % re.escape(say))
+            self.assertEqual([t.name for t in cache.read(out).textures if t.name == "corona"], kept)
+
     def test_shadows_absent(self):
         # A disc whose particle.txd lacks one or both blob shadows says so (the game's "convert again"
         # line then points at this one), and stores what it has.
@@ -826,6 +856,11 @@ class RealConvert(unittest.TestCase):
             self.assertTrue(lines[0].startswith("g3cars 3 "))
             self.assertGreaterEqual(sum(1 for x in lines if x.startswith("car ")), 40)
             self.assertTrue((out / "banshee.g3m").exists())
+            self.assertIn("corona", [t.name for t in cache.read(out).textures])
+            bobcat = cache.read_model(out / "bobcat.g3m")
+            names = [p.name for p in bobcat.parts]
+            dent = names.index("boot_hi_dam01")
+            self.assertEqual(bobcat.parts[dent].pair, names.index("boot_hi_ok"))
             banshee = cache.read_model(out / "banshee.g3m")
             self.assertTrue(any(s.paint == 1 for p in banshee.parts for s in p.subs))
             points = [n for n, _ in banshee.wheel_points]

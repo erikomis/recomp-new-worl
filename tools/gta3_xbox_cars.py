@@ -106,6 +106,8 @@ FX_TEXTURES = (("smoke", ("smokeII_1", "smokeII_2", "smokeII_3", "smokeII_4")),
                ("flame", ("flame01", "flame05", "flame09", "flame13", "flame17", "flame21")))
 # GTA III's blob shadows of models/particle.txd (re3's CShadows loads them by name): under cars, under people.
 SHADOW_TEXTURES = ("shad_car", "shad_ped")
+# GTA III's corona of models/particle.txd (re3's CCoronas loads it by name): the glow of lamps and lights.
+CORONA_TEXTURES = ("corona",)
 # GTA III's water texture of models/particle.txd: the 3D view of GTA2 draws its water tiles with it.
 WATER_TEXTURES = ("water_old",)
 LIGHT_DUMMIES = ("headlights", "taillights")
@@ -365,12 +367,14 @@ def env_map(disc, textures):
     materials), stored in textures.bin under its own name like any texture.
     Also stores the particle sprites (FX_TEXTURES) and the blob shadows
     (SHADOW_TEXTURES, by name, no index line: the 3D view finds them in
-    textures.bin) and the water (WATER_TEXTURES, the same way) of the same file.
+    textures.bin), GTA III's corona (CORONA_TEXTURES, the same way) and the
+    water (WATER_TEXTURES, the same way) of the same file.
     Returns (what the summary says of the env map, the index's fx lines,
-    what the summary says of the sprites, of the shadows, of the water)."""
+    what the summary says of the sprites, of the shadows, of the coronas,
+    of the water)."""
     if not any(p.lower() == "models/particle.txd" for p, _ in disc.list()):
         none = "none (no models/particle.txd)"
-        return (none, [], none, none + "; the 3D view keeps the dark rectangle",
+        return (none, [], none, none + "; the 3D view keeps the dark rectangle", none,
                 none + "; the 3D view keeps the tiles")
     particle = read_dict(disc.read("models/particle.txd"), "particle.txd")
     fx, absent = [], []
@@ -390,6 +394,13 @@ def env_map(disc, textures):
     shad_say = ", ".join(shad) + " from particle.txd" if shad else "none"
     if lost:
         shad_say += "; not in particle.txd: %s; the 3D view keeps the dark rectangle" % ", ".join(lost)
+    glow = [n for n in CORONA_TEXTURES if n in particle]
+    for n in glow:
+        textures.index(n, (particle,), "particle")
+    dark = [n for n in CORONA_TEXTURES if n not in particle]
+    corona_say = ", ".join(glow) + " from particle.txd" if glow else "none"
+    if dark:
+        corona_say += "; not in particle.txd: " + ", ".join(dark)
     wet = [n for n in WATER_TEXTURES if n in particle]
     for n in wet:
         textures.index(n, (particle,), "particle")
@@ -398,9 +409,9 @@ def env_map(disc, textures):
     if dry:
         water_say += "; not in particle.txd: %s; the 3D view keeps the tiles" % ", ".join(dry)
     if ENV_MAP not in particle:
-        return "none (no %s in particle.txd)" % ENV_MAP, fx, fx_say, shad_say, water_say
+        return "none (no %s in particle.txd)" % ENV_MAP, fx, fx_say, shad_say, corona_say, water_say
     textures.index(ENV_MAP, (particle,), "env map")
-    return "%s from particle.txd" % particle[ENV_MAP].name, fx, fx_say, shad_say, water_say
+    return "%s from particle.txd" % particle[ENV_MAP].name, fx, fx_say, shad_say, corona_say, water_say
 
 
 def convert_into(iso, folder, derived_path=DERIVED_LIST):
@@ -427,6 +438,7 @@ def convert_into(iso, folder, derived_path=DERIVED_LIST):
             done, skipped, wheels = [], [], []
             sources = {}                                     # the models the derived list names
             have = dict.fromkeys(PEOPLE_DUMMIES, 0)          # cars with each people point
+            unpaired = []                                    # (car, its _ok/_dam parts with no other state)
 
             def build(car, wheel, colpairs):
                 m = car["model"]
@@ -459,12 +471,15 @@ def convert_into(iso, folder, derived_path=DERIVED_LIST):
                 f = m.lower() + ".g3m"
                 cache.write_model(os.path.join(folder, f), model, cache.VERSION_3)
                 done.append((m, f))
+                lost = [p.name for p in model.parts if p.pair < 0 and ("_ok" in p.name or "_dam" in p.name)]
+                if lost:
+                    unpaired.append((m, lost))
                 for n, _ in model.people_points:
                     have[n] += 1
                 if wheel not in wheels:
                     wheels.append(wheel)
 
-            env, fx, fx_say, shad_say, water_say = env_map(disc, textures)
+            env, fx, fx_say, shad_say, corona_say, water_say = env_map(disc, textures)
 
             taken = {c["model"].lower() for c in cars}
             made, not_written = [], []
@@ -515,6 +530,7 @@ def convert_into(iso, folder, derived_path=DERIVED_LIST):
              "env map: " + env,
              "fx textures: " + fx_say,
              "shadows: " + shad_say,
+             "coronas: " + corona_say,
              "water: " + water_say]
     lines.append("people points: frontseat %d, backseat %d, doors lf %d rf %d lr %d rr %d"
                  % (have["ped_frontseat"], have["ped_backseat"], have["door_lf_dummy"], have["door_rf_dummy"],
@@ -527,6 +543,8 @@ def convert_into(iso, folder, derived_path=DERIVED_LIST):
         lines.append("weapons: none (no models/Generic/weapons.dff)")
     lines.append("derived: %s; not written: %s" % (", ".join(say for _, _, say in made) or "none",
                                                    ", ".join(not_written) or "none"))
+    if unpaired:
+        lines.append("unpaired: " + "; ".join("%s %s" % (m, " ".join(ns)) for m, ns in unpaired))
     if textures.missing:
         by_model = {}
         for model, name in textures.missing:
