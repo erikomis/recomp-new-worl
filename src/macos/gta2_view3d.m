@@ -89,6 +89,7 @@
 #include "gta2_view3d_carfit.h"
 #include "gta2_view3d_corona.h"
 #include "gta2_view3d_cars.h"
+#include "gta2_fx3d.h"
 #include "gta2_view3d_fx.h"
 #include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
@@ -287,6 +288,7 @@ static void blend_note(const v3d_sprite_t *s) {
 }
 static void corner_check(const v3d_sprite_t *s, const rvert_t *a, const rvert_t *b, const rvert_t *c);
 static void fire_note_image(int w, int h);
+static void shots_note_image(int w, int h);
 static void over_note(const v3d_sprite_t *s);
 static int topdown_on(void);
 static float maxf3(float a, float b, float c) { return fmaxf(a, fmaxf(b, c)); }
@@ -443,6 +445,7 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
         opaque_part(st->tex, &r, s->part, s->roof, &s->roof_ok);   /* and its roof colour (a lamp bar's: its lamp's), kept with it */
     else opaque_part(st->tex, &r, s->part, NULL, NULL);
     fire_note_image(r.w, r.h);
+    shots_note_image(r.w, r.h);
     float ds = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
     float dt = (b->u - a->u) * (c->v - a->v) - (b->v - a->v) * (c->u - a->u);
     s->flags = (ds * dt < 0 ? V3D_MIRRORED : 0) | (st->colorkey ? V3D_KEYED : 0);
@@ -2667,6 +2670,175 @@ static uint8_t g_fimg_said[256];                     /* a rel's image size said 
 static uint64_t g_fire_frames;
 static uint32_t g_fire_t0, g_fire_t5;
 
+/* GTA2_3D_CHECK=shots (a word beside fire; a diagnostic): the weapon particles, read and logged (shots plan, stage
+ * 0a). Every type 8 sprite whose rel is outside the ranges already known (g3fx_classify's classes, the ambient dot
+ * 0x10, the fire's sparks 0x03..0x11 and 0x00) gets one line a world tick of its life: its place, its angle (the word
+ * +0x00), the four corners [[spr+4]+0x0C+8k], its image's size, the sprite's own words +0x00..+0x34 printed raw (never
+ * followed: +8 of a particle is not an object), and the frame's nearest ped (its sprite's fields, ped_read). Each
+ * address is followed in a fixed table: a sprite met again after it was gone, or whose rel went back, is said so.
+ * The bullet in flight is not a particle: it is a code object drawn as a type 4 sprite, its object at [spr+8] (type 4:
+ * an object, as props_note reads it) and its kind at [obj+0x18]: 254 the machine gun's, 265 the pistol's (seen with
+ * GTA2_3D_CHECK=props: work/shots/wall3, wall6). Any other type 4 code object seen moving 0.1 block or more in a tick
+ * joins them (said once, at most SHOTS_KINDS kinds). Each gets the same line, "obj OBJ kind K" for "rel", with the
+ * object's words +0x00..+0x4C.
+ * Reads go through guest_read; nothing is written. The lines are capped at SHOTS_CAP a second, the rest counted. */
+#define SHOTS_PARTS 512                              /* noted a frame */
+#define SHOTS_TRACK 1024                             /* followed, by address */
+#define SHOTS_CAP 400                                /* lines a second */
+#define SHOTS_WORDS 14                               /* +0x00..+0x34 */
+#define SHOTS_OBJ_WORDS 20                           /* a bullet object's +0x00..+0x4C */
+#define SHOTS_KINDS 16                               /* the code object kinds followed as bullets */
+#define SHOTS_WATCH 256                              /* type 4 code objects watched for motion, by address */
+typedef struct { uint32_t spr; int rel; float pos[3]; uint32_t w[SHOTS_WORDS]; int32_t c[8]; uint8_t w_ok, c_ok, ow_ok; int px[2];
+                 uint32_t obj, kind, ow[SHOTS_OBJ_WORDS]; } shots_part_t;
+typedef struct { uint32_t spr, kind, tick; float pos[2]; } shots_watch_t;
+static uint32_t g_sh_kind[SHOTS_KINDS] = { 254, 265 };
+static int g_sh_nkind = 2;
+static shots_watch_t g_sw[SHOTS_WATCH];
+typedef struct { uint32_t spr, t0, t1; int rel0, last_rel; uint64_t f1; uint32_t lives; uint8_t obj; } shots_track_t;   /* obj: a bullet */
+static shots_part_t g_sp[SHOTS_PARTS];
+static int g_nsp, g_sp_over;
+static shots_track_t g_stk[SHOTS_TRACK];
+static uint64_t g_shots_frames;
+static uint32_t g_shots_t0, g_shots_lines, g_shots_dropped;
+static int check_word(const char *w);
+static int shots_on(void) {
+    static int on = -1;
+    if (on < 0) on = check_word("shots");
+    return on;
+}
+static int shots_known(int rel) {
+    return g3fx_classify(rel, NULL, NULL) != G3FX_NONE || rel == 0x00 || (rel >= 0x03 && rel <= 0x11);
+}
+/* A type 4 code object's kind: followed as a bullet when it is one of g_sh_kind, or when this very sprite is seen moving
+ * 0.1 block or more from one world tick to the next (the kind is then added, said once). */
+static int shots_bullet_kind(uint32_t spr, uint32_t kind, const float pos[3]) {
+    for (int i = 0; i < g_sh_nkind; i++) if (g_sh_kind[i] == kind) return 1;
+    uint32_t tick = MEM16(TICK_VA), h = (spr >> 4) * 2654435761u >> 24 & (SHOTS_WATCH - 1);
+    shots_watch_t *w = NULL;
+    for (int k = 0; k < 8 && !w; k++, h = (h + 1) & (SHOTS_WATCH - 1))
+        if (g_sw[h].spr == spr || !g_sw[h].spr) w = &g_sw[h];
+    if (!w) w = &g_sw[(spr >> 4) * 2654435761u >> 24 & (SHOTS_WATCH - 1)];   /* the probe full: its first entry, replaced */
+    if (w->spr == spr && w->kind == kind && w->tick == tick) return 0;       /* this tick already */
+    int moved = w->spr == spr && w->kind == kind && (uint16_t)(tick - w->tick) == 1 &&
+                hypotf(pos[0] - w->pos[0], pos[1] - w->pos[1]) >= 0.1f;
+    float d = w->spr == spr ? hypotf(pos[0] - w->pos[0], pos[1] - w->pos[1]) : 0;
+    *w = (shots_watch_t){ spr, kind, tick, { pos[0], pos[1] } };
+    if (!moved || g_sh_nkind == SHOTS_KINDS) return 0;
+    g_sh_kind[g_sh_nkind++] = kind;
+    fprintf(stderr, "[3d] shots: tick %u code object kind %u moves (spr %08X at %.3f,%.3f, %.3f blocks in a tick): followed from now as a bullet\n",
+            tick, kind, spr, pos[0], pos[1], d);
+    return 1;
+}
+/* At a sprite's call: noted for shots_frame when it is a type 8 particle of a rel not already known, or a bullet. */
+static void shots_note(uint32_t spr, uint32_t type, const v3d_sprite_t *s) {
+    uint32_t obj = 0, kind = 0;
+    if (type == 4) {                                 /* the bullet: a code object (type 4's +8 is its object) */
+        if (guest_read(spr + 8, &obj, 4) || !obj || guest_read(obj + 0x18, &kind, 4) || !shots_bullet_kind(spr, kind, s->pos)) return;
+    } else if (type != 8 || s->fx_rel < 0 || shots_known(s->fx_rel)) return;
+    if (g_nsp == SHOTS_PARTS) { g_sp_over++; return; }
+    shots_part_t *p = &g_sp[g_nsp++];
+    memset(p, 0, sizeof *p);
+    p->spr = spr, p->rel = obj ? -1 : s->fx_rel, p->obj = obj, p->kind = kind;
+    if (obj && !guest_read(obj, p->ow, sizeof p->ow)) p->ow_ok = 1;
+    memcpy(p->pos, s->pos, sizeof p->pos);
+    uint8_t b[4 * SHOTS_WORDS];
+    if (!guest_read(spr, b, sizeof b)) {
+        p->w_ok = 1;
+        for (int i = 0; i < SHOTS_WORDS; i++) p->w[i] = (uint32_t)b[4 * i] | (uint32_t)b[4 * i + 1] << 8 | (uint32_t)b[4 * i + 2] << 16 | (uint32_t)b[4 * i + 3] << 24;
+        if (p->w[1] && !guest_read(p->w[1] + 0x0C, p->c, sizeof p->c)) p->c_ok = 1;   /* the corners, x and y Q14 */
+    }
+}
+/* The captured image's size (texels) of the particle just noted, if it is this sprite's. */
+static void shots_note_image(int w, int h) {
+    if (shots_on() && g_nsp && g_sp[g_nsp - 1].spr == g_pend_va) g_sp[g_nsp - 1].px[0] = w, g_sp[g_nsp - 1].px[1] = h;
+}
+/* At a frame's end: a line for each noted particle not yet said this tick, with the frame's nearest ped. */
+static void shots_frame(void) {
+    uint32_t tick = MEM16(TICK_VA), now = hle_ticks_ms();
+    uint64_t fr = ++g_shots_frames;
+    if (!g_shots_t0) {
+        g_shots_t0 = now;
+        fprintf(stderr, "[3d] shots: the weapon particles (type 8, rel outside the known ranges) and the bullets (code objects of kinds 254, "
+                        "265 and any seen moving), a line a tick each; at most %d lines a second, the rest counted and said\n", SHOTS_CAP);
+    }
+    if (now - g_shots_t0 >= 1000) {
+        if (g_shots_dropped || g_sp_over)
+            fprintf(stderr, "[3d] shots: tick %u over the cap of %d lines a second: %u lines left out; over %d particles a frame: %d\n", tick,
+                    SHOTS_CAP, g_shots_dropped, SHOTS_PARTS, g_sp_over);
+        g_shots_t0 = now, g_shots_lines = g_shots_dropped = 0, g_sp_over = 0;
+    }
+    uint32_t player = player_of(), me = 0;
+    if (player && guest_read(player + 0x2C4, &me, 4)) me = 0;   /* the player's ped (0x004A7FA2) */
+    for (int i = 0; i < g_nsp; i++) {
+        shots_part_t *p = &g_sp[i];
+        uint32_t h = (p->spr >> 4) * 2654435761u >> 22 & (SHOTS_TRACK - 1);
+        shots_track_t *t = NULL, *empty = NULL, *old = NULL;
+        for (int k = 0; k < SHOTS_TRACK && !t; k++, h = (h + 1) & (SHOTS_TRACK - 1)) {
+            if (g_stk[h].spr == p->spr) t = &g_stk[h];
+            else if (!g_stk[h].spr && !empty) empty = &g_stk[h];
+            else if (g_stk[h].spr && g_stk[h].f1 + 1 < fr && (!old || g_stk[h].f1 < old->f1)) old = &g_stk[h];
+            if (!g_stk[h].spr && empty) break;       /* the probe's end: not followed yet */
+        }
+        const char *what = "";
+        char again[96] = "";
+        if (!t) {                                    /* new: a free entry, else the longest gone */
+            if (!(t = empty ? empty : old)) continue;
+            *t = (shots_track_t){ p->spr, tick, tick, p->rel, p->rel, fr, 1, p->obj != 0 };
+            what = " new";
+        } else if (t->f1 + 1 < fr || p->rel < t->last_rel || (p->obj != 0) != t->obj) {   /* gone a frame, its frames
+                                                                                        began again, or bullet <-> particle */
+            char was[16], last[16];
+            if (t->obj) snprintf(was, sizeof was, "bullet"), snprintf(last, sizeof last, "bullet");
+            else snprintf(was, sizeof was, "rel %02x", t->rel0), snprintf(last, sizeof last, "%02x", t->last_rel);
+            snprintf(again, sizeof again, " again (gone %u ticks, life %u, born %s, last %s)",
+                     (uint32_t)(uint16_t)(tick - t->t1), (uint32_t)(uint16_t)(t->t1 - t->t0) + 1, was, last);
+            t->t0 = tick, t->rel0 = p->rel, t->lives++, t->obj = p->obj != 0;
+            what = again;
+        } else if (t->t1 == tick) {                  /* said this tick */
+            t->f1 = fr, t->last_rel = p->rel;
+            continue;
+        }
+        t->t1 = tick, t->f1 = fr, t->last_rel = p->rel;
+        if (g_shots_lines >= SHOTS_CAP) { g_shots_dropped++; continue; }
+        g_shots_lines++;
+        const v3d_sprite_t *best = NULL;             /* the frame's nearest ped */
+        float bd = 1e9f;
+        for (int k = 0; k < g_nspr; k++) {
+            const v3d_sprite_t *q = &g_spr[k];
+            if (q->kind != K_PED || !q->ped) continue;
+            float d = hypotf(q->pos[0] - p->pos[0], q->pos[1] - p->pos[1]);
+            if (d < bd) bd = d, best = q;
+        }
+        char buf[1536];
+        char rel[32];
+        if (p->obj) snprintf(rel, sizeof rel, "obj %08X kind %u", p->obj, p->kind);
+        else snprintf(rel, sizeof rel, "rel %02x", p->rel);
+        int at = snprintf(buf, sizeof buf, "[3d] shots: tick %u spr %08X %s%s age %u image %dx%d at %.3f,%.3f,%.3f", tick, p->spr, rel,
+                          what, (uint32_t)(uint16_t)(tick - t->t0), p->px[0], p->px[1], p->pos[0], p->pos[1], p->pos[2]);
+        if (p->w_ok) at += snprintf(buf + at, sizeof buf - (size_t)at, " ang %u", p->w[0] & 0xFFFFu);
+        if (p->c_ok)
+            at += snprintf(buf + at, sizeof buf - (size_t)at, " corners %.4f,%.4f %.4f,%.4f %.4f,%.4f %.4f,%.4f", p->c[0] / 16384.0, p->c[1] / 16384.0,
+                           p->c[2] / 16384.0, p->c[3] / 16384.0, p->c[4] / 16384.0, p->c[5] / 16384.0, p->c[6] / 16384.0, p->c[7] / 16384.0);
+        else at += snprintf(buf + at, sizeof buf - (size_t)at, " corners not read");
+        if (p->w_ok) {
+            at += snprintf(buf + at, sizeof buf - (size_t)at, " words");
+            for (int k = 0; k < SHOTS_WORDS; k++) at += snprintf(buf + at, sizeof buf - (size_t)at, " %08X", p->w[k]);
+        } else at += snprintf(buf + at, sizeof buf - (size_t)at, " words not read");
+        if (p->ow_ok) {
+            at += snprintf(buf + at, sizeof buf - (size_t)at, " objwords");
+            for (int k = 0; k < SHOTS_OBJ_WORDS; k++) at += snprintf(buf + at, sizeof buf - (size_t)at, " %08X", p->ow[k]);
+        }
+        if (best)
+            snprintf(buf + at, sizeof buf - (size_t)at, " ped %08X%s st %d flags %08X head %.1f at %.3f,%.3f,%.3f dist %.3f", best->ped,
+                     best->ped == me ? " (player)" : "", best->anim_state, best->ped_flags, (double)(best->heading * 180.0f / (float)M_PI),
+                     best->pos[0], best->pos[1], best->pos[2], bd);
+        else snprintf(buf + at, sizeof buf - (size_t)at, " no ped drawn");
+        fprintf(stderr, "%s\n", buf);
+    }
+    g_nsp = 0;
+}
+
 /* At a sprite's call: its fire fields (always), and with the check on, the frame's note of it. */
 static void fx_read(uint32_t spr, uint32_t type, v3d_sprite_t *s) {
     s->fx_rel = -1, s->flame = 0, s->car_damage = 0, s->car_stage = 0, s->car_a9 = 0;
@@ -2681,6 +2853,7 @@ static void fx_read(uint32_t spr, uint32_t type, v3d_sprite_t *s) {
         if (!guest_read(s->car + 0x74, c, sizeof c))
             s->car_damage = (uint16_t)(c[0] | c[1] << 8), s->car_stage = c[0x8C - 0x74], s->car_a9 = a9 = c[0xA9 - 0x74];
     }
+    if (shots_on()) shots_note(spr, type, s);       /* GTA2_3D_CHECK=shots */
     if (!fire_on()) return;
     if (s->kind == K_CAR && s->car) {                /* every car once (a key script's targets): where, and its state */
         static uint32_t seen[1024];
@@ -2902,6 +3075,7 @@ void gta2_view3d_draw_end(void) {
     sprite_done();
     g_state = 0;
     if (fire_on()) fire_frame();
+    if (shots_on()) shots_frame();
     if (td) return;
     if (g_full) {
         static uint32_t last;

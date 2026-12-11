@@ -102,6 +102,35 @@ Todas são sprites de tipo 8, quadro = BASE + deslocamento, com BASE = `MEM16(ME
 - A pasta dos carros guarda as texturas de efeito em papéis fixos: `G3C_FX_ROLES` 4 e `G3C_MAX_FX_TEX` 8 (`gta2_cars3d.h:19-20`). Crescer isso muda o formato e a versão da pasta.
 - As sombras já mostraram outro caminho: `shad_car` e `shad_ped` entram no `textures.bin` **pelo nome, sem linha de índice**, e o lado C as acha pelo nome ao abrir (`gta2_view3d_cars.m:217-218`). O formato não mudou.
 
+## Resultado da etapa 0 (11 de dezembro de 2026)
+
+O rastreio `GTA2_3D_CHECK=shots` rodou em wil (parede, pessoas, atropelamento, lança-chamas e arma elétrica). Os achados,
+com cada log citado, estão em `.superpowers/sdd/fx2-research/shots-findings.md` (evidência em `work/shots/`, não
+versionada). Muda o que a tabela acima supunha:
+
+- **`0xC5..0xC8` não é a bala: é o clarão do tiro do GTA 2.** Não se move: fica 3 ticks (`c6`, `c7`, `c8`; o `c5` nunca é
+  desenhado), a 0,304 bloco na frente de quem atira, no ângulo dele; um por tiro, inclusive na escopeta. Imagens 6×16,
+  6×16 e 16×16 (um risco laranja e depois um estouro amarelo, no atlas). Intervalo exato: **`0xC6..0xC8`**.
+- **A bala em voo é um objeto de código (sprite de tipo 4), não uma partícula:** tipo 254 na metralhadora (e na com
+  silenciador), 265 na pistola (e na dupla), imagem 2×3, 0,1875 bloco por tick em linha reta, nascendo a 0,309 ou 0,435
+  bloco na frente de quem atira. Os balins da escopeta não foram vistos.
+- **Faíscas: `0x7F..0x82`**, 6 ticks, 6 por bala (24 por tiro de escopeta), nascem onde a bala acabou (mediana 0,06 bloco) e
+  se movem. Também nascem quando um carro raspa: são as faíscas do GTA 2 em geral.
+- **Eixo:** a borda do canto 0 ao canto 3 é sempre o lado longo da imagem e aponta no ângulo do sprite (clarão, jato,
+  raio e bala).
+- **Endereço:** uma partícula guarda o endereço a vida toda; o endereço é reusado logo e entre tipos (clarão, faísca e
+  bala dividem o mesmo conjunto de sprites); quando reusado, recomeça no deslocamento de nascimento do novo tipo.
+- **Quem atirou:** nenhuma palavra do sprite nem do objeto da bala guarda a pessoa. A regra de proximidade deu ao
+  jogador 100% dos tiros dele (só o jogador atirou nas rodadas), acima dos 90%: sem parada.
+- **Clarão no sprite da pessoa:** os quadros de tiro da pessoa não têm clarão (`G3SH_SPRITE_FLASH` = 0); o clarão do GTA 2
+  é a partícula `c6..c8`. O clarão do GTA III deve tomar o lugar dela, não somar outro.
+- **BASE** 305 em wil, ste e bil (os logs do fogo já diziam).
+- **Sangue: caso (c).** Pessoas mortas a tiro e atropeladas, nenhuma partícula fora das conhecidas, e as capturas
+  mostram o corpo sem poça. O GTA 2 não desenha sangue; pela decisão 2 do dono, não entra sangue.
+
+Consequência para as etapas 2 e 4: o traço da bala precisa do objeto de tipo 4 (a etapa 2 lia o lugar errado), e o
+clarão é a troca da partícula `c6..c8`, não um efeito novo por bala. O plano é revisto antes das tarefas 3 a 7.
+
 ## Abordagens consideradas
 
 1. **Só trocar a pele das partículas do GTA 2.** (não escolhida) Cada sprite de arma reconhecido vira um quadro do GTA III no lugar dele: chama, fita, traço, faísca. Nada nasce que o GTA 2 não desenhou.

@@ -4304,3 +4304,26 @@ não versionada):
   `do_debug_keys` no registro.
 
 Build inteira e `ctest` (42/42) passam; nenhuma sessão nova mudou um tick do jogo.
+
+## Vista 3D com tiros do GTA III: as partículas de arma, rastreadas (11 de dezembro de 2026)
+
+`GTA2_3D_CHECK=shots` (só leitura, `guest_read`, nada escrito; uma palavra ao lado de `fire`) registra, uma linha por
+tick de vida, cada sprite de tipo 8 fora dos intervalos já conhecidos e cada bala em voo: lugar, ângulo, os quatro
+cantos, o tamanho da imagem, as palavras do sprite sem segui-las e a pessoa desenhada mais perto; no máximo 400 linhas
+por segundo, e o que passa disso é contado e dito. Rodadas em wil com todas as armas (`GODOFGTA`), 3D ligado, sem som.
+
+O que se viu:
+- os deslocamentos `0xC6..0xC8`, que se pensava serem a bala, são o clarão do tiro: parados 3 ticks a 0,3 bloco na
+  frente de quem atira; o `0xC5` nunca chega a ser desenhado;
+- a bala em voo é um objeto de código desenhado como sprite de tipo 4 (tipo 254 nas metralhadoras, 265 nas pistolas),
+  0,1875 bloco por tick;
+- as faíscas `0x7F..0x82` nascem onde a bala acaba e se movem; também aparecem quando um carro raspa;
+- em toda partícula, a borda do canto 0 ao canto 3 é o lado longo da imagem, no ângulo do sprite;
+- os endereços são reusados logo e entre tipos;
+- nenhuma palavra guarda quem atirou; a regra de proximidade deu ao jogador 100% dos tiros dele;
+- o GTA 2 não desenha sangue: pessoas mortas a tiro e atropeladas, sem partícula e sem poça.
+
+**Repetição:** o trajeto das armas quatro vezes, 3D ligado: sem a variável contra `shots`, 1574 ticks em comum, 0
+diferentes; contra `fire,peds,peds2,shots`, 1574 e 0. As linhas do fogo e de `peds2` marcadas com tick saem iguais com e
+sem `shots` (2668 linhas; as duas a mais são de um tick depois do fim da outra execução). (`work/shots/`: evidência
+local, não versionada.)
