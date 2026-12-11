@@ -159,6 +159,7 @@ if(APPLE)
             src/macos/gta2_view3d_live.c
             src/macos/gta2_view3d_arrow.c
             src/macos/gta2_view3d_tiles.c
+            src/macos/gta2_view3d_water.c
             src/macos/gta2_view3d_carfit.c
             src/macos/gta2_view3d_shadow.c
             src/macos/gta2_view3d_shadow.m

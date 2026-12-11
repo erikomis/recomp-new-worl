@@ -4327,3 +4327,59 @@ O que se viu:
 diferentes; contra `fire,peds,peds2,shots`, 1574 e 0. As linhas do fogo e de `peds2` marcadas com tick saem iguais com e
 sem `shots` (2668 linhas; as duas a mais são de um tick depois do fim da outra execução). (`work/shots/`: evidência
 local, não versionada.)
+
+## Vista 3D com a água do GTA III: a tabela ANIM do jogo, lida e registrada (11 de dezembro de 2026)
+
+**A fonte, escolhida no lift** (`src/recomp/gen_gta2`; os endereços estão no
+comentário acima de `water_tiles_read`, em `gta2_view3d.m`). A primeira das
+três fontes do plano vale, com o fim dado pela segunda:
+
+1. O mapa é `[0x662C08]`: a carga do nível `sub_0045B470` chama
+   `sub_00464990` com `ecx = [0x662C08]` (0x0045B4BF..0x0045B4C6), e o seu
+   laço de chunks passa cada um a `sub_00464890` com o mesmo `ecx`;
+   `sub_004646A0` põe o DMAP em `[mapa+0]`, o `[[0x662C08]]` que
+   `map_update` já lia. O ANIM vai a `sub_00464670`, que aloca os bytes
+   (`sub_004059B0`), guarda o ponteiro em `[mapa+0x340]`, enche
+   (`sub_00402FB0`) e interpreta (`sub_00464550`). O buffer vive com o
+   mapa: só `sub_00464B30`, o desmonte do mapa, o libera junto com o DMAP.
+2. O comprimento em bytes **não fica guardado**: é um argumento na pilha,
+   passado a `sub_00464550` em `ebx` e perdido. Por isso o fim vem dos
+   objetos de animação do jogo: cada registro ganha um objeto do pool
+   `[0x671C0C]` (`sub_004C3470` → `sub_004C3380`: da lista livre
+   `[pool+0]` para a lista em uso `[pool+4]`, encadeada por `+0x14`), com
+   `+0xC` o endereço do registro e `+0x10` o tile base (`sub_004C32A0`).
+   Os objetos de script têm `+0xC = 0`; um registro só sai da lista em uso
+   quando as repetições acabam (`sub_004C3300`), e todos os registros de
+   wil, ste e bil repetem para sempre (repetição 0).
+3. Assim: os registros são os objetos em uso que apontam para
+   `[mapa+0x340]`; o comprimento é o fim do último; o buffer inteiro,
+   interpretado por `v3d_anim_bases`, tem de dar exatamente esse número de
+   registros, com a base de cada objeto entre eles. O arquivo `.gmp` (a
+   terceira fonte) não foi preciso. Toda leitura passa por `guest_read`;
+   nada é escrito.
+
+**O registro.** Uma linha por nível, ao montar o mapa inteiro (antes de
+qualquer `chunk_build`, que agora conta as faces `v3d_face_water`; as
+faixas e o desenho não mudam ainda). Em falha, uma vez:
+`[3d] water: no ANIM (<motivo>); the water is drawn as tiles`.
+
+**As execuções** (`slot.sh`, sem áudio, 3D ligado, 60 s cada, Smoke: PASS
+nas três; `work/water3d/`, evidência local, não versionada):
+
+```
+[3d] water: the map's ANIM from [[0x662C08]+0x340] 255DCAD0 (sub_00464670), 242 bytes ended by [0x671C0C]'s 11 objects: 11 records; 4942 water faces (608: 4942); g_anim[608] = 0 at the build
+[3d] water: the map's ANIM from [[0x662C08]+0x340] 255DB020 (sub_00464670), 206 bytes ended by [0x671C0C]'s 14 objects: 14 records; 5084 water faces (608: 5084); g_anim[608] = 0 at the build
+[3d] water: the map's ANIM from [[0x662C08]+0x340] 255DAB50 (sub_00464670), 1276 bytes ended by [0x671C0C]'s 16 objects: 16 records; 2607 water faces (608: 2607); g_anim[608] = 0 at the build
+```
+
+wil, ste e bil, nessa ordem. Os bytes (242, 206, 1276) e os registros (11,
+14, 16) são os do chunk ANIM dos arquivos, e as faces de água (4942, 5084,
+2607, todas do tile 608) são as contagens da Tarefa 2 sobre os arquivos.
+
+**A checagem do construtor da especificação: `g_anim` sozinho não teria
+marcado o 608.** No momento da montagem `g_anim[608]` vale 0 nos três
+níveis: `map_update` roda antes de `tiles_update` e de `anim_update` no
+mesmo quadro, e a tabela do 3D ainda não foi lida. Mesmo depois, `g_anim`
+é só o quadro atual da animação (as linhas de 5 s mostram de 8 a 11 tiles
+trocados por quadro em wil), e um quadro pode ser igual à sua base. A água
+vem, portanto, dos registros ANIM do mapa, como decidido.

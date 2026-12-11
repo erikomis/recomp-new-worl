@@ -76,6 +76,7 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <math.h>
+#include <stdarg.h>
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -99,6 +100,7 @@
 #include "gta2_view3d_shaders.metal.h"
 #include "gta2_view3d_spr.h"
 #include "gta2_view3d_tiles.h"
+#include "gta2_view3d_water.h"
 
 #define GAME_VA 0x005EB4FCu                  /* nonzero in a game */
 
@@ -801,6 +803,92 @@ static v3d_vert_t *put_face(v3d_vert_t *o, const v3d_face_t *f) {
         }
     return o;
 }
+
+/* ---- the water: the map's ANIM records, as the game keeps them (gta2_view3d_water.h) ---- */
+/* CHECKED in the lift (src/recomp/gen_gta2):
+ * - The map object is [0x662C08]: the level load sub_0045B470 calls the map loader sub_00464990 with ecx =
+ *   [0x662C08] (0x0045B4BF..0x0045B4C6), whose chunk loop hands each chunk to sub_00464890 with the same ecx
+ *   (0x004649E5); its DMAP reader sub_004646A0 puts the DMAP at [map+0] (0x004646C4), the [[0x662C08]] map_update reads.
+ * - ANIM: sub_00464890 sends it to sub_00464670 (0x00464922), which allocates the chunk's bytes by sub_004059B0
+ *   (malloc), keeps the pointer at [map+0x340] (0x00464681), fills it by sub_00402FB0 and parses it by sub_00464550
+ *   (0x00464695). It lives with the map: the map's teardown sub_00464B30 frees it with the DMAP and zeroes the pointer
+ *   (0x00464C0F..0x00464C28); the map's constructor sub_00464A40 zeroes it (0x00464A86).
+ * - Its byte length is not kept: sub_00464670 hands the chunk's size, a stack argument, to sub_00464550 (ebx,
+ *   0x00464551) and nothing stores it ([map+0x344] and [map+0x348] are other chunks' counts).
+ * - So the end is told by the game's animation objects. sub_00464550 calls sub_004C3470 for each record (0x0046456D),
+ *   which takes an object from the pool [0x671C0C] (sub_004C3380: from the free list [pool+0] to the in-use list
+ *   [pool+4], linked through +0x14) and fills it from the record (sub_004C32A0: +0xC the record's address, +0x10 its
+ *   base tile). The pool holds 50 objects of 0x18 bytes from +8 (sub_004C34B0; 0x4BC bytes with the count at
+ *   +0x4B8). The tick sub_004C3500 walks [pool+4] and moves a finished object back to [pool+0] (a record's repeat
+ *   counted down to 0: sub_004C3300; 0 repeats for ever, as every record of wil, ste and bil does). The objects a
+ *   script makes (sub_004C3430 -> sub_004C33F0) have +0xC = 0.
+ * So the records are the objects in use whose +0xC points into [map+0x340]: N of them, the buffer's length the end of
+ * the last, and the buffer parsed whole (v3d_anim_bases) must give exactly those N records, each object's base among
+ * them. Read only, every read through guest_read. */
+#define ANIM_POOL_VA 0x00671C0Cu
+#define ANIM_POOL_BYTES 0x4BCu
+#define ANIM_OBJS 50
+#define ANIM_OBJ_BYTES 0x18u
+#define ANIM_MAX_BYTES 0x10000u                     /* a sanity bound on the buffer: bil's is 1276 bytes */
+#define WATER_LOG_TILE 608                           /* the cities' water tile: every water face of wil, ste and bil */
+static int guest_read(uint32_t va, void *out, size_t n);
+static uint8_t g_water[V3D_TILES];                   /* 1: the base of one of the map's ANIM records */
+static uint64_t g_water_faces, g_water_log_tile;    /* faces chunk_build found water (all; of WATER_LOG_TILE) */
+static int g_water_n = -1;                           /* water_tiles_read's result at the map's build, and its source */
+static char g_water_src[160];
+static uint32_t rd32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+/* -1 with out all 0 and the reason in src. */
+__attribute__((format(printf, 4, 5)))
+static int water_none(uint8_t out[V3D_TILES], char *src, size_t n, const char *why, ...) {
+    va_list ap;
+    va_start(ap, why), vsnprintf(src, n, why, ap), va_end(ap);
+    memset(out, 0, V3D_TILES);
+    return -1;
+}
+/* g_water's table from the map's ANIM records (above): the records, or -1 with out all 0. src gets the source read,
+ * or the reason there is none. */
+static int water_tiles_read(uint8_t out[V3D_TILES], char *src, size_t n) {
+    memset(out, 0, V3D_TILES);
+    uint32_t map = 0, buf = 0, pool = 0;
+    if (guest_read(DMAP_PTR_VA, &map, 4) != 0 || !map) return water_none(out, src, n, "no map at [0x662C08]");
+    if (guest_read(map + 0x340, &buf, 4) != 0 || !buf) return water_none(out, src, n, "no buffer at [map %08X + 0x340]", map);
+    if (guest_read(ANIM_POOL_VA, &pool, 4) != 0 || !pool) return water_none(out, src, n, "no animation pool at [0x671C0C]");
+    uint8_t p[ANIM_POOL_BYTES];
+    if (guest_read(pool, p, sizeof p) != 0) return water_none(out, src, n, "the pool %08X is not readable", pool);
+    uint32_t end = 0, obj = rd32(p + 4);
+    int recs = 0;
+    uint16_t base[ANIM_OBJS];
+    for (int seen = 0; obj; seen++) {                /* the in-use list, from [pool+4] through +0x14 */
+        uint32_t at = obj - pool - 8;
+        if (obj < pool + 8 || at % ANIM_OBJ_BYTES || at / ANIM_OBJ_BYTES >= ANIM_OBJS || seen >= ANIM_OBJS)
+            return water_none(out, src, n, "the pool's in-use list leaves the pool at %08X", obj);
+        const uint8_t *o = p + 8 + at;
+        uint32_t rec = rd32(o + 0xC);
+        obj = rd32(o + 0x14);
+        if (!rec) continue;                          /* a script's animation */
+        uint8_t hdr[6];
+        if (rec < buf || rec - buf >= ANIM_MAX_BYTES || guest_read(rec, hdr, sizeof hdr) != 0)
+            return water_none(out, src, n, "an animation's record %08X is not in [map+0x340] %08X", rec, buf);
+        uint32_t e = rec - buf + 6 + 2 * (uint32_t)hdr[4];
+        end = e > end ? e : end;
+        base[recs++] = (uint16_t)(o[0x10] | o[0x11] << 8);
+    }
+    if (!recs) return water_none(out, src, n, "no animation object in use points into [map+0x340] %08X", buf);
+    if (end > ANIM_MAX_BYTES) return water_none(out, src, n, "the records end past %u bytes", ANIM_MAX_BYTES);
+    uint8_t *a = malloc(end);
+    if (!a) return water_none(out, src, n, "no memory for %u bytes", end);
+    int ok = guest_read(buf, a, end) == 0, got = ok ? v3d_anim_bases(a, end, out) : -1;
+    free(a);
+    if (!ok) return water_none(out, src, n, "[map+0x340] %08X is not readable for %u bytes", buf, end);
+    if (got != recs)
+        return water_none(out, src, n, "%u bytes at [map+0x340] parse to %d records, %d animation objects point there", end, got, recs);
+    for (int i = 0; i < recs; i++)
+        if (base[i] >= V3D_TILES || !out[base[i]])
+            return water_none(out, src, n, "an animation object's base tile %u is no record's", base[i]);
+    snprintf(src, n, "[[0x662C08]+0x340] %08X (sub_00464670), %u bytes ended by [0x671C0C]'s %d objects", buf, end, recs);
+    return recs;
+}
+
 static int chunk_build(int ci) {
     chunk_t *c = &g_ch[ci];
     int cx = ci % 16, cy = ci / 16;
@@ -828,6 +916,7 @@ static int chunk_build(int ci) {
             if (f->tile >= 992 || f->tile == 0) continue;   /* 992-1022 the engine's own; 0 none */
             int cls = !f->flat ? 0 : f->two_sided ? 2 : 1;
             if (cls != pass) continue;
+            if (v3d_face_water(f, g_water)) g_water_faces++, g_water_log_tile += f->tile == WATER_LOG_TILE;
             o = put_face(o, f);
         }
         uint32_t k = (uint32_t)(o - start);
@@ -867,6 +956,8 @@ static void map_update(void) {
         }
         g_dmap_va = dmap, g_level = level, g_map_live = 1;
         memcpy(g_dmap_key, key, sizeof key);
+        g_water_n = water_tiles_read(g_water, g_water_src, sizeof g_water_src);   /* before any chunk_build */
+        g_water_faces = g_water_log_tile = 0;
         v3d_sweep_done(&g_sweep, tick);
         nrange = 1, range[0][0] = 0, range[0][1] = NCHUNK;
     }
@@ -898,6 +989,14 @@ static void map_update(void) {
         fprintf(stderr, "[3d] map: rebuilt for %s: %llu faces, %llu triangles in %d chunks, %.1f ms\n", level_name(name, sizeof name),
                 (unsigned long long)g_map_faces, (unsigned long long)(v / 3), NCHUNK, (now_s() - t0) * 1000.0);
         props_level();                               /* GTA2_3D_CHECK=props */
+        /* g_anim as a builder sees it: map_update runs before the frame's anim_update (the spec's builder check) */
+        static int said_none;
+        if (g_water_n >= 0)
+            fprintf(stderr, "[3d] water: the map's ANIM from %s: %d records; %llu water faces (%d: %llu); g_anim[%d] = %u at the "
+                    "build\n", g_water_src, g_water_n, (unsigned long long)g_water_faces, WATER_LOG_TILE,
+                    (unsigned long long)g_water_log_tile, WATER_LOG_TILE, g_anim[WATER_LOG_TILE]);
+        else if (!said_none)
+            said_none = 1, fprintf(stderr, "[3d] water: no ANIM (%s); the water is drawn as tiles\n", g_water_src);
     } else if (rebuilt) {
         fprintf(stderr, "[3d] map: %d chunk%s changed at tick %u, made again in %.2f ms%s\n", rebuilt, rebuilt == 1 ? "" : "s",
                 tick, (now_s() - t0) * 1000.0, props ? " (with the street props' chunks)" : "");
