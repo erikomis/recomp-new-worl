@@ -592,6 +592,26 @@ const g3p_anim_t *g3p_anim(const g3p_cache_t *c, const char *name)
     return NULL;
 }
 
+int g3p_missing(const g3p_cache_t *c, const char *const names[], int n, char *buf, size_t len)
+{
+    size_t at = 0;
+    int i, count = 0, cut = 0;
+    if (buf && len) buf[0] = 0;
+    if (!names) return 0;
+    for (i = 0; i < n; i++) {
+        if (!names[i] || g3p_anim(c, names[i])) continue;
+        if (count++ && !cut && buf && len) {
+            int w = snprintf(buf + at, len - at, ", %s", names[i]);
+            if (w < 0 || (size_t)w >= len - at) cut = 1; else at += (size_t)w;
+        } else if (!cut && buf && len) {
+            int w = snprintf(buf, len, "%s", names[i]);
+            if (w < 0 || (size_t)w >= len) cut = 1; else at = (size_t)w;
+        }
+    }
+    if (cut && len >= 4) memcpy(buf + len - 4, "...", 4);      /* the list did not fit: it ends in "..." */
+    return count;
+}
+
 /* ---- the text files: one line at a time, '#' comments, tokens ------------- */
 
 typedef struct {
@@ -1164,20 +1184,16 @@ float g3p_game_phase(int frame, float ticks_in_frame, int ticks_per_frame, int n
     return p > 1.0f ? 1.0f : p;
 }
 
-void g3p_root_at(const g3p_anim_t *a, float t, int mode, float out[3])
+void g3p_root_at(const g3p_model_t *m, const g3p_anim_t *a, float t, int mode, float out[3])
 {
-    uint32_t i;
+    const g3p_track_t *tr;
     float q[4];
     if (!out) return;
     out[0] = out[1] = out[2] = 0.0f;
-    if (!a) return;
-    t = mode_time(a, t, mode);
-    for (i = 0; i < a->ntracks; i++) {
-        const g3p_track_t *tr = &a->tracks[i];
-        if (!tr->has_trans || !tr->nkeys) continue;
-        sample(tr, t, q, out);
-        return;
-    }
+    if (!a || !bone_count(m)) return;
+    tr = find_track(a, 0, m->bones[0].name);    /* bone 0's, as g3p_locals and layer() take it */
+    if (!tr || !tr->has_trans) return;
+    sample(tr, mode_time(a, t, mode), q, out);
 }
 
 /* ---- the pool ------------------------------------------------------------- */
@@ -1347,8 +1363,8 @@ void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, f
 float g3p_scale_step(g3p_slot_t *s, float target, float dt)
 {
     float f;
+    if (!(target > 0.0f) || !isfinite(target)) return s ? s->scale : 0.0f;   /* 0: not set yet */
     if (!s) return target;
-    if (!(target > 0.0f) || !isfinite(target)) return s->scale;
     if (!(dt > 0.0f)) dt = 0.0f;
     if (dt > DT_MAX) dt = DT_MAX;
     if (!(s->scale_to > 0.0f)) {                    /* not set yet: the first call snaps */
@@ -1367,4 +1383,151 @@ float g3p_scale_step(g3p_slot_t *s, float target, float dt)
         s->scale = f >= 1.0f ? s->scale_to : s->scale_from + (s->scale_to - s->scale_from) * f;
     }
     return s->scale;
+}
+
+/* ---- stage 2: the action layer --------------------------------------------- */
+
+static uint32_t hash_ptr(uint32_t h, const void *p)
+{
+    uint64_t v = (uint64_t)(uintptr_t)p;
+    h = mix32(h ^ (uint32_t)v);
+    return mix32(h ^ (uint32_t)(v >> 32) ^ 0x9e3779b9u);
+}
+
+uint32_t g3p_act_key(const g3p_act_t *a)
+{
+    uint32_t h = mix32(0x2545f491u ^ (uint32_t)(a ? a->root : 0));
+    h = hash_ptr(h, a ? (const void *)a->a : NULL);
+    h = hash_ptr(h ^ 0x68e31da4u, a ? (const void *)a->up : NULL);
+    return h > G3P_ACT_LOCO ? h : h + 2u;           /* never 0, never the locomotion's key */
+}
+
+void g3p_slot_locals(const g3p_model_t *m, const g3p_slot_t *s, const g3p_anim_t *const anim[G3P_CLIPS],
+                     g3p_locals_t *out)
+{
+    int cur = s ? s->clip : -1, p1 = s ? s->prev_clip : -1, p2 = s ? s->prev2_clip : -1;
+    const g3p_anim_t *b, *c;
+    float blend = s ? s->blend : 0.0f, cmix = s ? s->prev2_mix : 0.0f;
+    if (!out) return;
+    if (!anim) cur = p1 = p2 = -1;
+    if (cur < 0 || cur >= G3P_CLIPS) cur = -1;          /* the clips and weights as g3p_pose_slot and g3p_pose_blend */
+    if (p1 < 0 || p1 >= G3P_CLIPS) p1 = p2 = -1;
+    if (p2 < 0 || p2 >= G3P_CLIPS) p2 = -1;
+    g3p_locals(m, cur >= 0 ? anim[cur] : NULL, s ? s->t : 0.0f, G3P_LOOP, out);
+    b = p1 >= 0 ? anim[p1] : NULL;
+    c = p2 >= 0 ? anim[p2] : NULL;
+    if (b && blend > 0.0f) {
+        g3p_locals_t old;
+        g3p_locals(m, b, s->prev_t, G3P_LOOP, &old);
+        if (c && cmix > 0.0f) {                         /* the old pose is itself a mix of two clips */
+            g3p_locals_t c2;
+            g3p_locals(m, c, s->prev2_t, G3P_LOOP, &c2);
+            g3p_locals_mix(m, &old, &c2, cmix, G3P_ALL_BONES);
+        }
+        g3p_locals_mix(m, out, &old, blend, G3P_ALL_BONES);
+    }
+}
+
+void g3p_act_locals(const g3p_model_t *m, const g3p_act_t *act, g3p_locals_t *out)
+{
+    if (!out) return;
+    if (!act) {
+        g3p_locals(m, NULL, 0.0f, G3P_HOLD, out);
+        return;
+    }
+    g3p_locals(m, act->a, act->t, act->mode, out);
+    if (act->up) {
+        g3p_locals_t up;
+        g3p_locals(m, act->up, act->up_t, act->up_mode, &up);
+        g3p_locals_mix(m, out, &up, 1.0f, g3p_anim_mask(m, act->up) & g3p_subtree_mask(m, "Smid"));
+    }
+}
+
+void g3p_act_step(g3p_slot_t *s, uint32_t key, float dt)
+{
+    if (!s) return;
+    if (!(dt > 0.0f)) dt = 0.0f;
+    if (dt > DT_MAX) dt = DT_MAX;
+    if (key != s->act_key) {
+        if (s->act_have) {                              /* fade from what is on screen now */
+            s->act_from = s->act_last;
+            memcpy(s->w_from, s->w_last, sizeof s->w_from);
+            s->act_fade = 1.0f;
+        }
+        s->act_key = key;
+        s->act_age = 0.0f;
+        return;
+    }
+    if (s->act_fade > 0.0f) {
+        s->act_fade -= dt / FADE_S;
+        if (s->act_fade <= 1e-4f) s->act_fade = 0.0f;
+    }
+    s->act_age += dt;
+}
+
+void g3p_act_finish(const g3p_model_t *m, g3p_slot_t *s, const g3p_locals_t *now, int root, const float w_now[12],
+                    float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12], float out_w[12])
+{
+    g3p_locals_t l;
+    float fade = s && s->act_have ? s->act_fade : 0.0f, w[12];
+    if (!now) return;
+    l = *now;
+    if (root == G3P_ROOT_DROP_XY) l.t[0][0] = l.t[0][1] = 0.0f;
+    if (fade > 0.0f) g3p_locals_mix(m, &l, &s->act_from, fade, G3P_ALL_BONES);
+    if (s) {
+        s->act_last = l;
+        s->act_have = 1;
+    }
+    g3p_locals_pose(m, &l, G3P_ROOT_KEEP, out_palette, out_world);
+    if (!w_now) return;
+    if (fade > 0.0f) g3p_world_mix(s->w_from, w_now, 1.0f - fade, w);
+    else memcpy(w, w_now, sizeof w);
+    if (s) memcpy(s->w_last, w, sizeof w);
+    if (out_w) memcpy(out_w, w, sizeof w);
+}
+
+int g3p_act_hold(const g3p_model_t *m, const g3p_slot_t *s, const float w_now[12],
+                 float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12])
+{
+    (void)w_now;                                    /* the placement is the caller's: the pose is in model space */
+    if (!s || !s->act_have) return -1;
+    g3p_locals_pose(m, &s->act_last, G3P_ROOT_KEEP, out_palette, out_world);
+    return 0;
+}
+
+static float det3(const float m[12])
+{
+    return m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+}
+
+void g3p_world_mix(const float a[12], const float b[12], float w, float out[12])
+{
+    float ma[12], mb[12], qa[4], qb[4], q[4], t[3], sa, sb, sc;
+    int k, mirror;
+    if (!(w > 0.0f)) { memcpy(out, a, 12 * sizeof *out); return; }    /* NaN too */
+    if (w >= 1.0f) { memcpy(out, b, 12 * sizeof *out); return; }
+    mirror = det3(a) < 0.0f;
+    sa = sqrtf(a[0] * a[0] + a[4] * a[4] + a[8] * a[8]);
+    sb = sqrtf(b[0] * b[0] + b[4] * b[4] + b[8] * b[8]);
+    if (mirror != (det3(b) < 0.0f) || !(sa > 1e-12f) || !(sb > 1e-12f) || !isfinite(sa) || !isfinite(sb)) {
+        memcpy(out, w >= 0.5f ? b : a, 12 * sizeof *out);   /* no rotation between them: the nearer end */
+        return;
+    }
+    memcpy(ma, a, sizeof ma);
+    memcpy(mb, b, sizeof mb);
+    for (k = 0; k < 12; k += 4) {
+        if (mirror) ma[k + 1] = -ma[k + 1], mb[k + 1] = -mb[k + 1];   /* the model-y column: a mirror made a rotation */
+        ma[k] /= sa, ma[k + 1] /= sa, ma[k + 2] /= sa;
+        mb[k] /= sb, mb[k + 1] /= sb, mb[k + 2] /= sb;
+    }
+    quat_from_matrix(ma, qa);
+    quat_from_matrix(mb, qb);
+    slerp(qa, qb, w, q);
+    for (k = 0; k < 3; k++) t[k] = a[4 * k + 3] + w * (b[4 * k + 3] - a[4 * k + 3]);
+    quat_to_matrix(q, t, out);
+    sc = sa + w * (sb - sa);
+    for (k = 0; k < 12; k += 4) {
+        out[k] *= sc, out[k + 1] *= sc, out[k + 2] *= sc;
+        if (mirror) out[k + 1] = -out[k + 1];
+    }
 }

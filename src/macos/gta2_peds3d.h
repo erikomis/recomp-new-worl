@@ -190,6 +190,13 @@ void g3p_pose_blend(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3
 /* A rigid part's part-to-model matrix: bone_world * m (no inverse bind). */
 void g3p_rigid_matrix(const float bone_world[12], const float m[12], float out[12]);
 
+/* A pose as per-bone locals (stage 2: g3p_locals and the functions after it; the action layer keeps two in each
+ * slot). */
+typedef struct {
+    float q[G3P_MAX_BONES][4];                      /* each bone's local rotation (x y z w, unit) ... */
+    float t[G3P_MAX_BONES][3];                      /* ... and translation */
+} g3p_locals_t;
+
 /* ---- the pool of per-ped animation states --------------------------------- */
 #define G3P_POOL 256
 
@@ -214,6 +221,16 @@ typedef struct {
     uint32_t spd_n;                 /* ticks measured since the slot was (re)set; 0: no place yet */
     float speed;                    /* blocks/s, eased */
     float scale, scale_from, scale_to, scale_age;   /* the drawing scale and its blend (g3p_scale_step); all 0: not set yet */
+    /* the action layer (g3p_act_step, g3p_act_finish): a slot reset zeroes all of it */
+    g3p_locals_t act_last;          /* the pose last drawn, after its root rule ... */
+    g3p_locals_t act_from;          /* ... and the pose being faded from */
+    float act_fade;                 /* act_from's weight: 1 at a change, down to 0 over 0.15 s */
+    float act_age;                  /* seconds since the action last changed */
+    uint32_t act_key;               /* the action's key (g3p_act_key, or G3P_ACT_LOCO); 0 before the first */
+    int act_have;                   /* 1: a pose was drawn (act_last and w_last hold it) */
+    float w_last[12], w_from[12];   /* the model-to-world matrices: last drawn, and being faded from */
+    uint32_t user[4];               /* the drawing's own per-ped memory: [0] cars (Part A), [1] falls (Part B),
+                                       [2] combat (Part C), [3] free */
 } g3p_slot_t;
 
 typedef struct {
@@ -282,11 +299,6 @@ enum { G3P_ROOT_KEEP = 0, G3P_ROOT_DROP_XY = 1 };   /* stage 1's drop_root_xy va
 #define G3P_ALL_BONES 0xFFFFu
 #define G3P_SCALE_BLEND_S 0.2f                      /* g3p_scale_step's blend, seconds */
 
-typedef struct {
-    float q[G3P_MAX_BONES][4];                      /* each bone's local rotation (x y z w, unit) ... */
-    float t[G3P_MAX_BONES][3];                      /* ... and translation */
-} g3p_locals_t;
-
 /* Samples a at t in mode (G3P_LOOP or G3P_HOLD; a NaN t samples 0). a NULL: the bind pose. A bone with no track (or
  * a track with no keys) keeps its bind local; the root (bone 0) takes its track's translation, the others keep
  * their bind translation, as in g3p_pose_blend. Bones past nbones: the identity rotation, no translation. */
@@ -309,14 +321,72 @@ float g3p_once_time(const g3p_anim_t *a, float phase);
 /* The phase of a GTA2 animation: (frame + clamp(ticks_in_frame / ticks_per_frame, 0, 1)) / nframes, clamped to
  * 0..1; -1 when nframes <= 0, ticks_per_frame <= 0 or frame < 0 (the caller then keeps the last pose). */
 float g3p_game_phase(int frame, float ticks_in_frame, int ticks_per_frame, int nframes);
-/* The translation of a's root track (its first track with a translation and keys) at t in mode; 0 if it has none.
- * A clip's travel is its end minus its start (a get-in ends on the seat). */
-void g3p_root_at(const g3p_anim_t *a, float t, int mode, float out[3]);
+/* The translation of a's root track at t in mode: the track of m's bone 0 by name, the one g3p_locals takes bone 0's
+ * translation from (so out is g3p_locals(m, a, t, mode).t[0] whenever that track has a translation). 0 when it has
+ * none, or m or a is NULL. A clip's travel is its end minus its start (a get-in ends on the seat). */
+void g3p_root_at(const g3p_model_t *m, const g3p_anim_t *a, float t, int mode, float out[3]);
 
 /* The slot's drawing scale (blocks per GTA III unit) toward target: dt clamped to 0..0.1; the first call (the slot
  * new or reset: scale_to 0) snaps to target; a new target starts a linear blend from the current scale over
  * G3P_SCALE_BLEND_S (a ped's size does not jump at a car door). A target that is not a positive finite number
- * changes nothing. Returns the current scale (target for a NULL slot). */
+ * changes nothing. Returns the current scale; for a NULL slot, target when it is a positive finite number.
+ * 0: not set yet; the caller does not draw the ped this frame and counts it (a slot with no scale yet and a bad
+ * target, or a NULL slot with a bad target). */
 float g3p_scale_step(g3p_slot_t *s, float target, float dt);
+
+/* ---- stage 2: the action layer ----------------------------------------------
+ * What the drawing does with a ped each frame, whatever it is doing: one action (a base clip, maybe an upper-body
+ * layer, a root rule) gives the pose; a change of action fades the last drawn pose and the last placement into the
+ * new ones over 0.15 s, so neither the body nor the place jumps. Per frame: g3p_act_step(slot, key, dt), the pose
+ * (g3p_act_locals, or g3p_slot_locals for stage-1 locomotion), then g3p_act_finish. No allocation. */
+
+/* The clip names (exactly, as g3p_anim looks them up) of names[0..n) the cache lacks: their count, and buf (len
+ * bytes, may be NULL or 0) says them comma-separated, cut with "..." when they do not fit. A NULL cache lacks all n.
+ * A cache converted before a clip joined pedclips.txt lacks it: the caller says "convert again". */
+int g3p_missing(const g3p_cache_t *c, const char *const names[], int n, char *buf, size_t len);
+
+typedef struct {
+    const g3p_anim_t *a;            /* the base clip (NULL: the bind pose) ... */
+    float t;                        /* ... at t ... */
+    int mode;                       /* ... in G3P_LOOP or G3P_HOLD */
+    const g3p_anim_t *up;           /* the upper-body layer (Smid's subtree); NULL: none */
+    float up_t;
+    int up_mode;
+    int root;                       /* G3P_ROOT_KEEP or G3P_ROOT_DROP_XY */
+} g3p_act_t;
+
+#define G3P_ACT_LOCO 1u                             /* the key of stage-1 locomotion (g3p_slot_locals) */
+
+/* A hash of a's clips (a and up) and its root rule: the same for the same action, whatever its times. Never 0 and
+ * never G3P_ACT_LOCO. */
+uint32_t g3p_act_key(const g3p_act_t *a);
+/* Stage 1's slot pose (g3p_pose_slot's clips, times and weights) as locals: g3p_locals_pose of it with
+ * G3P_ROOT_DROP_XY is g3p_pose_slot with drop_root_xy 1. anim as g3p_pose_slot's (may hold NULLs). */
+void g3p_slot_locals(const g3p_model_t *m, const g3p_slot_t *s, const g3p_anim_t *const anim[G3P_CLIPS],
+                     g3p_locals_t *out);
+/* The action's pose: its base clip at t in mode; with an upper layer, that clip mixed over it at w = 1 on the bones
+ * g3p_anim_mask(m, up) & g3p_subtree_mask(m, "Smid"). The root rule is g3p_act_finish's. act NULL: the bind pose. */
+void g3p_act_locals(const g3p_model_t *m, const g3p_act_t *act, g3p_locals_t *out);
+/* Before the pose, each frame: dt clamped to 0..0.1 (NaN 0). A key other than act_key starts a fade when a pose was
+ * drawn (act_have): act_from = act_last, w_from = w_last, act_fade 1; any key change sets act_age 0. Otherwise
+ * act_fade goes down by dt / 0.15 s (to 0) and act_age up by dt. */
+void g3p_act_step(g3p_slot_t *s, uint32_t key, float dt);
+/* After the pose: now with its root rule (root), act_from mixed over it by act_fade on all bones, is the pose drawn:
+ * stored in act_last (act_have 1) and posed with G3P_ROOT_KEEP into out_palette and out_world (either may be NULL).
+ * out_w = g3p_world_mix(w_from, w_now, 1 - act_fade), stored in w_last (w_now NULL: neither out_w nor w_last
+ * changes). s NULL: now with its root rule, out_w = w_now. */
+void g3p_act_finish(const g3p_model_t *m, g3p_slot_t *s, const g3p_locals_t *now, int root, const float w_now[12],
+                    float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12], float out_w[12]);
+/* "The last known 3D pose": act_last posed again (G3P_ROOT_KEEP), for a state with no clip of its own; the caller
+ * draws it at w_now (its current placement; the slot is not changed). 0, or -1 when no pose was drawn (act_have 0,
+ * or s NULL): the caller then draws the sprite. */
+int g3p_act_hold(const g3p_model_t *m, const g3p_slot_t *s, const float w_now[12],
+                 float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12]);
+/* A model-to-world matrix (3x4, row-major) between a (w 0) and b (w 1): the translation lerped, the rotation
+ * slerped after the uniform scale (the first column's length) is taken out, the scale lerped. A mirror (the 3x3's
+ * determinant negative, as every g3p_world_matrix is) has its model-y column negated before and after, so the slerp
+ * sees rotations; a and b of different determinant signs are not slerped: out is b when w >= 0.5, else a. w is
+ * clamped to 0..1, NaN counts as 0; out is exactly a at 0 and b at 1. */
+void g3p_world_mix(const float a[12], const float b[12], float w, float out[12]);
 
 #endif

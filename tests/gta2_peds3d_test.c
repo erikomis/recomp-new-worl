@@ -958,8 +958,9 @@ static void gold_poses(const g3p_cache_t *c, float out[GOLD_POSES][6][12])
 }
 
 /* ten steps of a slot through a fade, a third clip, a turn back, a fourth clip and the end of the fade; out: clip,
- * prev_clip, prev2_clip, t, prev_t, prev2_t, rate, prev_rate, prev2_rate, blend, prev2_mix after each */
-static void gold_steps(float out[GOLD_STEPS][GOLD_STEP_VALS])
+ * prev_clip, prev2_clip, t, prev_t, prev2_t, rate, prev_rate, prev2_rate, blend, prev2_mix after each; states (may
+ * be NULL): the slot after each */
+static void gold_steps(float out[GOLD_STEPS][GOLD_STEP_VALS], g3p_slot_t states[GOLD_STEPS])
 {
     static const float dur[G3P_CLIPS] = { 2.0f, 1.0f, 0.6f, 0.45f };
     static const struct { int clip; float speed, dt; } st[GOLD_STEPS] = {
@@ -976,6 +977,7 @@ static void gold_steps(float out[GOLD_STEPS][GOLD_STEP_VALS])
         out[k][3] = s.t, out[k][4] = s.prev_t, out[k][5] = s.prev2_t;
         out[k][6] = s.rate, out[k][7] = s.prev_rate, out[k][8] = s.prev2_rate;
         out[k][9] = s.blend, out[k][10] = s.prev2_mix;
+        if (states) states[k] = s;
     }
 }
 
@@ -1129,7 +1131,7 @@ static void test_stage1_golden(const g3p_cache_t *c)
     int k, r, j, bad = 0;
     if (!g3p_model(c, "testped")) { CHECK(0); return; }
     gold_poses(c, pose);
-    gold_steps(step);
+    gold_steps(step, NULL);
     for (k = 0; k < GOLD_POSES; k++)
         for (r = 0; r < 6; r++)
             for (j = 0; j < 12; j++)
@@ -1537,7 +1539,21 @@ static void test_root_modes(void)
         for (k = 0, ok = 1; k < 12; k++) ok &= fabsf(e[k] - pal[7][k]) < 1e-5f;
         CHECK(ok);
     }
-    for (k = 16; k < G3P_MAX_BONES; k++) CHECK(is_identity(world[k], 0.0f));
+    for (k = (int)syn.nbones; k < G3P_MAX_BONES; k++) CHECK(is_identity(world[k], 0.0f));
+    /* a skeleton of fewer bones (the first 9: the root, the legs, Smid, Storso): the bones from nbones up are the
+     * identity in both outputs */
+    {
+        static g3p_model_t s9;
+        int ok = 1;
+        s9 = syn;
+        s9.nbones = 9;
+        g3p_locals(&s9, &fall.a, 0.6f, G3P_HOLD, &l);
+        memset(world, 0x7f, sizeof world);
+        memset(pal, 0x7f, sizeof pal);
+        g3p_locals_pose(&s9, &l, G3P_ROOT_DROP_XY, pal, world);
+        for (k = (int)s9.nbones; k < G3P_MAX_BONES; k++) ok &= is_identity(world[k], 0.0f) && is_identity(pal[k], 0.0f);
+        CHECK(ok && !is_identity(world[8], 1e-3f));
+    }
 }
 
 static void test_root_at(void)
@@ -1551,24 +1567,54 @@ static void test_root_at(void)
         g3p_key_t *key = &mv.k[15][k];
         key->t[0] = 0.1f + 0.395f * (float)k, key->t[1] = 0.2f + 0.15f * (float)k, key->t[2] = 0.3f - 0.23f * (float)k;
     }
-    g3p_root_at(&mv.a, 0.0f, G3P_HOLD, s);
-    g3p_root_at(&mv.a, 1.0f, G3P_HOLD, e);
+    g3p_root_at(&syn, &mv.a, 0.0f, G3P_HOLD, s);
+    g3p_root_at(&syn, &mv.a, 1.0f, G3P_HOLD, e);
     CHECK(NEAR(s[0], 0.1f) && NEAR(s[1], 0.2f) && NEAR(s[2], 0.3f));
     CHECK(NEAR(e[0] - s[0], 0.79f) && NEAR(e[1] - s[1], 0.30f) && NEAR(e[2] - s[2], -0.46f));
-    g3p_root_at(&mv.a, 0.5f, G3P_HOLD, e);
+    g3p_root_at(&syn, &mv.a, 0.5f, G3P_HOLD, e);
     CHECK(NEAR(e[0], 0.495f) && NEAR(e[1], 0.35f) && NEAR(e[2], 0.07f));
-    g3p_root_at(&mv.a, 1.0f, G3P_LOOP, e);                  /* looping, the end is the start */
+    g3p_root_at(&syn, &mv.a, 1.0f, G3P_LOOP, e);            /* looping, the end is the start */
     CHECK(NEAR(e[0], 0.1f) && NEAR(e[1], 0.2f) && NEAR(e[2], 0.3f));
-    g3p_root_at(&mv.a, 5.0f, G3P_HOLD, e);
+    g3p_root_at(&syn, &mv.a, 5.0f, G3P_HOLD, e);
     CHECK(NEAR(e[0], 0.89f) && NEAR(e[1], 0.5f) && NEAR(e[2], -0.16f));
     /* no translation: 0 */
     syn_clip(&still, "still", 1.0f, G3P_ALL_BONES, 0.3f, 0);
     e[0] = e[1] = e[2] = 9.0f;
-    g3p_root_at(&still.a, 0.5f, G3P_HOLD, e);
+    g3p_root_at(&syn, &still.a, 0.5f, G3P_HOLD, e);
     CHECK(e[0] == 0.0f && e[1] == 0.0f && e[2] == 0.0f);
     e[0] = e[1] = e[2] = 9.0f;
-    g3p_root_at(NULL, 0.5f, G3P_HOLD, e);
+    g3p_root_at(&syn, NULL, 0.5f, G3P_HOLD, e);
     CHECK(e[0] == 0.0f && e[1] == 0.0f && e[2] == 0.0f);
+    e[0] = e[1] = e[2] = 9.0f;
+    g3p_root_at(NULL, &mv.a, 0.5f, G3P_HOLD, e);
+    CHECK(e[0] == 0.0f && e[1] == 0.0f && e[2] == 0.0f);
+}
+
+/* the root's track is bone 0's by name, not the first track with a translation: here Smid's track, translated, comes
+ * before the root's */
+static void test_root_at_bone0(void)
+{
+    static syn_clip_t c;
+    const g3p_track_t *smid, *root;
+    int k, ok = 1;
+    syn_build();
+    syn_clip(&c, "smid_first", 1.2f, G3P_ALL_BONES, 0.5f, 1);
+    smid = &c.tr[15 - 7];                                   /* bone i's track is the (15 - i)th */
+    root = &c.tr[15];
+    CHECK(!strcmp(smid->bone, "Smid") && !strcmp(root->bone, "Swaist") && root->has_trans);
+    c.tr[15 - 7].has_trans = 1;
+    for (k = 0; k < 3; k++) {
+        c.k[15 - 7][k].t[0] = 2.0f + (float)k, c.k[15 - 7][k].t[1] = -3.0f, c.k[15 - 7][k].t[2] = 4.0f - (float)k;
+    }
+    for (k = 0; k < 3; k++) {
+        float t = 0.6f * (float)k, at[3];
+        g3p_locals_t l;
+        g3p_root_at(&syn, &c.a, t, G3P_HOLD, at);
+        g3p_locals(&syn, &c.a, t, G3P_HOLD, &l);
+        ok &= fabsf(at[0] - l.t[0][0]) <= 1e-6f && fabsf(at[1] - l.t[0][1]) <= 1e-6f && fabsf(at[2] - l.t[0][2]) <= 1e-6f;
+        ok &= NEAR(at[1], 0.2f + 0.4f * (float)k);         /* the root track's, not Smid's -3 */
+    }
+    CHECK(ok);
 }
 
 static void test_scale_blend(void)
@@ -1606,6 +1652,378 @@ static void test_scale_blend(void)
     if (s) CHECK(g3p_scale_step(s, 0.268f, 0.033f) == 0.268f);
 }
 
+static void test_scale_step_unset(void)
+{
+    static g3p_pool_t p;
+    float pos[3] = { 5.0f, 5.0f, 2.0f };
+    g3p_slot_t fresh, *s;
+    slot_new(&fresh);
+    CHECK(g3p_scale_step(&fresh, NAN, 0.033f) == 0.0f);
+    CHECK(g3p_scale_step(&fresh, -1.0f, 0.033f) == 0.0f);
+    CHECK(g3p_scale_step(&fresh, INFINITY, 0.033f) == 0.0f && fresh.scale_to == 0.0f);   /* still not set */
+    g3p_pool_init(&p, 30);
+    s = g3p_pool_get(&p, 0x7000, "cop", pos, 0);
+    CHECK(s && g3p_scale_step(s, NAN, 0.033f) == 0.0f && g3p_scale_step(s, -1.0f, 0.033f) == 0.0f);
+    CHECK(g3p_scale_step(NULL, NAN, 0.033f) == 0.0f);
+    CHECK(g3p_scale_step(NULL, -1.0f, 0.033f) == 0.0f && g3p_scale_step(NULL, 0.0f, 0.033f) == 0.0f);
+    CHECK(g3p_scale_step(NULL, 0.19f, 0.033f) == 0.19f);
+    /* once set, a bad target keeps the scale */
+    CHECK(g3p_scale_step(&fresh, 0.19f, 0.033f) == 0.19f && g3p_scale_step(&fresh, NAN, 0.033f) == 0.19f);
+}
+
+static void test_missing(const g3p_cache_t *c)
+{
+    static const char *const names[] = { "test_walk", "nope", "CAR_SIT" };
+    static const char *const cased[] = { "TEST_WALK", "test_idle" };
+    char buf[64], small[10];
+    CHECK(g3p_missing(c, names, 3, buf, sizeof buf) == 2);
+    CHECK(eq(buf, "nope, CAR_SIT"));
+    CHECK(g3p_missing(c, names, 3, small, sizeof small) == 2);
+    CHECK(strlen(small) == sizeof small - 1 && !strcmp(small + strlen(small) - 3, "..."));
+    CHECK(g3p_missing(c, names, 1, buf, sizeof buf) == 0 && buf[0] == 0);   /* nothing missing: an empty list */
+    /* exact names, as g3p_anim finds them: another case is missing */
+    CHECK(g3p_missing(c, cased, 2, buf, sizeof buf) == 1 && eq(buf, "TEST_WALK"));
+    CHECK(g3p_missing(NULL, names, 3, buf, sizeof buf) == 3 && eq(buf, "test_walk, nope, CAR_SIT"));
+    CHECK(g3p_missing(c, names, 3, NULL, 0) == 2 && g3p_missing(c, NULL, 3, buf, sizeof buf) == 0);
+}
+
+/* the 10 golden steps' slots: g3p_slot_locals posed with DROP_XY is g3p_pose_slot's pose, a third clip mid-fade
+ * included (a NULL sprint clip, then a real one) */
+static void test_slot_locals_match_pose_slot(const g3p_cache_t *c)
+{
+    static float step[GOLD_STEPS][GOLD_STEP_VALS];
+    g3p_slot_t states[GOLD_STEPS];
+    const g3p_model_t *m = g3p_model(c, "testped");
+    const g3p_anim_t *w = g3p_anim(c, "test_walk"), *i = g3p_anim(c, "test_idle");
+    int k, pass, ok = 1, third = 0;
+    if (!m || !w || !i) { CHECK(0); return; }
+    gold_steps(step, states);
+    for (pass = 0; pass < 2; pass++) {
+        const g3p_anim_t *anim[G3P_CLIPS] = { i, w, &gold_x, pass ? w : NULL };
+        for (k = 0; k < GOLD_STEPS; k++) {
+            float pa[G3P_MAX_BONES][12], wa[G3P_MAX_BONES][12], pb[G3P_MAX_BONES][12], wb[G3P_MAX_BONES][12];
+            g3p_locals_t l;
+            third += states[k].prev2_clip >= 0 && states[k].blend > 0.0f;
+            g3p_pose_slot(m, &states[k], anim, 1, pa, wa);
+            g3p_slot_locals(m, &states[k], anim, &l);
+            g3p_locals_pose(m, &l, G3P_ROOT_DROP_XY, pb, wb);
+            if (!near_mats(pa, pb, 1e-5f) || !near_mats(wa, wb, 1e-5f)) { printf("FAIL slot locals step %d pass %d\n", k, pass); ok = 0; }
+        }
+    }
+    CHECK(ok && third > 0);
+}
+
+/* two locals equal: rotations up to sign, component by component, and translations, within tol */
+static int locals_near(const g3p_model_t *m, const g3p_locals_t *a, const g3p_locals_t *b, float tol)
+{
+    uint32_t i;
+    int k;
+    for (i = 0; i < m->nbones; i++) {
+        float d = a->q[i][0] * b->q[i][0] + a->q[i][1] * b->q[i][1] + a->q[i][2] * b->q[i][2] + a->q[i][3] * b->q[i][3];
+        float sg = d < 0.0f ? -1.0f : 1.0f;
+        for (k = 0; k < 4; k++) if (!(fabsf(a->q[i][k] - sg * b->q[i][k]) <= tol)) return 0;
+        for (k = 0; k < 3; k++) if (!(fabsf(a->t[i][k] - b->t[i][k]) <= tol)) return 0;
+    }
+    return 1;
+}
+
+static float quat_angle(const float a[4], const float b[4])
+{
+    float d = fabsf(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
+    return 2.0f * acosf(fminf(d, 1.0f));
+}
+
+static void test_act_key(void)
+{
+    static syn_clip_t c1, c2;
+    g3p_act_t a = { &c1.a, 0.2f, G3P_LOOP, NULL, 0.0f, G3P_LOOP, G3P_ROOT_KEEP }, b;
+    uint32_t k = g3p_act_key(&a), keys[8];
+    int i, j, ok = 1;
+    syn_build();
+    syn_clip(&c1, "c1", 1.0f, G3P_ALL_BONES, 0.4f, 1);
+    syn_clip(&c2, "c2", 1.0f, SYN_UPPER, 0.9f, 0);
+    b = a;
+    b.t = 0.9f, b.mode = G3P_HOLD, b.up_t = 0.3f, b.up_mode = G3P_HOLD;           /* times and modes are not the action */
+    CHECK(g3p_act_key(&b) == k);
+    keys[0] = k;
+    b = a, b.a = &c2.a, keys[1] = g3p_act_key(&b);
+    b = a, b.a = NULL, keys[2] = g3p_act_key(&b);
+    b = a, b.up = &c2.a, keys[3] = g3p_act_key(&b);
+    b = a, b.up = &c1.a, keys[4] = g3p_act_key(&b);
+    b = a, b.root = G3P_ROOT_DROP_XY, keys[5] = g3p_act_key(&b);
+    b = a, b.a = &c2.a, b.up = &c1.a, keys[6] = g3p_act_key(&b);                  /* the two clips swapped */
+    b = a, b.a = NULL, b.up = NULL, b.root = G3P_ROOT_KEEP, keys[7] = g3p_act_key(&b);
+    for (i = 0; i < 8; i++) {
+        ok &= keys[i] != 0 && keys[i] != G3P_ACT_LOCO;
+        for (j = 0; j < i; j++) if (keys[i] == keys[j] && !(i == 7 && j == 2)) ok = 0;
+    }
+    CHECK(ok && keys[7] == keys[2]);
+    /* never 0 or LOCO, over many actions */
+    {
+        static syn_clip_t many[64];
+        for (i = 0; i < 64; i++) {
+            g3p_act_t x = { &many[i].a, 0.0f, G3P_LOOP, i & 1 ? &many[63 - i].a : NULL, 0.0f, G3P_LOOP,
+                           i & 2 ? G3P_ROOT_DROP_XY : G3P_ROOT_KEEP };
+            uint32_t kx = g3p_act_key(&x);
+            ok &= kx != 0 && kx != G3P_ACT_LOCO;
+        }
+        CHECK(ok);
+    }
+}
+
+/* one frame of the action layer: step, the action's pose at its time, finish; the drawn locals are act_last */
+static void act_frame(g3p_slot_t *s, const g3p_act_t *act, uint32_t key, float dt, const float w_now[12],
+                      float pal[G3P_MAX_BONES][12], float out_w[12], g3p_locals_t *now)
+{
+    g3p_locals_t l;
+    g3p_act_step(s, key, dt);
+    g3p_act_locals(&syn, act, &l);
+    if (now) *now = l;
+    g3p_act_finish(&syn, s, &l, act->root, w_now, pal, NULL, out_w);
+}
+
+static void test_act_fade(void)
+{
+    static syn_clip_t ca, cb;
+    static g3p_slot_t s;
+    g3p_act_t a = { NULL, 0.0f, G3P_LOOP, NULL, 0.0f, G3P_LOOP, G3P_ROOT_KEEP }, b;
+    float pal[G3P_MAX_BONES][12], w[12], ow[12];
+    g3p_locals_t a_last, bnow;
+    uint32_t ka, kb;
+    int f, i;
+    syn_build();
+    syn_clip(&ca, "ca", 1.0f, G3P_ALL_BONES, 0.4f, 1);
+    syn_clip(&cb, "cb", 1.4f, G3P_ALL_BONES, -0.7f, 1);
+    g3p_world_matrix(0.0f, (const float[3]){ 0, 0, 0 }, 0.0f, 1.0f, w);
+    a.a = &ca.a;
+    b = a, b.a = &cb.a, b.mode = G3P_HOLD;
+    ka = g3p_act_key(&a), kb = g3p_act_key(&b);
+    memset(&s, 0, sizeof s);
+    for (f = 0; f < 12; f++) {                              /* A for 0.3 s */
+        a.t = 0.025f * (float)f;
+        act_frame(&s, &a, ka, 0.025f, w, pal, ow, NULL);
+    }
+    CHECK(s.act_have == 1 && s.act_fade == 0.0f && NEAR(s.act_age, 0.275f));
+    a_last = s.act_last;
+    /* B's first frame: A's last pose */
+    b.t = 0.0f;
+    act_frame(&s, &b, kb, 0.025f, w, pal, ow, &bnow);
+    CHECK(s.act_fade == 1.0f && s.act_age == 0.0f && s.act_key == kb);
+    CHECK(locals_near(&syn, &s.act_last, &a_last, 1e-6f));
+    CHECK(!locals_near(&syn, &bnow, &a_last, 1e-2f));
+    /* 0.075 s on: halfway, by slerp (the angle to each end half the whole), translations at the middle */
+    for (f = 1; f <= 3; f++) {
+        b.t = s.act_age + 0.025f;
+        act_frame(&s, &b, kb, 0.025f, w, pal, ow, &bnow);
+    }
+    CHECK(fabsf(s.act_fade - 0.5f) < 1e-5f && NEAR(s.act_age, 0.075f));
+    {
+        int ok = 1;
+        for (i = 0; i < 16; i++) {
+            float whole = quat_angle(bnow.q[i], a_last.q[i]);
+            ok &= fabsf(quat_angle(s.act_last.q[i], bnow.q[i]) - whole / 2) < 1e-3f
+                  && fabsf(quat_angle(s.act_last.q[i], a_last.q[i]) - whole / 2) < 1e-3f;
+            for (int k = 0; k < 3; k++) ok &= NEAR(s.act_last.t[i][k], (bnow.t[i][k] + a_last.t[i][k]) / 2);
+        }
+        CHECK(ok);
+    }
+    /* 0.15 s on, and after: B's own, exactly */
+    for (f = 4; f <= 8; f++) {
+        b.t = s.act_age + 0.025f;
+        act_frame(&s, &b, kb, 0.025f, w, pal, ow, &bnow);
+        if (f >= 6) CHECK(s.act_fade == 0.0f && !memcmp(&s.act_last, &bnow, sizeof bnow));
+    }
+    /* the same key goes on with no fade; dt is clamped to 0..0.1 */
+    act_frame(&s, &b, kb, 5.0f, w, pal, ow, NULL);
+    CHECK(NEAR(s.act_age, 0.2f + 0.1f) && s.act_fade == 0.0f);
+    g3p_act_step(&s, kb, NAN);
+    g3p_act_step(&s, kb, -1.0f);
+    CHECK(NEAR(s.act_age, 0.3f));
+}
+
+/* a matrix's entries within tol */
+static int near12(const float a[12], const float b[12], float tol)
+{
+    for (int k = 0; k < 12; k++) if (!(fabsf(a[k] - b[k]) <= tol)) return 0;
+    return 1;
+}
+
+static void test_act_world_blend(void)
+{
+    static syn_clip_t ca, cb;
+    static g3p_slot_t s;
+    g3p_act_t a = { NULL, 0.0f, G3P_LOOP, NULL, 0.0f, G3P_LOOP, G3P_ROOT_DROP_XY }, b;
+    const float pa[3] = { 10.0f, 20.0f, 2.0f }, pb[3] = { 10.6f, 19.2f, 3.0f }, pm[3] = { 10.3f, 19.6f, 2.5f };
+    float pal[G3P_MAX_BONES][12], w_old[12], w_now[12], w_mid[12], ow[12];
+    int f;
+    syn_build();
+    syn_clip(&ca, "ca", 1.0f, G3P_ALL_BONES, 0.4f, 1);
+    syn_clip(&cb, "cb", 1.4f, G3P_ALL_BONES, -0.7f, 1);
+    /* the placements are g3p_world_matrix's: mirrors (the map is y-down), the case the mix must handle */
+    g3p_world_matrix(0.3f, pa, -1.0f, 0.18f, w_old);
+    g3p_world_matrix(1.9f, pb, -1.0f, 0.26f, w_now);
+    g3p_world_matrix(1.1f, pm, -1.0f, 0.22f, w_mid);
+    a.a = &ca.a;
+    b = a, b.a = &cb.a;
+    memset(&s, 0, sizeof s);
+    for (f = 0; f < 4; f++) act_frame(&s, &a, g3p_act_key(&a), 0.025f, w_old, pal, ow, NULL);
+    CHECK(near12(ow, w_old, 0.0f) && near12(s.w_last, w_old, 0.0f));
+    act_frame(&s, &b, g3p_act_key(&b), 0.025f, w_now, pal, ow, NULL);        /* the change: still the old place */
+    CHECK(near12(ow, w_old, 1e-6f));
+    for (f = 1; f <= 3; f++) act_frame(&s, &b, g3p_act_key(&b), 0.025f, w_now, pal, ow, NULL);
+    CHECK(near12(ow, w_mid, 1e-5f));                    /* 0.075 s: half the turn, the way and the scale */
+    for (f = 4; f <= 6; f++) act_frame(&s, &b, g3p_act_key(&b), 0.025f, w_now, pal, ow, NULL);
+    CHECK(near12(ow, w_now, 0.0f) && near12(s.w_last, w_now, 0.0f));
+    /* g3p_world_mix by itself */
+    {
+        float r0[12], r1[12], rm[12], o[12], det;
+        const float p0[3] = { 0, 0, 0 }, p1[3] = { 2, 4, 6 }, p2[3] = { 1, 2, 3 };
+        /* rotations (det +1): the same rule, no mirror */
+        g3p_world_matrix(0.2f, p0, 0.0f, 1.0f, r0);
+        g3p_world_matrix(1.4f, p1, 0.0f, 3.0f, r1);
+        g3p_world_matrix(0.8f, p2, 0.0f, 2.0f, rm);
+        r0[1] = -r0[1], r0[5] = -r0[5], r0[9] = -r0[9];
+        r1[1] = -r1[1], r1[5] = -r1[5], r1[9] = -r1[9];
+        rm[1] = -rm[1], rm[5] = -rm[5], rm[9] = -rm[9];
+        g3p_world_mix(r0, r1, 0.5f, o);
+        CHECK(near12(o, rm, 1e-5f));
+        /* the mirrored mix stays a mirror */
+        g3p_world_mix(w_old, w_now, 0.37f, o);
+        det = o[0] * (o[5] * o[10] - o[6] * o[9]) - o[1] * (o[4] * o[10] - o[6] * o[8]) + o[2] * (o[4] * o[9] - o[5] * o[8]);
+        CHECK(det < 0.0f);
+        /* determinants of different signs: no slerp, the nearer end */
+        g3p_world_mix(r0, w_now, 0.49f, o);
+        CHECK(near12(o, r0, 0.0f));
+        g3p_world_mix(r0, w_now, 0.5f, o);
+        CHECK(near12(o, w_now, 0.0f));
+        /* w clamped, NaN 0 */
+        g3p_world_mix(w_old, w_now, NAN, o);
+        CHECK(near12(o, w_old, 0.0f));
+        g3p_world_mix(w_old, w_now, -2.0f, o);
+        CHECK(near12(o, w_old, 0.0f));
+        g3p_world_mix(w_old, w_now, 7.0f, o);
+        CHECK(near12(o, w_now, 0.0f));
+    }
+}
+
+static void test_act_root_drop_stored(void)
+{
+    static syn_clip_t fall, sit;
+    static g3p_slot_t s;
+    g3p_act_t d = { NULL, 0.5f, G3P_HOLD, NULL, 0.0f, G3P_LOOP, G3P_ROOT_DROP_XY }, k;
+    float pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12], w[12], ow[12], z_old, kr[3];
+    g3p_locals_t l, now;
+    int f, ok = 1;
+    syn_build();
+    syn_clip(&fall, "fall", 1.0f, G3P_ALL_BONES, 0.7f, 1);
+    syn_clip(&sit, "sit", 1.0f, G3P_ALL_BONES, -0.2f, 1);
+    for (f = 0; f < 3; f++) {                               /* the KEEP clip's root at (0.8, -0.6, 0.15) throughout */
+        sit.k[15][f].t[0] = 0.8f, sit.k[15][f].t[1] = -0.6f, sit.k[15][f].t[2] = 0.15f;
+    }
+    kr[0] = 0.8f, kr[1] = -0.6f, kr[2] = 0.15f;
+    g3p_world_matrix(0.0f, (const float[3]){ 0, 0, 0 }, 0.0f, 1.0f, w);
+    d.a = &fall.a;
+    k = d, k.a = &sit.a, k.root = G3P_ROOT_KEEP;
+    memset(&s, 0, sizeof s);
+    for (f = 0; f < 4; f++) act_frame(&s, &d, g3p_act_key(&d), 0.025f, w, pal, ow, &now);
+    z_old = now.t[0][2];
+    CHECK(now.t[0][0] != 0.0f && now.t[0][1] != 0.0f);     /* the dropped clip does move in x and y ... */
+    CHECK(s.act_last.t[0][0] == 0.0f && s.act_last.t[0][1] == 0.0f && s.act_last.t[0][2] == z_old);   /* ... dropped */
+    for (f = 0; f < 8; f++) {
+        float fade, x;
+        g3p_act_step(&s, g3p_act_key(&k), 0.025f);
+        g3p_act_locals(&syn, &k, &l);
+        fade = s.act_fade;
+        g3p_act_finish(&syn, &s, &l, k.root, w, pal, world, ow);
+        /* the root from (0, 0, z_old) to the KEEP root, on the line between them: no x or y of the fall */
+        x = (1.0f - fade) * kr[0];
+        ok &= NEAR(s.act_last.t[0][0], x) && NEAR(s.act_last.t[0][1], (1.0f - fade) * kr[1])
+              && NEAR(s.act_last.t[0][2], z_old + (1.0f - fade) * (kr[2] - z_old));
+        ok &= NEAR(world[0][3], s.act_last.t[0][0]) && NEAR(world[0][7], s.act_last.t[0][1]);   /* posed KEEP */
+        if (f == 0) ok &= fade == 1.0f && s.act_last.t[0][0] == 0.0f && s.act_last.t[0][1] == 0.0f;
+    }
+    CHECK(ok);
+    CHECK(s.act_fade == 0.0f && NEAR(s.act_last.t[0][0], 0.8f) && NEAR(s.act_last.t[0][1], -0.6f)
+          && NEAR(s.act_last.t[0][2], 0.15f));
+}
+
+static void test_act_upper_layer(void)
+{
+    static syn_clip_t walk, up;
+    g3p_act_t act = { NULL, 0.3f, G3P_LOOP, NULL, 0.45f, G3P_HOLD, G3P_ROOT_DROP_XY };
+    g3p_locals_t l, base, upl;
+    int i, legs_ok = 1, upper_ok = 1;
+    syn_build();
+    syn_clip(&walk, "walk", 1.0f, G3P_ALL_BONES, 0.4f, 1);
+    syn_clip(&up, "up", 0.8f, SYN_UPPER, 0.9f, 0);
+    act.a = &walk.a;
+    g3p_locals(&syn, &walk.a, 0.3f, G3P_LOOP, &base);
+    g3p_locals(&syn, &up.a, 0.45f, G3P_HOLD, &upl);
+    /* no upper layer: the base alone */
+    g3p_act_locals(&syn, &act, &l);
+    CHECK(!memcmp(&l, &base, sizeof l));
+    act.up = &up.a;
+    g3p_act_locals(&syn, &act, &l);
+    for (i = 0; i < 16; i++) {
+        if (SYN_UPPER >> i & 1u) {
+            upper_ok &= same_rot(l.q[i], upl.q[i], 1e-6f);
+            upper_ok &= NEAR(l.t[i][0], upl.t[i][0]) && NEAR(l.t[i][1], upl.t[i][1]) && NEAR(l.t[i][2], upl.t[i][2]);
+        } else {
+            legs_ok &= !memcmp(l.q[i], base.q[i], sizeof base.q[i]) && !memcmp(l.t[i], base.t[i], sizeof base.t[i]);
+        }
+    }
+    CHECK(legs_ok && upper_ok);
+    /* a NULL action: the bind pose */
+    g3p_act_locals(&syn, NULL, &l);
+    g3p_locals(&syn, NULL, 0.0f, G3P_HOLD, &base);
+    CHECK(!memcmp(&l, &base, sizeof l));
+}
+
+static void test_act_hold(void)
+{
+    static syn_clip_t walk;
+    static g3p_slot_t s, fresh;
+    g3p_act_t act = { NULL, 0.3f, G3P_LOOP, NULL, 0.0f, G3P_LOOP, G3P_ROOT_DROP_XY };
+    float pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12], hp[G3P_MAX_BONES][12], hw[G3P_MAX_BONES][12], w[12], ow[12];
+    g3p_locals_t l;
+    syn_build();
+    syn_clip(&walk, "walk", 1.0f, G3P_ALL_BONES, 0.4f, 1);
+    act.a = &walk.a;
+    g3p_world_matrix(0.7f, (const float[3]){ 3, 4, 2 }, -1.0f, 0.2f, w);
+    memset(&fresh, 0, sizeof fresh);
+    CHECK(g3p_act_hold(&syn, &fresh, w, hp, hw) == -1);
+    CHECK(g3p_act_hold(&syn, NULL, w, hp, hw) == -1);
+    memset(&s, 0, sizeof s);
+    g3p_act_step(&s, g3p_act_key(&act), 0.033f);
+    g3p_act_locals(&syn, &act, &l);
+    g3p_act_finish(&syn, &s, &l, act.root, w, pal, world, ow);
+    CHECK(g3p_act_hold(&syn, &s, w, hp, hw) == 0);
+    CHECK(near_mats(pal, hp, 1e-6f) && near_mats(world, hw, 1e-6f));
+    CHECK(g3p_act_hold(&syn, &s, w, hp, NULL) == 0 && g3p_act_hold(&syn, &s, w, NULL, hw) == 0);
+}
+
+static void test_slot_user_reset(void)
+{
+    static g3p_pool_t p;
+    float pos[3] = { 5.0f, 5.0f, 2.0f };
+    g3p_slot_t *s;
+    int k;
+    g3p_pool_init(&p, 30);
+    s = g3p_pool_get(&p, 0x6100, "cop", pos, 0);
+    if (!s) { CHECK(0); return; }
+    CHECK(s->act_have == 0 && s->act_fade == 0.0f && s->act_key == 0 && !s->user[0] && !s->user[3]);
+    for (k = 0; k < 4; k++) s->user[k] = 0xABCD0000u + (uint32_t)k;
+    s->act_have = 1, s->act_fade = 0.5f, s->act_age = 1.0f, s->act_key = 77;
+    pos[0] += 0.5f;                                         /* half a block: the same ped, kept */
+    s = g3p_pool_get(&p, 0x6100, "cop", pos, 1);
+    CHECK(s && s->user[2] == 0xABCD0002u && s->act_have == 1);
+    pos[0] += 2.0f;                                         /* a 2-block jump: reset */
+    s = g3p_pool_get(&p, 0x6100, "cop", pos, 2);
+    if (!s) { CHECK(0); return; }
+    CHECK(!s->user[0] && !s->user[1] && !s->user[2] && !s->user[3]);
+    CHECK(s->act_have == 0 && s->act_fade == 0.0f && s->act_age == 0.0f && s->act_key == 0);
+}
+
 /* the real skeletons: the upper body is Smid's 9 bones, never a leg, a foot or the root */
 static void test_real_upper_mask(const char *dir)
 {
@@ -1633,6 +2051,109 @@ static void test_real_upper_mask(const char *dir)
     }
     printf("gta2_peds3d: real cache: Smid's subtree is 9 upper-body bones in all %u peds\n", c.nmodels - (uint32_t)bad);
     CHECK(bad == 0);
+    g3p_close(&c);
+}
+
+/* a 3x3's rotation as a quaternion (Shepperd), the test's own */
+static void mat_quat(const float m[12], float q[4])
+{
+    float tr = m[0] + m[5] + m[10], s, n;
+    if (tr > 0.0f) {
+        s = sqrtf(tr + 1.0f) * 2.0f;
+        q[0] = (m[9] - m[6]) / s, q[1] = (m[2] - m[8]) / s, q[2] = (m[4] - m[1]) / s, q[3] = 0.25f * s;
+    } else if (m[0] >= m[5] && m[0] >= m[10]) {
+        s = sqrtf(1.0f + m[0] - m[5] - m[10]) * 2.0f;
+        q[0] = 0.25f * s, q[1] = (m[1] + m[4]) / s, q[2] = (m[2] + m[8]) / s, q[3] = (m[9] - m[6]) / s;
+    } else if (m[5] >= m[10]) {
+        s = sqrtf(1.0f + m[5] - m[0] - m[10]) * 2.0f;
+        q[0] = (m[1] + m[4]) / s, q[1] = 0.25f * s, q[2] = (m[6] + m[9]) / s, q[3] = (m[2] - m[8]) / s;
+    } else {
+        s = sqrtf(1.0f + m[10] - m[0] - m[5]) * 2.0f;
+        q[0] = (m[2] + m[8]) / s, q[1] = (m[6] + m[9]) / s, q[2] = 0.25f * s, q[3] = (m[4] - m[1]) / s;
+    }
+    n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    for (int k = 0; k < 4; k++) q[k] /= n;
+}
+
+/* every bind local of every real ped is rigid: an orthonormal 3x3 that a quaternion gives back (the locals path keeps
+ * a bone's bind as a quaternion and a translation) */
+static void test_real_bind_rigid(const char *dir)
+{
+    g3p_cache_t c;
+    char why[256], probe[1100];
+    struct stat st;
+    uint32_t i, b, nb = 0;
+    int bad = 0;
+    float worst = 0.0f;
+    snprintf(probe, sizeof probe, "%s/index.txt", dir);
+    if (stat(probe, &st)) { printf("gta2_peds3d: no real cache at %s, rigid binds skipped\n", dir); return; }
+    if (g3p_open(&c, dir, why, sizeof why)) { printf("FAIL real cache: %s\n", why); failures++; return; }
+    for (i = 0; i < c.nmodels; i++) {
+        const g3p_model_t *m = &c.models[i];
+        for (b = 0; b < m->nbones; b++) {
+            const float *l = m->bones[b].local;
+            float q[4], r[12], e = 0.0f;
+            int x, y, k;
+            for (x = 0; x < 3; x++)
+                for (y = 0; y < 3; y++) {
+                    float d = l[x] * l[y] + l[4 + x] * l[4 + y] + l[8 + x] * l[8 + y] - (x == y ? 1.0f : 0.0f);
+                    if (fabsf(d) > e) e = fabsf(d);
+                }
+            mat_quat(l, q);
+            quat_mat(q, (const float[3]){ l[3], l[7], l[11] }, r);
+            for (k = 0; k < 12; k++) if (fabsf(r[k] - l[k]) > e) e = fabsf(r[k] - l[k]);
+            if (e > worst) worst = e;
+            if (!(e < 1e-4f)) { if (bad++ < 8) printf("FAIL %s bone %u (%s): bind local off rigid by %g\n", m->name, b, m->bones[b].name, (double)e); }
+            nb++;
+        }
+    }
+    printf("gta2_peds3d: real cache: %u bind locals rigid, worst %.2g\n", nb - (uint32_t)bad, (double)worst);
+    CHECK(bad == 0 && nb > 0);
+    g3p_close(&c);
+}
+
+/* every real clip's root end, as g3p_root_at gives it, is g3p_locals' bone 0 at the clip's end, for every ped */
+static void test_real_root_track(const char *dir)
+{
+    g3p_cache_t c;
+    char why[256], probe[1100];
+    struct stat st;
+    uint32_t i, k, moved = 0, still = 0;
+    int bad = 0;
+    snprintf(probe, sizeof probe, "%s/index.txt", dir);
+    if (stat(probe, &st)) { printf("gta2_peds3d: no real cache at %s, root track skipped\n", dir); return; }
+    if (g3p_open(&c, dir, why, sizeof why)) { printf("FAIL real cache: %s\n", why); failures++; return; }
+    for (i = 0; i < c.nmodels; i++) {
+        const g3p_model_t *m = &c.models[i];
+        for (k = 0; k < c.nanims; k++) {
+            const g3p_anim_t *a = &c.anims[k];
+            const g3p_track_t *tr = NULL;
+            g3p_locals_t l;
+            float at[3];
+            uint32_t j;
+            for (j = 0; j < a->ntracks && !tr; j++)
+                if (!strcasecmp(a->tracks[j].bone, m->bones[0].name) && a->tracks[j].nkeys) tr = &a->tracks[j];
+            g3p_root_at(m, a, a->duration, G3P_HOLD, at);
+            g3p_locals(m, a, a->duration, G3P_HOLD, &l);
+            if (tr && tr->has_trans) {
+                moved++;
+                if (!(fabsf(at[0] - l.t[0][0]) <= 1e-6f && fabsf(at[1] - l.t[0][1]) <= 1e-6f
+                      && fabsf(at[2] - l.t[0][2]) <= 1e-6f)) {
+                    if (bad++ < 8) printf("FAIL %s %s: root end (%g %g %g), bone 0 (%g %g %g)\n", m->name, a->name,
+                                          (double)at[0], (double)at[1], (double)at[2], (double)l.t[0][0],
+                                          (double)l.t[0][1], (double)l.t[0][2]);
+                }
+            } else {
+                still++;
+                if (at[0] != 0.0f || at[1] != 0.0f || at[2] != 0.0f) {
+                    if (bad++ < 8) printf("FAIL %s %s: no root translation, root_at not 0\n", m->name, a->name);
+                }
+            }
+        }
+    }
+    printf("gta2_peds3d: real cache: root end = bone 0 for %u ped x clip pairs (%u with no root translation: 0)\n",
+           moved + still - (uint32_t)bad, still);
+    CHECK(bad == 0 && moved > 0);
     g3p_close(&c);
 }
 
@@ -1759,6 +2280,8 @@ int main(int argc, char **argv)
         test_third_clip_continuous(&c);
         test_stage1_golden(&c);
         test_locals_match_pose_blend(&c);
+        test_slot_locals_match_pose_slot(&c);
+        test_missing(&c);
         g3p_close(&c);
     } else {
         printf("FAIL the fixture does not open: %s\n", why);
@@ -1784,8 +2307,19 @@ int main(int argc, char **argv)
     test_root_modes();
     test_root_at();
     test_scale_blend();
+    test_root_at_bone0();
+    test_scale_step_unset();
+    test_act_key();
+    test_act_fade();
+    test_act_world_blend();
+    test_act_root_drop_stored();
+    test_act_upper_layer();
+    test_act_hold();
+    test_slot_user_reset();
     if (argc > 4) test_real(argv[4], argv[3]);
     if (argc > 4) test_real_upper_mask(argv[4]);
+    if (argc > 4) test_real_bind_rigid(argv[4]);
+    if (argc > 4) test_real_root_track(argv[4]);
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_peds3d: all tests passed\n");
     return 0;
