@@ -745,6 +745,13 @@ int g3c_emit_state(int state, int burnt_entry, uint8_t wreck_countdown)
     return state;
 }
 
+int g3c_retry_latch(int failed, int *seen_cars, int *seen_fx, int cars, int fx)
+{
+    if (cars != *seen_cars || fx != *seen_fx || (!cars && !fx)) failed = 0;
+    *seen_cars = cars, *seen_fx = fx;
+    return failed;
+}
+
 void g3c_fit(const g3c_model_t *m, float gta2_len, float flip, float out_m[12])
 {
     float len = m->bbox_max[1] - m->bbox_min[1];

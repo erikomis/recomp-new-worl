@@ -139,6 +139,14 @@ int g3c_dent_state(int state, int burnt_entry);
  * wreck's sprite, back at 0); else the car's state. */
 int g3c_emit_state(int state, int burnt_entry, uint8_t wreck_countdown);
 
+/* Whether a failed open of the cache is to be tried again: the latch (failed)
+ * after this pass.  A change of either option ("3D cars", "3D effects" against
+ * the values seen last, held in *seen_cars and *seen_fx, -1 at the start)
+ * clears it, so a turn-on is tried at once; with both options off it is
+ * cleared too; otherwise it stays, so a persistent failure is not tried (and
+ * said) every frame.  The seen values are updated. */
+int g3c_retry_latch(int failed, int *seen_cars, int *seen_fx, int cars, int fx);
+
 /* The model-to-GTA2 transform (3 rows x 4, row-major): a uniform scale s with
  * (bbox_max.y - bbox_min.y) * s == gta2_len (the caller multiplies the
  * entry's scale in), the bbox centre in x/y at the origin, bbox_min.z at 0.

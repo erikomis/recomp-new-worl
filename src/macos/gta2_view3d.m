@@ -1357,7 +1357,8 @@ static uint64_t g_fade_n;                            /* sprites drawn faded, for
  * INVSRCALPHA, far first) with its vertex alpha times the fade; an additive
  * one has its colour times the fade. Gone at 0. */
 static float g_fade[MAX_SPRITES];
-static float g_shade0[MAX_SPRITES][3];               /* each sprite's light before the fade (the effects' smoke takes it) */
+static float g_shade0[MAX_SPRITES][3];               /* each sprite's light before the fade (the effects' smoke takes it; the people renderer
+                                                      * reads it too for its peds' light: a change here changes both) */
 static void fade_sprites(const float eye[3]) {
     float fx = g_cam.look[0] - eye[0], fy = g_cam.look[1] - eye[1];
     if (hypotf(fx, fy) < 1e-3f) fx = sinf(g_cam.yaw), fy = -cosf(g_cam.yaw);   /* looking straight down */
@@ -1414,6 +1415,8 @@ static void spr_bind(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, const v3d_
 /* The effects' time (gta2_view3d_fx.h): the game's, from the level's start (or the view's), so that a float
  * keeps its resolution however long the game has run; g_fx_reset when the level or the view starts anew. */
 static double g_fx_t0;
+/* The people renderer (gta2_view3d_peds_frame) takes this flag as its own level-or-view-restart signal too: a later
+ * change of what sets or clears it for the effects changes the people as well. */
 static int g_fx_reset = 1;
 /* A sprite the effects may take: a particle frame (type 8) or a burning ped's flame, with its size as the game draws it. */
 static int fx_take(const v3d_sprite_t *s, int i, const float eye[3]) {

@@ -119,8 +119,9 @@ typedef struct {
 static g3c_cache_t g_c;
 static g3c_table_t g_t;
 static int g_open;                                   /* the cache and the table read */
-static int g_failed;                                 /* ...could not be, said; tried again once the option was off */
+static int g_failed;                                 /* ...could not be, said; tried again when either option (cars, effects) changes (g3c_retry_latch) */
 static int g_want_said = -1;
+static int g_seen_cars = -1, g_seen_fx = -1;         /* the options g_failed was last judged against */
 static int g_exit;                                   /* the process is leaving: nothing more is drawn */
 static pthread_t g_draw_thread;
 static int g_draw_thread_set;
@@ -221,6 +222,7 @@ void gta2_view3d_cars_start(void) {
     if (gta_menu_gta2_cars3d() || gta_menu_gta2_fx3d()) cache_open();
     if (!gta_menu_gta2_cars3d()) fprintf(stderr, "[3d] cars: boxes (the option: [game] cars3d=boxes)\n");
     g_want_said = gta_menu_gta2_cars3d();
+    g_seen_cars = gta_menu_gta2_cars3d(), g_seen_fx = gta_menu_gta2_fx3d();   /* a failure just said is not tried again at once */
 }
 
 /* ---- the GPU ---- */
@@ -499,11 +501,10 @@ int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_
     if (want != g_want_said) {
         fprintf(stderr, "[3d] cars: %s (the option)\n", want ? "GTA III models" : "boxes");
         g_want_said = want;
-        if (!want) g_failed = 0;                     /* turned on again later: tried again */
     }
+    g_failed = g3c_retry_latch(g_failed, &g_seen_cars, &g_seen_fx, want, fx);   /* either option changed: tried again */
     if (!want && !fx) {                              /* the effects take their textures from the cache too */
         if (g_open) cache_close(), fprintf(stderr, "[3d] cars: the GTA III models freed\n");
-        g_failed = 0;
         return 0;
     }
     if (!g_open && !g_failed) cache_open();

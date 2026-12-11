@@ -122,6 +122,31 @@ static void test_state_from_fields(void)
 
 /* A wreck the game places is dented whatever its fields say and never gives off engine fire of its own;
  * a blown-up car gives none until its wreck's fire is lit (car+0xA9 back at 0). */
+static void test_retry_latch(void)
+{
+    int sc = -1, sf = -1;
+    /* first pass: nothing latched yet, the seen values are taken */
+    CHECK(g3c_retry_latch(0, &sc, &sf, 0, 1) == 0 && sc == 0 && sf == 1);
+    /* boxes + effects, the open failed: a persistent failure stays latched, pass after pass */
+    for (int i = 0; i < 5; i++) CHECK(g3c_retry_latch(1, &sc, &sf, 0, 1) == 1);
+    /* sequence 1: "3D cars" turned on -> tried again */
+    CHECK(g3c_retry_latch(1, &sc, &sf, 1, 1) == 0);
+    /* ...and failing again stays latched while nothing changes */
+    for (int i = 0; i < 5; i++) CHECK(g3c_retry_latch(1, &sc, &sf, 1, 1) == 1);
+    /* sequence 2: cars turned off (retried, fails again), then on again -> retried */
+    CHECK(g3c_retry_latch(1, &sc, &sf, 0, 1) == 0);
+    CHECK(g3c_retry_latch(1, &sc, &sf, 0, 1) == 1);
+    CHECK(g3c_retry_latch(1, &sc, &sf, 1, 1) == 0);
+    /* the effects option alone changes: retried */
+    CHECK(g3c_retry_latch(1, &sc, &sf, 1, 1) == 1);
+    CHECK(g3c_retry_latch(1, &sc, &sf, 1, 0) == 0);
+    CHECK(g3c_retry_latch(1, &sc, &sf, 1, 0) == 1);
+    CHECK(g3c_retry_latch(1, &sc, &sf, 1, 1) == 0);
+    /* both off: cleared, and kept clear */
+    CHECK(g3c_retry_latch(1, &sc, &sf, 0, 0) == 0);
+    CHECK(g3c_retry_latch(1, &sc, &sf, 0, 0) == 0);
+}
+
 static void test_dent_and_emit(void)
 {
     static const int all[] = { G3C_INTACT, G3C_SMOKING, G3C_BURNING, G3C_WRECKED };
@@ -520,7 +545,7 @@ int main(int argc, char **argv)
     test_open_fixture();
     if (argc > 4) test_open_fixture_v2(argv[4]);
     test_state_from_fields();
-    test_dent_and_emit();
+    test_dent_and_emit(); test_retry_latch();
     test_part_drawn(argc > 4 ? argv[4] : NULL);
     test_light_points();
     test_open_missing_dir();

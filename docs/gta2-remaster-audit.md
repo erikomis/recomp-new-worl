@@ -3745,12 +3745,13 @@ fx3d=gta3|sprites` (padrão `gta3`) e o item "3D effects" do F10.
   o estado é lido a cada quadro, nunca guardado.
 - **Carbonizado:** carcaça desde o instante da explosão (dano 0x7D01):
   pintura quase preta (12/255), texturas e materiais sem textura a 0,22,
-  luz a 0,5, sem mapa de ambiente; as rodas junto. As carcaças que o jogo
+  pré-luz a 0,5 (ambiente e sol iguais), sem mapa de ambiente; as rodas junto. As carcaças que o jogo
   coloca (chaves 72 a 81, marcadas `burnt` na tabela) são sempre carbonizadas
   e amassadas, nunca soltam fogo do motor e usam carros civis do GTA III
   escolhidos pela forma (o limite de no máximo duas vezes não vale para elas).
-- **Fumaça e fogo do motor** saem do ponto do motor (o capô; o ponto do
-  modelo no v2, senão a regra do conversor), na taxa do GTA III, cada
+- **Fumaça e fogo do motor** saem do ponto do motor (o capô; um ponto
+  calculado da caixa do modelo pelo conversor, que não achou pontos de motor
+  nos modelos), numa taxa fixa ajustada a olho, cada
   partícula nascida na hora devida entre dois quadros. Uma carcaça só queima
   depois da contagem de 50 ticks do GTA 2 (car+0xA9).
 - **Partículas do GTA 2 com arte do GTA III:** fumaça (0x60..0x6E), fogo
