@@ -3505,7 +3505,9 @@ ele seria desenhado inteiro: a ver na Tarefa 6.
 
 ## Vista 3D com carros do GTA III: medido, sustentado e escrito (10 de dezembro de 2026)
 
-**Medido** (`work/t7/fps.sh`, 24 execuções curtas, `--3d`, sem som, linhas
+**Medido** com a tabela anterior de 60 chaves e o cache dela, antes da
+tabela de 73 chaves (41d502b); a tabela nova não foi medida de novo
+(`work/t7/fps.sh`, evidência local, não versionada, 24 execuções curtas, `--3d`, sem som, linhas
 `[fps]`): wil (a direção), ste e bil, 1080p e 1440p, `--fps 60` e `120`, com
 `cars3d=gta3` e com `cars3d=boxes`. A 60 quadros, os dois modos ficam em
 57,6-60,2 por segundo (janelas mais baixas 53,8-60,2). A 120, os modelos
@@ -3515,7 +3517,8 @@ contra 119,2 e 119,6) e em wil acima delas (115,5 contra 109,6, caixas com
 uma janela de 90,6). São execuções únicas; os ticks ficaram em 30,2-30,4
 sempre. Tabela completa em docs/macos.md.
 
-**Fôlego.** 30 minutos a 1080p e `--fps 120`, 3D ligado e `cars3d=gta3`, sem
+**Fôlego.** Também com a tabela de 60 chaves e o cache dela; a de 73 não
+foi submetida ao teste. (`work/t7/soak-on/`: evidência local, não versionada.) 30 minutos a 1080p e `--fps 120`, 3D ligado e `cars3d=gta3`, sem
 som, jogo por script; wil e, pelo menu (sair, menu principal, Start Play in
 Area), troca para bil aos 1040 s. A troca foi confirmada (`[3d] map:
 rebuilt for data\bil.gmp`; as leituras dos minutos 20 a 30 dizem bil), a

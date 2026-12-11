@@ -1167,8 +1167,10 @@ their sprites. Nothing from GTA III is in this repository or its builds.
   `boxes`. `leaks` counted 419 in both modes at 50, 80 and 115 s: the same
   19 roots, four of them the system's XPC, none naming the game or the 3D
   view.
-- **The rate.** 1080p and 1440p, `--fps 60` and `120`, `[fps]` lines
-  (`work/t7/fps.sh`), frames a second, mean (lowest 5 s window), `gta3`
+- **The rate.** Measured with the earlier 60-key table and its cache, before
+  the 73-key table (41d502b); the new table was not re-measured. 1080p and
+  1440p, `--fps 60` and `120`, `[fps]` lines (`work/t7/fps.sh`, local
+  evidence, not committed), frames a second, mean (lowest 5 s window), `gta3`
   against `boxes`; the game's ticks stayed 30.2-30.4:
 
   | City | Res | 60 gta3 | 60 boxes | 120 gta3 | 120 boxes |
@@ -1186,7 +1188,8 @@ their sprites. Nothing from GTA III is in this repository or its builds.
   window of 90.6; the runs are single and the wil drive's noise is of that
   size. These runs are faster than the 3D table above because the map check
   was made cheap after it.
-- **Soak.** 30 minutes at 1080p and `--fps 120` with 3D on and `cars3d=gta3`,
+- **Soak.** Also with the earlier 60-key table and its cache; the 73-key
+  table was not soaked. 30 minutes at 1080p and `--fps 120` with 3D on and `cars3d=gta3`,
   silent, scripted play (walking and short drives), wil first and the city
   changed through the menu (quit, main menu, Start Play in Area) to bil at
   1040 s: the city change was confirmed (`[3d] map: rebuilt for
@@ -1194,7 +1197,7 @@ their sprites. Nothing from GTA III is in this repository or its builds.
   snapped on it and on three respawns, and nothing crashed (the game was
   alive at minute 30). `leaks` every 5 minutes: 418 leaks, 19968 bytes at
   all six readings, 17 roots (3 of them the system's XPC), no line naming the
-  game or the 3D view (`work/t7/soak-on/`). Footprint 836-882 MB, no
+  game or the 3D view (`work/t7/soak-on/`, local evidence, not committed). Footprint 836-882 MB, no
   growth (the malloc total moves between 115 and 177 MB from reading to
   reading and comes back, 118 MB at minute 25; not explained here).
 

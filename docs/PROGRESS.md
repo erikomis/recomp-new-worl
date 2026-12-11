@@ -22,7 +22,7 @@ The long form is in docs/macos.md ("GTA2 in 3D") and the GTA2 audit.
 - [ ] 120 FPS in 3D held everywhere: the game's sprite drawer for the wider rectangle still costs three times its 2D share
 - [ ] A night level; colour-5 arrows live; HD tiles from a real pack
 - [ ] Slopes 1-44: their sides' flip, rotation and flat pairs
-- [x] GTA III cars for the 3D view, from the player's own GTA III (Xbox) disc (`tools/gta3_xbox_cars.py convert`, `[game] cars3d=gta3|boxes`, F10 "3D cars"): models fitted, pitched, heading from the corners, wheels steering; replays 0 ticks differ, `leaks` 419 in both modes, the rate unchanged at 1080p/1440p, 60/120 (docs/macos.md); no doors, damage or lights; 73 of 83 car keys have a model (49 distinct), only the wrecks 72-81 stay boxes
+- [x] GTA III cars for the 3D view, from the player's own GTA III (Xbox) disc (`tools/gta3_xbox_cars.py convert`, `[game] cars3d=gta3|boxes`, F10 "3D cars"): models fitted, pitched, heading from the corners, wheels steering; replays 0 ticks differ and `leaks` 419 in both modes (the replay runs' figure; the 30-minute soak read 418, flat), the rate unchanged at 60 fps and at 1440p and 3-4 fps lower at 1080p/120 in ste and bil (lowest windows 108 vs 119); rate and soak measured with the earlier 60-key table, not re-measured with the 73-key one (docs/macos.md); no doors, damage or lights; 73 of 83 car keys have a model (49 distinct), only the wrecks 72-81 stay boxes
 - [ ] GTA3 controls (C) and the rest of mode B (people, objects), from the player's own copies
 
 ## Native macOS GTA2 update — 27 November 2026
