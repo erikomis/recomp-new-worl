@@ -1160,3 +1160,103 @@ def write_atomically(outdir, fill, file_re, kind):
 
 
 __all__ += ["is_cache_dir", "write_atomically"]
+
+
+# -- the marks cache (g3marks 1) ----------------------------------------------
+#
+# GTA III's mission arrow and zone cylinder, and the radar's textures, for
+# GTA2's 3D view (tools/gta3_xbox_marks.py writes it):
+#   index.txt     "g3marks 1 <sha256 of the disc image>", then one line per
+#                 model: "model <name> <file>" (arrow, zonecylb)
+#   textures.bin  the cars' G3TX v1: zonewhite64, radardisc, radar_centre and
+#                 radar_north, found by name (no index lines)
+#   <name>.g3m    the cars' G3MD v1: one part named after the model
+
+MARKS_INDEX_MAGIC = "g3marks"
+
+
+def write_marks_index(path, sha256, models):
+    """models: [(name, file)]."""
+    for name in [sha256] + [x for m in models for x in m]:
+        if not name or not name.isprintable() or any(c.isspace() for c in name) or "/" in name:
+            raise ValueError("index.txt: name %r is empty, holds a space, a '/' or an unprintable byte" % name)
+    lines = ["%s %d %s" % (MARKS_INDEX_MAGIC, VERSION, sha256)]
+    lines += ["model %s %s" % m for m in models]
+    with open(path, "w", encoding="latin-1", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def read_marks_index(path):
+    """(sha256, [(name, file)])."""
+    with open(path, encoding="latin-1", newline="") as f:
+        lines = f.read().split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    head = lines[0].split(" ") if lines else []
+    if len(head) != 3 or head[0] != MARKS_INDEX_MAGIC or head[1] != str(VERSION) or len(head[2]) != 64:
+        raise ValueError("index.txt: first line %r is not 'g3marks 1 <sha256>'" % (lines[0] if lines else ""))
+    out = []
+    for k, line in enumerate(lines[1:], 2):
+        f = line.split(" ")
+        if len(f) != 3 or f[0] != "model" or not all(f[1:]) or "/" in f[2]:
+            raise ValueError("index.txt line %d: %r" % (k, line))
+        out.append(tuple(f[1:]))
+    return head[2], out
+
+
+def read_marks(folder):
+    """The marks cache folder, checked: {"sha256", "models": {name: Model},
+    "textures": [Texture]}."""
+    sha, models = read_marks_index(os.path.join(folder, "index.txt"))
+    textures = read_textures(os.path.join(folder, "textures.bin"))
+    return {"sha256": sha, "textures": textures,
+            "models": {n: read_model(os.path.join(folder, f), len(textures)) for n, f in models}}
+
+
+def marks_write(folder, c):
+    """A whole marks cache (as read_marks returns it) into an existing, empty folder."""
+    tw = TextureWriter(os.path.join(folder, "textures.bin"))
+    try:
+        for t in c["textures"]:
+            tw.add(t)
+    finally:
+        tw.close()
+    for n, m in c["models"].items():
+        write_model(os.path.join(folder, n + ".g3m"), m, VERSION)
+    write_marks_index(os.path.join(folder, "index.txt"), c["sha256"], [(n, n + ".g3m") for n in c["models"]])
+
+
+def marks_fixture():
+    """A tiny synthetic marks cache: "arrow" (2 triangles, its tip at z = -1),
+    "zonecylb" (a 4-triangle box over "zonewhite64") and four 4x4 BGRA8
+    textures: zonewhite64, radardisc, radar_centre, radar_north. Every float
+    is exact in f32."""
+    def tex(name, shade):
+        return Texture(name, FORMATS["BGRA8"], 4, 4, [bytes([shade, shade, shade, 255]) * 16], True)
+
+    def vert(p, n, uv=(0.0, 0.0)):
+        return tuple(p) + tuple(n) + tuple(uv) + (0, 0, 0, 255)
+
+    ident = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+    up = (0.0, 0.0, 1.0)
+    arrow = Part("arrow", ident,
+                 [vert(p, up) for p in ((0.0, 0.0, -1.0), (0.5, 0.0, 1.0), (0.0, 0.5, 1.0),
+                                        (0.0, 0.0, -1.0), (0.0, 0.5, 1.0), (-0.5, 0.0, 1.0))],
+                 [0, 1, 2, 3, 4, 5], [SubMesh(0, 6, NO_TEXTURE, 0, 0, (255, 255, 255, 255))])
+    box = [vert((x, y, z), n, uv)
+           for (x, y, z, uv, n) in (
+               (-0.5, -0.5, 0.0, (0.0, 0.0), (0.0, -1.0, 0.0)), (0.5, -0.5, 0.0, (1.0, 0.0), (0.0, -1.0, 0.0)),
+               (0.5, -0.5, 1.0, (1.0, 1.0), (0.0, -1.0, 0.0)), (-0.5, -0.5, 1.0, (0.0, 1.0), (0.0, -1.0, 0.0)),
+               (-0.5, 0.5, 0.0, (0.0, 0.0), (0.0, 1.0, 0.0)), (0.5, 0.5, 0.0, (1.0, 0.0), (0.0, 1.0, 0.0)),
+               (0.5, 0.5, 1.0, (1.0, 1.0), (0.0, 1.0, 0.0)), (-0.5, 0.5, 1.0, (0.0, 1.0), (0.0, 1.0, 0.0)))]
+    cyl = Part("zonecylb", ident, box, [0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6],
+               [SubMesh(0, 12, 0, 0, 0, (255, 255, 255, 76))])
+    sha = hashlib.sha256(b"g3marks fixture").hexdigest()
+    return {"sha256": sha,
+            "textures": [tex("zonewhite64", 255), tex("radardisc", 128), tex("radar_centre", 192),
+                         tex("radar_north", 64)],
+            "models": {"arrow": Model((-0.5, 0.0, -1.0), (0.5, 0.5, 1.0), [], "", 1.0, [], [arrow]),
+                       "zonecylb": Model((-0.5, -0.5, 0.0), (0.5, 0.5, 1.0), [], "", 1.0, [], [cyl])}}
+
+
+__all__ += ["write_marks_index", "read_marks_index", "read_marks", "marks_write", "marks_fixture"]
