@@ -629,8 +629,8 @@ int g3c_table_load(g3c_table_t *t, const char *path, char *why, size_t whylen)
             tok[nt++] = s;
         }
         if (!nt) continue;
-        if (nt < 2 || nt > 4) {
-            fail(why, whylen, "%s line %d: want '<gta2-key> <gta3name|none> [scale=<f>] [flip]'", path, line);
+        if (nt < 2 || nt > 5) {
+            fail(why, whylen, "%s line %d: want '<gta2-key> <gta3name|none> [scale=<f>] [flip] [burnt]'", path, line);
             goto bad;
         }
         memset(&e, 0, sizeof e);
@@ -657,6 +657,8 @@ int g3c_table_load(g3c_table_t *t, const char *path, char *why, size_t whylen)
                 e.scale = v;
             } else if (!strcmp(tok[j], "flip")) {
                 e.flip = 1;
+            } else if (!strcmp(tok[j], "burnt")) {
+                e.burnt = 1;
             } else {
                 fail(why, whylen, "%s line %d: unknown option '%s'", path, line, tok[j]);
                 goto bad;
@@ -693,6 +695,44 @@ const g3c_entry_t *g3c_table_get(const g3c_table_t *t, int key)
 }
 
 /* ---- the per-car maths --------------------------------------------------- */
+
+int g3c_car_state(uint16_t damage, uint8_t stage)
+{
+    if (damage == 0x7D01) return G3C_WRECKED;   /* blown up (sub_0040F890) */
+    if (stage == 3) return G3C_SMOKING;          /* stage: car+0x8C (sub_00427180) */
+    if (stage >= 4) return G3C_BURNING;
+    return G3C_INTACT;
+}
+
+int g3c_part_drawn(const g3c_model_t *m, uint32_t i, int state)
+{
+    const g3c_part_t *p, *q, *ok;
+    int use_dam;
+    if (!m || i >= m->nparts) return 0;
+    p = &m->parts[i];
+    if (p->pair < 0 || (uint32_t)p->pair >= m->nparts || (uint32_t)p->pair == i) return !p->dam;
+    q = &m->parts[p->pair];
+    if (q->pair != (int32_t)i || q->dam == p->dam) return !p->dam;
+    ok = p->dam ? q : p;
+    switch (state) {
+    case G3C_BURNING:
+    case G3C_WRECKED:
+        use_dam = 1;
+        break;
+    case G3C_SMOKING:
+        use_dam = !strncmp(ok->name, "bonnet", 6) || !strncmp(ok->name, "bump_front", 10);
+        break;
+    default:
+        use_dam = 0;
+        break;
+    }
+    return p->dam ? use_dam : !use_dam;
+}
+
+int g3c_charred(int state, int burnt_entry)
+{
+    return state == G3C_WRECKED || burnt_entry != 0;
+}
 
 void g3c_fit(const g3c_model_t *m, float gta2_len, float flip, float out_m[12])
 {

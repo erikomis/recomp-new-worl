@@ -89,14 +89,15 @@ int g3c_open(g3c_cache_t *c, const char *dir, char *why, size_t whylen);
 void g3c_close(g3c_cache_t *c);                     /* frees everything; safe twice */
 const g3c_model_t *g3c_model(const g3c_cache_t *c, const char *name);   /* NULL if absent */
 
-/* The table: one entry per line, "<gta2-key> <gta3name|none> [scale=<f>] [flip]",
- * '#' starts a comment. */
+/* The table: one entry per line,
+ * "<gta2-key> <gta3name|none> [scale=<f>] [flip] [burnt]", '#' starts a comment. */
 typedef struct {
     int key;
     char name[32];                  /* the GTA III model, "" when none */
     int none;                       /* 1: drawn as a box on purpose */
     float scale;                    /* default 1 */
     int flip;                       /* 1: turned half a turn about z */
+    int burnt;                      /* 1: always drawn charred (a wreck the game places) */
 } g3c_entry_t;
 
 typedef struct {
@@ -107,6 +108,24 @@ typedef struct {
 int g3c_table_load(g3c_table_t *t, const char *path, char *why, size_t whylen);
 void g3c_table_free(g3c_table_t *t);
 const g3c_entry_t *g3c_table_get(const g3c_table_t *t, int gta2_key);   /* NULL if absent */
+
+/* A car's state, read from the game every frame (never latched, so a car
+ * object reused for a new car starts intact): WRECKED iff the damage
+ * (car+0x74) is 0x7D01, the blown-up mark; else by the stage (car+0x8C):
+ * 3 SMOKING, 4 or more BURNING, below 3 INTACT. */
+enum { G3C_INTACT = 0, G3C_SMOKING = 1, G3C_BURNING = 2, G3C_WRECKED = 3 };
+int g3c_car_state(uint16_t damage, uint8_t stage);
+
+/* 1 if part i of m is drawn in state. A part is paired when its pair is in
+ * range, points back at it and differs in dam (anything else is unpaired).
+ * Unpaired: drawn iff not dam. Paired, the _dam side is used in BURNING and
+ * WRECKED, and in SMOKING for the parts whose names start "bonnet" or
+ * "bump_front"; else the _ok side: so a part and its pair are never both
+ * drawn. A v1 model has no pairs and no dam parts: drawn as INTACT. */
+int g3c_part_drawn(const g3c_model_t *m, uint32_t i, int state);
+
+/* 1 if the car is drawn charred: WRECKED, or its table entry says burnt. */
+int g3c_charred(int state, int burnt_entry);
 
 /* The model-to-GTA2 transform (3 rows x 4, row-major): a uniform scale s with
  * (bbox_max.y - bbox_min.y) * s == gta2_len (the caller multiplies the

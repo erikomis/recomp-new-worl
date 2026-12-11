@@ -103,6 +103,114 @@ static void test_open_fixture_v2(const char *dir)
     g3c_close(&c);
 }
 
+/* The state from the two fields the game holds, every frame: a reused car
+ * object (damage back under 0x7D01, stage 0) is intact again. */
+static void test_state_from_fields(void)
+{
+    CHECK(g3c_car_state(0x7D01, 0) == G3C_WRECKED);
+    CHECK(g3c_car_state(0x7D01, 3) == G3C_WRECKED);
+    CHECK(g3c_car_state(0x7D01, 4) == G3C_WRECKED);
+    CHECK(g3c_car_state(20000, 3) == G3C_SMOKING);
+    CHECK(g3c_car_state(0, 0) == G3C_INTACT);
+    CHECK(g3c_car_state(100, 4) == G3C_BURNING);
+    CHECK(g3c_car_state(31999, 5) == G3C_BURNING);
+    CHECK(g3c_car_state(15000, 2) == G3C_INTACT);
+    CHECK(g3c_car_state(0x7D00, 0) == G3C_INTACT);
+    CHECK(g3c_charred(G3C_WRECKED, 0) && g3c_charred(G3C_INTACT, 1) && g3c_charred(G3C_BURNING, 1));
+    CHECK(!g3c_charred(G3C_BURNING, 0) && !g3c_charred(G3C_SMOKING, 0) && !g3c_charred(G3C_INTACT, 0));
+}
+
+static const int states[] = { G3C_INTACT, G3C_SMOKING, G3C_BURNING, G3C_WRECKED };
+
+/* For every state: a part and the part it names as its pair are never both
+ * drawn; of a true pair (mutual, one ok and one dam) exactly one is. */
+static void check_never_both(const g3c_model_t *m)
+{
+    uint32_t i;
+    size_t s;
+    for (s = 0; s < 4; s++)
+        for (i = 0; i < m->nparts; i++) {
+            int32_t q = m->parts[i].pair;
+            if (q < 0 || (uint32_t)q >= m->nparts) continue;
+            if (g3c_part_drawn(m, i, states[s]) && g3c_part_drawn(m, (uint32_t)q, states[s]))
+                printf("FAIL %s part %u/%d state %d: both drawn\n", m->name, i, q, states[s]), failures++;
+            if (m->parts[q].pair != (int32_t)i || m->parts[q].dam == m->parts[i].dam) continue;
+            if (g3c_part_drawn(m, i, states[s]) + g3c_part_drawn(m, (uint32_t)q, states[s]) != 1)
+                printf("FAIL %s part %u/%d state %d: not exactly one of the pair\n", m->name, i, q, states[s]), failures++;
+        }
+}
+
+static void test_part_drawn(const char *v2)
+{
+    g3c_cache_t c;
+    char why[256];
+    const g3c_model_t *m;
+    size_t s;
+    /* v1: no pairs, no dam parts: every part drawn in every state */
+    if (g3c_open(&c, fix, why, sizeof why)) { CHECK(0); return; }
+    m = g3c_model(&c, "testcar");
+    CHECK(m != NULL);
+    if (m)
+        for (s = 0; s < 4; s++)
+            CHECK(g3c_part_drawn(m, 0, states[s]) && g3c_part_drawn(m, 1, states[s]) && !g3c_part_drawn(m, 2, states[s]));
+    g3c_close(&c);
+    /* v2: chassis_hi, bonnet_hi_ok <-> bonnet_hi_dam */
+    if (v2) {
+        if (g3c_open(&c, v2, why, sizeof why)) { CHECK(0); return; }
+        m = g3c_model(&c, "testcar");
+        CHECK(m && m->nparts == 3);
+        if (m && m->nparts == 3) {
+            CHECK(g3c_part_drawn(m, 0, G3C_INTACT) && g3c_part_drawn(m, 1, G3C_INTACT) && !g3c_part_drawn(m, 2, G3C_INTACT));
+            for (s = 1; s < 4; s++)     /* the bonnet is dented from smoking on */
+                CHECK(g3c_part_drawn(m, 0, states[s]) && !g3c_part_drawn(m, 1, states[s]) && g3c_part_drawn(m, 2, states[s]));
+            check_never_both(m);
+        }
+        g3c_close(&c);
+    }
+    /* by hand: which parts dent when smoking, an unpaired dam part, a pair that does not point back */
+    {
+        static const struct { const char *name; uint8_t dam; int32_t pair; } pt[] = {
+            { "chassis_hi", 0, -1 },
+            { "bonnet_hi_ok", 0, 2 }, { "bonnet_hi_dam", 1, 1 },
+            { "bump_front_hi_ok", 0, 4 }, { "bump_front_hi_dam", 1, 3 },
+            { "door_lf_hi_ok", 0, 6 }, { "door_lf_hi_dam", 1, 5 },
+            { "bump_rear_hi_ok", 0, 8 }, { "bump_rear_hi_dam", 1, 7 },
+            { "windscreen_hi_dam", 1, -1 },     /* 9: a dam part with no _ok */
+            { "boot_hi_ok", 0, 11 }, { "boot_hi_dam", 1, 12 },  /* 10, 11: 11 points elsewhere */
+            { "wing_lf_hi_dam", 1, 11 },        /* 12 */
+        };
+        static g3c_part_t parts[sizeof pt / sizeof pt[0]];
+        static const struct { uint32_t i; int drawn[4]; } want[] = {   /* INTACT SMOKING BURNING WRECKED */
+            { 0, { 1, 1, 1, 1 } },
+            { 1, { 1, 0, 0, 0 } }, { 2, { 0, 1, 1, 1 } },
+            { 3, { 1, 0, 0, 0 } }, { 4, { 0, 1, 1, 1 } },
+            { 5, { 1, 1, 0, 0 } }, { 6, { 0, 0, 1, 1 } },
+            { 7, { 1, 1, 0, 0 } }, { 8, { 0, 0, 1, 1 } },
+            { 9, { 0, 0, 0, 0 } },
+            { 10, { 1, 1, 1, 1 } }, { 11, { 0, 0, 0, 0 } }, { 12, { 0, 0, 0, 0 } },
+        };
+        g3c_model_t hm;
+        size_t i;
+        memset(&hm, 0, sizeof hm);
+        strcpy(hm.name, "byhand");
+        for (i = 0; i < sizeof pt / sizeof pt[0]; i++) {
+            memset(&parts[i], 0, sizeof parts[i]);
+            strcpy(parts[i].name, pt[i].name);
+            parts[i].dam = pt[i].dam;
+            parts[i].pair = pt[i].pair;
+        }
+        hm.parts = parts;
+        hm.nparts = (uint32_t)(sizeof pt / sizeof pt[0]);
+        for (i = 0; i < sizeof want / sizeof want[0]; i++)
+            for (s = 0; s < 4; s++)
+                if (g3c_part_drawn(&hm, want[i].i, states[s]) != want[i].drawn[s])
+                    printf("FAIL part %s state %d: drawn %d, want %d\n", pt[want[i].i].name, states[s],
+                           g3c_part_drawn(&hm, want[i].i, states[s]), want[i].drawn[s]), failures++;
+        check_never_both(&hm);
+        CHECK(!g3c_part_drawn(&hm, hm.nparts, G3C_INTACT) && !g3c_part_drawn(NULL, 0, G3C_INTACT));
+    }
+}
+
 static void test_light_points(void)
 {
     g3c_cache_t c;
@@ -236,6 +344,32 @@ static void test_table_parse(void)
     CHECK(g3c_table_load(&t, "/nonexistent/table.txt", why, sizeof why) == -1);
 }
 
+static void test_table_burnt(void)
+{
+    char p[1024], why[256];
+    g3c_table_t t;
+    const g3c_entry_t *e;
+    FILE *f;
+    snprintf(p, sizeof p, "%s.table.txt", fix);
+    f = fopen(p, "w");
+    fputs("72 kuruma burnt\n73 none\n74 police scale=1.2 flip burnt\n75 taxi\n", f);
+    fclose(f);
+    CHECK(g3c_table_load(&t, p, why, sizeof why) == 0);
+    e = g3c_table_get(&t, 72);
+    CHECK(e && !strcmp(e->name, "kuruma") && e->burnt && !e->flip && NEAR(e->scale, 1.0f));
+    e = g3c_table_get(&t, 73);
+    CHECK(e && e->none && !e->burnt);
+    e = g3c_table_get(&t, 74);
+    CHECK(e && e->burnt && e->flip && NEAR(e->scale, 1.2f));
+    e = g3c_table_get(&t, 75);
+    CHECK(e && !e->burnt);
+    g3c_table_free(&t);
+    f = fopen(p, "w"); fputs("72 kuruma burnt flip scale=1 extra\n", f); fclose(f);
+    CHECK(g3c_table_load(&t, p, why, sizeof why) == -1 && strstr(why, "line 1"));
+    f = fopen(p, "w"); fputs("72 kuruma burned\n", f); fclose(f);
+    CHECK(g3c_table_load(&t, p, why, sizeof why) == -1 && strstr(why, "burned"));
+}
+
 static void test_fit_length(void)
 {
     g3c_model_t m;
@@ -363,11 +497,14 @@ int main(int argc, char **argv)
     fix = argv[1];
     test_open_fixture();
     if (argc > 4) test_open_fixture_v2(argv[4]);
+    test_state_from_fields();
+    test_part_drawn(argc > 4 ? argv[4] : NULL);
     test_light_points();
     test_open_missing_dir();
     test_open_truncated();
     test_open_bad_version();
     test_table_parse();
+    test_table_burnt();
     test_fit_length();
     test_pick_colour();
     test_wheels();
