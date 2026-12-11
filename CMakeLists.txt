@@ -163,6 +163,7 @@ if(APPLE)
             src/macos/gta2_view3d_fx.m
             src/macos/gta2_view3d_peds.m
             src/macos/gta2_cars3d.c
+            src/macos/gta2_g3tex.c
             src/macos/gta2_peds3d.c
             src/macos/gta2_fx3d.c
             src/macos/gta2_saves.c
@@ -282,7 +283,7 @@ if(APPLE)
             add_test(NAME gta2_view3d_spr COMMAND gta2_view3d_spr_test)
             # GTA III car models for GTA2's 3D view: the cache loader, the table and the per-car maths. Pure C, under ASan/UBSan
             # (LeakSanitizer is not supported on macOS; leaks(1) is run by hand); the fixture cache is written into the build dir first (a fixture test).
-            add_executable(gta2_cars3d_test tests/gta2_cars3d_test.c src/macos/gta2_cars3d.c)
+            add_executable(gta2_cars3d_test tests/gta2_cars3d_test.c src/macos/gta2_cars3d.c src/macos/gta2_g3tex.c)
             target_include_directories(gta2_cars3d_test PRIVATE src/macos)
             target_compile_options(gta2_cars3d_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
             target_link_options(gta2_cars3d_test PRIVATE -fsanitize=address,undefined)
@@ -309,7 +310,7 @@ if(APPLE)
             # GTA III people for GTA2's 3D view: the peds cache loader, the tables, the pose and the pool. Pure C, under
             # ASan/UBSan; the fixture cache is written into the build dir first (a fixture test). The real cache in bin/gta3-peds
             # is checked too when the user has converted one there (skipped otherwise).
-            add_executable(gta2_peds3d_test tests/gta2_peds3d_test.c src/macos/gta2_peds3d.c)
+            add_executable(gta2_peds3d_test tests/gta2_peds3d_test.c src/macos/gta2_peds3d.c src/macos/gta2_g3tex.c)
             target_include_directories(gta2_peds3d_test PRIVATE src/macos)
             target_compile_options(gta2_peds3d_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
             target_link_options(gta2_peds3d_test PRIVATE -fsanitize=address,undefined)
@@ -325,7 +326,7 @@ if(APPLE)
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # GTA III cars in GTA2's 3D view: the per-car maths and the map's slope and ground helpers. Pure C, under ASan/UBSan.
             add_executable(gta2_view3d_carfit_test tests/gta2_view3d_carfit_test.c src/macos/gta2_view3d_carfit.c
-                src/macos/gta2_view3d_map.c src/macos/gta2_cars3d.c)
+                src/macos/gta2_view3d_map.c src/macos/gta2_cars3d.c src/macos/gta2_g3tex.c)
             target_include_directories(gta2_view3d_carfit_test PRIVATE src/macos)
             target_compile_options(gta2_view3d_carfit_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
             target_link_options(gta2_view3d_carfit_test PRIVATE -fsanitize=address,undefined)

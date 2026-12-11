@@ -105,88 +105,6 @@ static int name_at(const rd_t *r, const uint8_t *p, size_t size, char *out, char
     return 0;
 }
 
-/* ---- textures.bin (the cars' G3TX v1) ------------------------------------- */
-
-static int mips_total(uint32_t fmt, uint32_t w, uint32_t h, uint32_t mips, uint64_t *total)
-{
-    uint64_t sum = 0;
-    uint32_t i;
-    if (fmt > 3) return -1;
-    for (i = 0; i < mips; i++) {
-        if (fmt == 0)
-            sum += (uint64_t)w * h * 4;
-        else {
-            uint64_t bw = (w + 3) / 4, bh = (h + 3) / 4;
-            sum += (bw ? bw : 1) * (bh ? bh : 1) * (fmt == 1 ? 8 : 16);
-        }
-        w = w / 2 ? w / 2 : 1;
-        h = h / 2 ? h / 2 : 1;
-    }
-    *total = sum;
-    return 0;
-}
-
-static int load_textures(g3p_cache_t *c, const char *dir, char *why, size_t wn)
-{
-    size_t len;
-    rd_t r = { 0, 0, 0, "textures.bin" };
-    uint32_t i, count;
-    if (read_whole(dir, "textures.bin", &c->tex_blob, &len, why, wn)) return -1;
-    r.d = c->tex_blob;
-    r.len = len;
-    if (need(&r, 12, why, wn)) return -1;
-    if (memcmp(r.d, "G3TX", 4) || u32at(r.d + 4) != 1) {
-        fail(why, wn, "textures.bin: not a v1 texture file");
-        return -1;
-    }
-    count = u32at(r.d + 8);
-    r.at = 12;
-    if ((uint64_t)count * 48 > len - r.at) {
-        fail(why, wn, "textures.bin: truncated: %u textures cannot fit in %zu bytes", count, len);
-        return -1;
-    }
-    c->textures = calloc(count ? count : 1, sizeof *c->textures);
-    if (!c->textures) {
-        fail(why, wn, "textures.bin: out of memory");
-        return -1;
-    }
-    for (i = 0; i < count; i++) {
-        const uint8_t *p;
-        g3c_texture_t *t = &c->textures[i];
-        uint64_t total;
-        size_t at = r.at;
-        if (need(&r, 48, why, wn)) return -1;
-        p = r.d + r.at;
-        if (name_at(&r, p, 32, t->name, why, wn)) return -1;
-        t->format = u32at(p + 32);
-        t->w = u16at(p + 36);
-        t->h = u16at(p + 38);
-        t->mips = u16at(p + 40);
-        t->flags = u16at(p + 42);
-        t->bytes = u32at(p + 44);
-        if (!t->w || !t->h || !t->mips) {
-            fail(why, wn, "textures.bin: texture '%s' at %zu is %ux%u with %u levels", t->name, at, t->w,
-                 t->h, t->mips);
-            return -1;
-        }
-        if (mips_total(t->format, t->w, t->h, t->mips, &total)) {
-            fail(why, wn, "textures.bin: texture '%s' at %zu has format %u, not 0..3", t->name, at, t->format);
-            return -1;
-        }
-        if (total != t->bytes) {
-            fail(why, wn, "textures.bin: texture '%s' at %zu has %u bytes, its levels want %llu", t->name,
-                 at, t->bytes, (unsigned long long)total);
-            return -1;
-        }
-        r.at += 48;
-        if (need(&r, t->bytes, why, wn)) return -1;
-        t->data = r.d + r.at;
-        r.at += t->bytes;
-        c->ntextures = i + 1;
-    }
-    return end_exact(&r, why, wn);
-}
-
 /* ---- <name>.g3p ----------------------------------------------------------- */
 
 #define PED_HEAD 36
@@ -605,8 +523,10 @@ void g3p_close(g3p_cache_t *c)
         free(c->models);
     }
     free_anims(c);
-    free(c->textures);
-    free(c->tex_blob);
+    {
+        g3t_set_t ts = { c->ntextures, c->textures, c->tex_blob };
+        g3t_free(&ts);
+    }
     memset(c, 0, sizeof *c);
 }
 
@@ -621,7 +541,13 @@ int g3p_open(g3p_cache_t *c, const char *dir, char *why, size_t n)
         return -1;
     }
     if (parse_index(dir, c->sha256, &list, &count, why, n)) goto bad;
-    if (load_textures(c, dir, why, n)) goto bad;
+    {
+        g3t_set_t ts;
+        if (g3t_load(&ts, dir, why, n)) goto bad;
+        c->ntextures = ts.ntextures;
+        c->textures = ts.textures;
+        c->tex_blob = ts.blob;
+    }
     if (load_anims(c, dir, why, n)) goto bad;
     c->models = calloc(count ? count : 1, sizeof *c->models);
     if (!c->models) {

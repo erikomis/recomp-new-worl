@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gta2_g3tex.h"             /* g3c_texture_t: textures.bin's one reader */
+
 #define G3C_NO_TEXTURE 0xFFFFFFFFu
 #define G3C_MAX_COLPAIRS 8
 #define G3C_MAX_WHEEL_POINTS 16     /* wheel_* points kept per model */
@@ -62,14 +64,6 @@ typedef struct {
     uint32_t nparts;
     g3c_part_t *parts;
 } g3c_model_t;
-
-typedef struct {
-    char name[32];
-    uint32_t format;                /* 0 BGRA8, 1 BC1, 2 BC2, 3 BC3 */
-    uint16_t w, h, mips, flags;     /* flags bit 0: has alpha */
-    uint32_t bytes;
-    const uint8_t *data;            /* every mip, largest first; owned by the cache */
-} g3c_texture_t;
 
 typedef struct {
     char sha256[65];                /* the disc image's, from index.txt */
