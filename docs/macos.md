@@ -1205,10 +1205,13 @@ their sprites. Nothing from GTA III is in this repository or its builds.
   is the style's convention). The log says so once ("lights not shown").
 - The width can differ from GTA2's collision box, by design: the model keeps
   GTA III's proportions and is scaled uniformly from the length.
-- A GTA2 model the table gives `none` stays the box with its sprite. The
-  rule: a model with no GTA III car of its shape (trailers, trains, the
-  wrecks 72-81...) is `none`; the table file lists them, with the reason
-  for each line.
+- A GTA2 model the table gives `none` stays the box with its sprite. In the
+  table at this commit 73 of the 83 keys have a GTA III model (49 distinct
+  models; the trains, trailers and tractor units are given the nearest
+  GTA III vehicle, e.g. securica, coach, barracks, flatbed, so they differ
+  in shape from their sprites) and only the ten wreck sprites, keys 72-81,
+  are `none`, so they stay boxes. The table file lists each line with its
+  reason; edit it to change a match.
 - A burnt car is not known to change its model number to a wreck's (none was
   seen burnt): if it keeps its number it is drawn whole.
 - The ramp pitch is checked by the unit test (a hand-built 45 degree ramp)

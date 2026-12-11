@@ -3482,7 +3482,12 @@ diagnóstico) é uma dessas vagas: chave 68. As 14 chaves vistas (nomes do
 9, 15, 20 e 43; os três blocos são iguais) têm uma linha cada, com o nome do
 GTA 2 e o motivo: 60 com um carro do GTA III e 23 com `nenhum` (vagões e
 locomotivas, reboques, os dois cavalos mecânicos sem a carreta, as dez
-carcaças e as quatro entradas "Hot Dog Dummy"). O modelo é escalado pelo
+carcaças e as quatro entradas "Hot Dog Dummy"). *Atualizado depois (commit
+41d502b, "cada carro um modelo do GTA III"): são 73 de 83 chaves com
+modelo, 49 modelos distintos, e só as carcaças 72 a 81 ficam `nenhum`; os
+trens, reboques e cavalos recebem o veículo mais próximo do GTA III
+(securica, coach, barracks, flatbed...). Os números acima são os da
+Tarefa 5.* O modelo é escalado pelo
 comprimento do carro do GTA 2; onde a largura sobre o comprimento ficava mais
 de 20% fora, ele foi trocado por um carro de formato melhor (o furgão do
 banco vira `rumpo` e não `securica`, 0,37 contra 0,51; o caminhão-baú vira
@@ -3523,7 +3528,9 @@ pegada 836-882 MB, sem crescer.
 quebrado; sem faróis (nenhum estado de luzes legível; uma linha no log);
 a largura pode diferir da colisão do GTA 2 (proporção do GTA III, escala
 uniforme pelo comprimento); carros que a tabela dá como `nenhum` ficam
-caixa (a regra e a lista estão em `config/gta2-gta3-cars.txt`);
+caixa (com a tabela de 41d502b são só as dez carcaças, chaves 72 a 81;
+73 de 83 chaves têm modelo, 49 modelos distintos; a lista e os motivos
+estão em `config/gta2-gta3-cars.txt`);
 não se sabe se um carro queimado troca para a carcaça (nenhum foi visto
 queimado); a inclinação em rampa só tem o teste de unidade, nenhuma rampa
 foi capturada no jogo; o cache é lido na thread de desenho ao ligar a opção
