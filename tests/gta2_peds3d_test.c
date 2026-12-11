@@ -731,7 +731,7 @@ static void test_choose_hyst(void)
 static void slot_new(g3p_slot_t *s)
 {
     memset(s, 0, sizeof *s);
-    s->ped = 1, s->clip = s->prev_clip = -1, s->rate = s->prev_rate = 1.0f;
+    s->ped = 1, s->clip = s->prev_clip = s->prev2_clip = -1, s->rate = s->prev_rate = s->prev2_rate = 1.0f;
 }
 
 static void test_phase_and_rates(void)
@@ -764,6 +764,108 @@ static void test_phase_and_rates(void)
     g3p_step(&s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.1f, NULL);
     g3p_step(&s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.0f, NULL);
     CHECK(s.t == 0.0f);
+}
+
+/* the picture does not jump when a third clip arrives mid-fade (a standing ped breaking into a run: idle -> walk
+ * on the first tick, walk -> run two ticks later, 0.15 s fade): the child bone turns 0, 30 and 90 degrees about x in
+ * the idle, the walk and the run, and slerp between those is linear in the angle, so the angle shown is the
+ * weighted sum of the clips' */
+static float shown_angle(const g3p_model_t *m, const g3p_slot_t *s, const g3p_anim_t *const anim[G3P_CLIPS])
+{
+    float pal[G3P_MAX_BONES][12];
+    g3p_pose_slot(m, s, anim, 0, pal, NULL);
+    return atan2f(pal[1][9], pal[1][5]);
+}
+
+static void test_third_clip_continuous(const g3p_cache_t *c)
+{
+    const g3p_model_t *m = g3p_model(c, "testped");
+    const float deg = (float)M_PI / 180.0f;
+    g3p_key_t k[4];
+    g3p_track_t t[4];
+    g3p_anim_t an[4];
+    const g3p_anim_t *anim[G3P_CLIPS];
+    const float ang[4] = { 0.0f, 30.0f, 90.0f, 60.0f };
+    g3p_slot_t s;
+    float before, w;
+    int i;
+    if (!m) { CHECK(0); return; }
+    for (i = 0; i < 4; i++) {
+        memset(&k[i], 0, sizeof k[i]);
+        k[i].q[0] = sinf(ang[i] * deg / 2), k[i].q[3] = cosf(ang[i] * deg / 2);
+        memset(&t[i], 0, sizeof t[i]), memset(&an[i], 0, sizeof an[i]);
+        strcpy(t[i].bone, "child"), t[i].nkeys = 1, t[i].keys = &k[i];
+        strcpy(an[i].name, "x"), an[i].duration = 1.0f, an[i].ntracks = 1, an[i].tracks = &t[i];
+        anim[i] = &an[i];
+    }
+    slot_new(&s);
+    g3p_step(&s, G3P_IDLE, 0.0f, 0.0f, 1.0f, 0.033f, NULL);
+    g3p_step(&s, G3P_WALK, 0.0f, 1.0f, 1.0f, 0.0f, NULL);     /* the first tick: idle -> walk */
+    g3p_step(&s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.067f, NULL);   /* two ticks on: idle still the heavier (0.55) */
+    CHECK(s.clip == G3P_WALK && s.prev_clip == G3P_IDLE && s.blend > 0.5f);
+    w = s.blend;
+    before = shown_angle(m, &s, anim);
+    CHECK(NEAR4(before, (1.0f - w) * 30.0f * deg));
+    g3p_step(&s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.0f, NULL);      /* the third clip: the picture stays */
+    CHECK(s.clip == G3P_RUN && s.blend == 1.0f && s.prev2_clip >= 0);
+    CHECK(NEAR4(shown_angle(m, &s, anim), before));
+    /* and goes on smoothly to the run over the fade (idle 0, walk 30, run 90: monotonic here) */
+    {
+        float last = before;
+        for (i = 0; i < 20; i++) {
+            float a;
+            g3p_step(&s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.01f, NULL);
+            a = shown_angle(m, &s, anim);
+            CHECK(a >= last - 1e-4f && a - last < 0.2f);
+            last = a;
+        }
+        CHECK(s.prev_clip == -1 && s.prev2_clip == -1 && NEAR4(last, 90.0f * deg));
+    }
+    /* walk heavier when the run arrives: also no jump; then a fourth clip mid-fade drops the lightest of the three */
+    slot_new(&s);
+    g3p_step(&s, G3P_IDLE, 0.0f, 0.0f, 1.0f, 0.033f, NULL);
+    g3p_step(&s, G3P_WALK, 0.0f, 1.0f, 1.0f, 0.0f, NULL);
+    g3p_step(&s, G3P_WALK, 1.0f, 1.0f, 1.0f, 0.1f, NULL);       /* (a step is at most 0.1 s) */
+    before = shown_angle(m, &s, anim);
+    g3p_step(&s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.0f, NULL);
+    CHECK(NEAR4(shown_angle(m, &s, anim), before));
+    g3p_step(&s, G3P_RUN, 1.0f, 1.0f, 1.0f, 0.03f, NULL);
+    /* the walk 0.533, the idle 0.267 and the run 0.2 (the first fade's step is clamped to 0.1 s) are on screen:
+     * the lightest (the run) is dropped and the other two renormalised: 2/3 walk (30) + 1/3 idle (0) = 20 degrees */
+    g3p_step(&s, G3P_SPRINT, 1.0f, 1.0f, 1.0f, 0.0f, NULL);
+    CHECK(s.prev2_clip == G3P_IDLE && s.prev_clip == G3P_WALK && NEAR4(s.prev2_mix, 1.0f / 3.0f));
+    CHECK(NEAR4(shown_angle(m, &s, anim), 20.0f * deg));
+}
+
+/* the ped's model-to-world matrix: like the cars' test_heading, the same mirror (the map is y-down) */
+static void world_point(const float w[12], float x, float y, float z, float o[3])
+{
+    for (int r = 0; r < 3; r++) o[r] = w[4 * r] * x + w[4 * r + 1] * y + w[4 * r + 2] * z + w[4 * r + 3];
+}
+
+static void test_heading(void)
+{
+    const float pos[3] = { 10.0f, 20.0f, 2.0f }, sc = 0.5f, foot = 0.8f;
+    float w[12], o[3];
+    /* heading 0: faces north (-y); the ped's right (+X) is east, its feet at pos z */
+    g3p_world_matrix(0.0f, pos, foot, sc, w);
+    world_point(w, 0, 1, 0, o);   CHECK(NEAR(o[0], 10.0f) && NEAR(o[1], 19.5f));      /* front: north */
+    world_point(w, 1, 0, 0, o);   CHECK(NEAR(o[0], 10.5f) && NEAR(o[1], 20.0f));      /* right: east, not swapped */
+    world_point(w, 0, -1, 0, o);  CHECK(NEAR(o[0], 10.0f) && NEAR(o[1], 20.5f));      /* back: south */
+    world_point(w, 0, 0, 2, o);   CHECK(NEAR(o[2], 2.0f + foot * sc + 2 * sc));       /* up, the feet offset on z */
+    world_point(w, 0, 0, -foot, o); CHECK(NEAR(o[2], 2.0f));                          /* the model's lowest point on the ground */
+    /* heading pi/2: faces east; its right is south */
+    g3p_world_matrix((float)M_PI / 2, pos, 0.0f, 1.0f, w);
+    world_point(w, 0, 1, 0, o);   CHECK(NEAR(o[0], 11.0f) && NEAR(o[1], 20.0f));
+    world_point(w, 1, 0, 0, o);   CHECK(NEAR(o[0], 10.0f) && NEAR(o[1], 21.0f));
+    /* heading pi: faces south; its right is west */
+    g3p_world_matrix((float)M_PI, pos, 0.0f, 1.0f, w);
+    world_point(w, 0, 1, 0, o);   CHECK(NEAR4(o[0], 10.0f) && NEAR4(o[1], 21.0f));
+    world_point(w, 1, 0, 0, o);   CHECK(NEAR4(o[0], 9.0f) && NEAR4(o[1], 20.0f));
+    /* heading -pi/2: faces west; the same mirror as the cars (determinant of the ground part is -scale^2) */
+    g3p_world_matrix(-(float)M_PI / 2, pos, 0.0f, 2.0f, w);
+    world_point(w, 0, 1, 0, o);   CHECK(NEAR(o[0], 8.0f) && NEAR(o[1], 20.0f));
+    CHECK(NEAR(w[0] * w[5] - w[1] * w[4], -4.0f));
 }
 
 static void test_pos_null_then_real(void)
@@ -934,6 +1036,7 @@ int main(int argc, char **argv)
         test_pose_drop_root(&c);
         test_pose_rigid(&c);
         test_blend_half(&c);
+        test_third_clip_continuous(&c);
         g3p_close(&c);
     } else {
         printf("FAIL the fixture does not open: %s\n", why);
@@ -947,6 +1050,7 @@ int main(int argc, char **argv)
     test_shared_file();
     test_choose_hyst();
     test_phase_and_rates();
+    test_heading();
     test_pos_null_then_real();
     test_speed_note();
     if (argc > 4) test_real(argv[4], argv[3]);

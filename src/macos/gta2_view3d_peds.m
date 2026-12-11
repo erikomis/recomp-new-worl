@@ -481,13 +481,13 @@ int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p) {
     int clip = g3p_choose_hyst(s->clip, speed, V3D_PED_WALK_MIN, V3D_PED_RUN_MIN, V3D_PED_HYST);
     g3p_step(s, clip, speed, g->stride[clip], V3D_PED_BLOCKS_PER_UNIT, g_dt, g->dur);
     float pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12], out[PAL_N][12];
-    g3p_pose_full(m, g->anim[s->clip], s->t, s->prev_clip >= 0 ? g->anim[s->prev_clip] : NULL, s->prev_t, s->blend, 1, pal, world);
+    g3p_pose_slot(m, s, g->anim, 1, pal, world);
 
     /* model to world: GTA III's +X right, +Y forward, +Z up onto the ped's right, its heading and up (as
      * v3d_car_matrix maps a car), scaled, its feet on the ped's z */
-    const float sc = V3D_PED_BLOCKS_PER_UNIT, h = p->heading + V3D_PED_YAW;
-    float fx = sinf(h), fy = -cosf(h), rx = -fy, ry = fx;
-    float w[12] = { sc * rx, sc * fx, 0, p->pos[0], sc * ry, sc * fy, 0, p->pos[1], 0, 0, sc, p->pos[2] + g->foot * sc };
+    const float sc = V3D_PED_BLOCKS_PER_UNIT;
+    float w[12];
+    g3p_world_matrix(p->heading + V3D_PED_YAW, p->pos, g->foot, sc, w);
     for (int i = 0; i < G3P_MAX_BONES; i++) m34_mul(w, pal[i], out[i]);
     for (int r = 0; r < g->nrigid; r++) {
         float rm[12];

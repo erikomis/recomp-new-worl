@@ -182,6 +182,11 @@ void g3p_pose(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim
 void g3p_pose_full(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim_t *b, float tb,
                    float blend, int drop_root_xy, float out_palette[G3P_MAX_BONES][12],
                    float out_world[G3P_MAX_BONES][12]);
+/* The same with a third clip: the old pose is b at tb mixed with c at tc (cmix = c's share of it, 0..1; c NULL:
+ * b alone), then mixed with a by blend as above. */
+void g3p_pose_blend(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim_t *b, float tb,
+                    const g3p_anim_t *c, float tc, float blend, float cmix, int drop_root_xy,
+                    float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12]);
 /* A rigid part's part-to-model matrix: bone_world * m (no inverse bind). */
 void g3p_rigid_matrix(const float bone_world[12], const float m[12], float out[12]);
 
@@ -195,7 +200,11 @@ typedef struct {
     int prev_clip;                  /* the clip being faded out, -1 none */
     float t, prev_t;                /* their play times, seconds (not wrapped: g3p_pose loops) */
     float rate, prev_rate;          /* their play rates (the old clip keeps its own while it fades) */
-    float blend;                    /* the weight of prev_clip: 1 at a change, down to 0 over 0.15 s */
+    float blend;                    /* the weight of the old pose (prev_clip and prev2_clip): 1 at a change, down to 0
+                                       over 0.15 s; the current clip has 1 - blend */
+    int prev2_clip;                 /* a second clip in the old pose (a change mid-fade), -1 none */
+    float prev2_t, prev2_rate;
+    float prev2_mix;                /* its share of the old pose, 0..1 (prev_clip has the rest) */
     float pos[3];                   /* the last position given, GTA2 blocks ... */
     int have_pos;                   /* ...if one was (a NULL pos leaves it, and is no jump) */
     uint64_t frame;                 /* the last frame it was seen */
@@ -243,9 +252,21 @@ float g3p_speed_note(g3p_slot_t *s, const float pos[3], uint64_t tick, uint32_t 
  * G3P_RUN and G3P_SPRINT with dur (the clips' durations in seconds, may be
  * NULL) given, at the old clip's phase (the same fraction of its cycle: the
  * feet stay in step). A change back to the clip still fading out takes it
- * back where it is (no jump); a change to a third clip mid-fade keeps the
- * heavier of the two as the one fading out. Draw with g3p_pose(m, clip's
- * anim, s->t, prev's anim, s->prev_t, s->blend, ...). */
+ * back where it is (no jump); a change to a third clip mid-fade makes the pose
+ * on screen (the current clip and the one fading out, by their weights) the
+ * old pose, which fades out whole, so the new clip starts at weight 0 and the
+ * picture does not jump (a fourth clip drops the lightest of the three).
+ * Draw with g3p_pose_slot. */
 void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, float dt, const float dur[G3P_CLIPS]);
+
+/* Poses the ped the slot describes: anim[clip] are the group's clips (may be NULL; sprint may be). */
+void g3p_pose_slot(const g3p_model_t *m, const g3p_slot_t *s, const g3p_anim_t *const anim[G3P_CLIPS],
+                   int drop_root_xy, float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12]);
+
+/* The ped's model-to-world matrix (3x4, row-major, as the pose's): GTA III's +X right, +Y forward, +Z up onto the
+ * ped's right, its heading (radians, the game's: forward is (sin h, -cos h) on the y-down map) and up, as
+ * v3d_car_matrix maps a car (a mirror: the map is y-down), scaled by scale (blocks per GTA III unit), at pos
+ * with its feet (foot, model units) on pos[2]. */
+void g3p_world_matrix(float heading, const float pos[3], float foot, float scale, float w[12]);
 
 #endif

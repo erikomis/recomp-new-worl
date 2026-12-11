@@ -1026,34 +1026,51 @@ static void sample(const g3p_track_t *tr, float t, float q[4], float p[3])
     }
 }
 
-void g3p_pose_full(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim_t *b, float tb,
-                   float blend, int drop_root_xy, float out_palette[G3P_MAX_BONES][12],
-                   float out_world[G3P_MAX_BONES][12])
+/* one clip's rotation and translation for a bone, the bind standing in for what the clip lacks */
+static void layer(const g3p_track_t *tr, float t, int root, const float bind_q[4], const float bind_t[3],
+                  float q[4], float p[3])
+{
+    if (tr) sample(tr, t, q, p); else memcpy(q, bind_q, 16);
+    /* only the root's track translation counts; the others keep their bind */
+    if (!tr || !root || !tr->has_trans) memcpy(p, bind_t, 12);
+}
+
+void g3p_pose_blend(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim_t *b, float tb,
+                    const g3p_anim_t *c, float tc, float blend, float cmix, int drop_root_xy,
+                    float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12])
 {
     float world[G3P_MAX_BONES][12];
     uint32_t i, nb = m ? m->nbones : 0;
-    if (!b || !(blend > 0.0f)) { b = NULL; blend = 0.0f; }
+    if (!b || !(blend > 0.0f)) { b = c = NULL; blend = 0.0f; }
     if (blend > 1.0f) blend = 1.0f;
+    if (!c || !(cmix > 0.0f)) { c = NULL; cmix = 0.0f; }
+    if (cmix > 1.0f) cmix = 1.0f;
     t = loop_time(a, t);
     tb = loop_time(b, tb);
+    tc = loop_time(c, tc);
     if (nb > G3P_MAX_BONES) nb = G3P_MAX_BONES;
     for (i = 0; i < nb; i++) {
         const g3p_bone_t *bone = &m->bones[i];
-        const g3p_track_t *ta = find_track(a, i, bone->name), *tbk = find_track(b, i, bone->name);
+        const g3p_track_t *ta = find_track(a, i, bone->name), *tbk = find_track(b, i, bone->name),
+                          *tck = find_track(c, i, bone->name);
         float local[12];
         int root = i == 0;
-        if (!ta && !tbk) {
+        if (!ta && !tbk && !tck) {
             memcpy(local, bone->local, sizeof local);
         } else {
-            float bind_q[4] = { 0.0f, 0.0f, 0.0f, 1.0f }, qa[4], qb[4], q[4], pa[3], pb[3], p[3];
+            float bind_q[4] = { 0.0f, 0.0f, 0.0f, 1.0f }, qa[4], qb[4], qc[4], q[4], pa[3], pb[3], pc[3], p[3];
             const float bind_t[3] = { bone->local[3], bone->local[7], bone->local[11] };
             int k;
-            if (!ta || !tbk) quat_from_matrix(bone->local, bind_q);
-            if (ta) sample(ta, t, qa, pa); else memcpy(qa, bind_q, sizeof qa);
-            if (tbk) sample(tbk, tb, qb, pb); else memcpy(qb, bind_q, sizeof qb);
-            /* only the root's track translation counts; the others keep their bind */
-            if (!ta || !root || !ta->has_trans) memcpy(pa, bind_t, sizeof pa);
-            if (!tbk || !root || !tbk->has_trans) memcpy(pb, bind_t, sizeof pb);
+            if (!ta || !tbk || !tck) quat_from_matrix(bone->local, bind_q);
+            layer(ta, t, root, bind_q, bind_t, qa, pa);
+            layer(tbk, tb, root, bind_q, bind_t, qb, pb);
+            if (c) {                                /* the old pose is itself a mix of b and c */
+                float qm[4];
+                layer(tck, tc, root, bind_q, bind_t, qc, pc);
+                slerp(qb, qc, cmix, qm);
+                memcpy(qb, qm, sizeof qb);
+                for (k = 0; k < 3; k++) pb[k] += cmix * (pc[k] - pb[k]);
+            }
             if (blend > 0.0f) slerp(qa, qb, blend, q); else memcpy(q, qa, sizeof q);
             for (k = 0; k < 3; k++) p[k] = pa[k] + blend * (pb[k] - pa[k]);
             quat_to_matrix(q, p, local);
@@ -1070,6 +1087,25 @@ void g3p_pose_full(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p
     if (out_world) memcpy(out_world, world, sizeof world);
 }
 
+void g3p_pose_full(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim_t *b, float tb,
+                   float blend, int drop_root_xy, float out_palette[G3P_MAX_BONES][12],
+                   float out_world[G3P_MAX_BONES][12])
+{
+    g3p_pose_blend(m, a, t, b, tb, NULL, 0.0f, blend, 0.0f, drop_root_xy, out_palette, out_world);
+}
+
+void g3p_pose_slot(const g3p_model_t *m, const g3p_slot_t *s, const g3p_anim_t *const anim[G3P_CLIPS],
+                   int drop_root_xy, float out_palette[G3P_MAX_BONES][12], float out_world[G3P_MAX_BONES][12])
+{
+    int cur = s ? s->clip : -1, p1 = s ? s->prev_clip : -1, p2 = s ? s->prev2_clip : -1;
+    if (cur < 0 || cur >= G3P_CLIPS) cur = -1;
+    if (p1 < 0 || p1 >= G3P_CLIPS) p1 = p2 = -1;
+    if (p2 < 0 || p2 >= G3P_CLIPS) p2 = -1;
+    g3p_pose_blend(m, cur >= 0 ? anim[cur] : NULL, s ? s->t : 0.0f, p1 >= 0 ? anim[p1] : NULL, s ? s->prev_t : 0.0f,
+                   p2 >= 0 ? anim[p2] : NULL, s ? s->prev2_t : 0.0f, s ? s->blend : 0.0f, s ? s->prev2_mix : 0.0f,
+                   drop_root_xy, out_palette, out_world);
+}
+
 void g3p_pose(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim_t *b, float tb,
               float blend, int drop_root_xy, float out_palette[G3P_MAX_BONES][12])
 {
@@ -1079,6 +1115,14 @@ void g3p_pose(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim
 void g3p_rigid_matrix(const float bone_world[12], const float m[12], float out[12])
 {
     mat_mul(bone_world, m, out);
+}
+
+void g3p_world_matrix(float heading, const float pos[3], float foot, float scale, float w[12])
+{
+    float fx = sinf(heading), fy = -cosf(heading), rx = -fy, ry = fx;
+    float m[12] = { scale * rx, scale * fx, 0.0f, pos[0], scale * ry, scale * fy, 0.0f, pos[1],
+                    0.0f, 0.0f, scale, pos[2] + foot * scale };
+    memcpy(w, m, sizeof m);
 }
 
 /* ---- the pool ------------------------------------------------------------- */
@@ -1098,8 +1142,8 @@ static void slot_reset(g3p_slot_t *s, uint32_t ped, const char *model)
     s->ped = ped;
     snprintf(s->model, sizeof s->model, "%s", model);
     s->clip = -1;
-    s->prev_clip = -1;
-    s->rate = s->prev_rate = 1.0f;
+    s->prev_clip = s->prev2_clip = -1;
+    s->rate = s->prev_rate = s->prev2_rate = 1.0f;
 }
 
 static int stale(const g3p_pool_t *p, const g3p_slot_t *s, uint64_t frame)
@@ -1181,11 +1225,11 @@ void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, f
     }
     if (clip != s->clip) {
         if (s->clip < 0) {                          /* the first clip: no fade */
-            s->prev_clip = -1;
+            s->prev_clip = s->prev2_clip = -1;
             s->prev_t = 0.0f;
             s->blend = 0.0f;
             s->t = 0.0f;
-        } else if (s->prev_clip >= 0 && clip == s->prev_clip) {
+        } else if (s->prev_clip >= 0 && s->prev2_clip < 0 && clip == s->prev_clip) {
             /* back to the clip still fading out: it takes over where it is, the fade turned round */
             int c = s->clip;
             float t = s->t, r = s->rate;
@@ -1193,9 +1237,33 @@ void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, f
             s->prev_clip = c, s->prev_t = t, s->prev_rate = r;
             s->blend = 1.0f - s->blend;
         } else {
-            float t = 0.0f;
-            if (s->prev_clip < 0 || s->blend < 0.5f) {  /* the current clip fades out (mid-fade: the heavier one) */
-                s->prev_clip = s->clip, s->prev_t = s->t, s->prev_rate = s->rate;
+            /* The pose on screen now (the current clip and the ones fading out, each with its weight) becomes
+             * the old pose and fades out whole, so the new clip starts at weight 0 and nothing jumps. The old
+             * pose keeps its two heaviest clips (a third mid-fade is the common case: idle -> walk -> run). */
+            struct { int c; float t, r, w; } L[3];
+            int n = 0, i, j, a1, a2;
+            float t = 0.0f, w1, w2;
+            if (s->prev_clip < 0) {
+                L[n].c = s->clip, L[n].t = s->t, L[n].r = s->rate, L[n].w = 1.0f, n++;
+            } else {
+                float bl = s->blend < 0.0f ? 0.0f : s->blend > 1.0f ? 1.0f : s->blend;
+                float m = s->prev2_clip >= 0 ? s->prev2_mix : 0.0f;
+                L[n].c = s->clip, L[n].t = s->t, L[n].r = s->rate, L[n].w = 1.0f - bl, n++;
+                L[n].c = s->prev_clip, L[n].t = s->prev_t, L[n].r = s->prev_rate, L[n].w = bl * (1.0f - m), n++;
+                if (s->prev2_clip >= 0)
+                    L[n].c = s->prev2_clip, L[n].t = s->prev2_t, L[n].r = s->prev2_rate, L[n].w = bl * m, n++;
+            }
+            a1 = 0;                                 /* the heaviest, then the next */
+            for (i = 1; i < n; i++) if (L[i].w > L[a1].w) a1 = i;
+            a2 = -1;
+            for (j = 0; j < n; j++) if (j != a1 && (a2 < 0 || L[j].w > L[a2].w)) a2 = j;
+            w1 = L[a1].w, w2 = a2 >= 0 ? L[a2].w : 0.0f;
+            s->prev_clip = L[a1].c, s->prev_t = L[a1].t, s->prev_rate = L[a1].r;
+            if (a2 >= 0 && w1 + w2 > 1e-6f) {
+                s->prev2_clip = L[a2].c, s->prev2_t = L[a2].t, s->prev2_rate = L[a2].r;
+                s->prev2_mix = w2 / (w1 + w2);
+            } else {
+                s->prev2_clip = -1, s->prev2_t = 0.0f, s->prev2_rate = 1.0f, s->prev2_mix = 0.0f;
             }
             s->blend = 1.0f;
             if (dur && is_cycle(clip) && is_cycle(s->prev_clip) && dur[s->prev_clip] > 0.0f && dur[clip] > 0.0f
@@ -1212,10 +1280,11 @@ void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, f
     s->t += dt * rate;
     if (s->prev_clip >= 0) {
         s->prev_t += dt * s->prev_rate;
+        if (s->prev2_clip >= 0) s->prev2_t += dt * s->prev2_rate;
         s->blend -= dt / FADE_S;
         if (s->blend <= 1e-4f) {
             s->blend = 0.0f;
-            s->prev_clip = -1;
+            s->prev_clip = s->prev2_clip = -1;
         }
     }
 }
