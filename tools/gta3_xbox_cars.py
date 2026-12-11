@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Convert the cars of the user's own GTA III Xbox disc image into the cache
-folder GTA2's 3D view draws them from (format v2: tools/gta3_xbox/cache.py).
+folder GTA2's 3D view draws them from (format v3: tools/gta3_xbox/cache.py).
 
     python3 tools/gta3_xbox_cars.py convert <iso> <outdir>
     python3 tools/gta3_xbox_cars.py fixture <outdir>       (v1, for the C loader's tests)
     python3 tools/gta3_xbox_cars.py fixture-v2 <outdir>
+    python3 tools/gta3_xbox_cars.py fixture-v3 <outdir>
 
 For the user's own copy of the game only: the disc image is read, never
 changed, and the output goes to a local folder outside the repository
@@ -44,6 +45,17 @@ wheels start with "wheel_"); each is the frame's model-space position. The fx po
 "exhaust" are the model's dummies of those names when it has them, else from
 the bounding box: the engine at (0, 0.75 max.y, 0.6 max.z), the exhaust at
 (0.5 min.x, min.y, 0.2 max.z).
+
+The people points (cache.PEOPLE_DUMMIES: ped_frontseat, ped_backseat and the
+four door_*_dummy hinges) are the model's frames of those names, the first of
+each, matched without regard to case, in model space as the wheel points are;
+a car lacking one just has no such point.
+
+The weapons: every "objs" entry of default.ide that has an atomic "<name>_l0"
+in models/Generic/weapons.dff becomes a rigid one-part model "weapon_<name>"
+at the identity (as the wheels are), textures from generic.txd, then models/misc.txd
+(where the disc keeps the weapons' own, colt_all ...), listed in
+the index's weapon lines. Without that file there are none.
 
 The particle textures (the index's fx lines, FX_TEXTURES below) are taken
 from models/particle.txd by name, 2 to 6 a role, in phase order.
@@ -85,6 +97,9 @@ FX_TEXTURES = (("smoke", ("smokeII_1", "smokeII_2", "smokeII_3", "smokeII_4")),
 # GTA III's blob shadows of models/particle.txd (re3's CShadows loads them by name): under cars, under people.
 SHADOW_TEXTURES = ("shad_car", "shad_ped")
 LIGHT_DUMMIES = ("headlights", "taillights")
+PEOPLE_DUMMIES = cache.PEOPLE_DUMMIES
+WEAPONS_DFF = "models/Generic/weapons.dff"
+MISC_TXD = "models/misc.txd"          # holds the weapons' textures (colt_all, ak47_all ...) on the disc
 ENV_MAP = "reflection01"            # the cars' env map, in particle.txd (lower case: the dicts' keys)
 CARCOLS_SECTIONS = ("col", "car")
 MAX_COLOUR_PAIRS = 8                # GTA III reads at most 16 indices a line
@@ -284,7 +299,12 @@ def car_model(clump, car, wheel_name, colpairs, dicts, textures):
                         ("exhaust", (0.5 * lo[0], lo[1], 0.2 * hi[2]))):
         found = [where(i) for i, f in enumerate(clump.frames) if f.name.lower() == name]
         fx_points.append((name, found[0] if found else guess))
-    return cache.Model(lo, hi, colpairs, wheel_name, car["wheel_scale"], points, parts, fx_points)
+    people = []
+    for name in PEOPLE_DUMMIES:
+        found = [where(i) for i, f in enumerate(clump.frames) if f.name.lower() == name]
+        if found:
+            people.append((name, found[0]))
+    return cache.Model(lo, hi, colpairs, wheel_name, car["wheel_scale"], points, parts, fx_points, people)
 
 
 def wheel_model(clump, wheel, dicts, textures):
@@ -295,6 +315,20 @@ def wheel_model(clump, wheel, dicts, textures):
     name, g = clump.frames[atoms[0].frame].name, atoms[0].geometry
     part = make_part(name, IDENTITY, g, dicts, textures, wheel)
     lo, hi = bbox([(IDENTITY, g)], wheel)
+    return cache.Model(lo, hi, [], "", 1.0, [], [part])
+
+
+def weapon_model(clump, name, dicts, textures):
+    """The model of the weapon "name": the atomic "<name>_l0" at the identity
+    (as the wheels are: the game gives it a fresh frame), or None."""
+    want = (name + "_l0").lower()
+    atoms = [a for a in clump.atomics if clump.frames[a.frame].name.lower() == want]
+    if not atoms:
+        return None
+    if len(atoms) != 1:
+        raise ValueError("weapons.dff: %d atomics named %s_l0" % (len(atoms), name))
+    part = make_part(clump.frames[atoms[0].frame].name, IDENTITY, atoms[0].geometry, dicts, textures, name)
+    lo, hi = bbox([(IDENTITY, atoms[0].geometry)], name)
     return cache.Model(lo, hi, [], "", 1.0, [], [part])
 
 
@@ -367,6 +401,7 @@ def convert_into(iso, folder):
         try:
             textures = Textures(writer)
             done, skipped, wheels = [], [], []
+            have = dict.fromkeys(PEOPLE_DUMMIES, 0)          # cars with each people point
             for car in cars:
                 m = car["model"]
                 try:
@@ -386,8 +421,10 @@ def convert_into(iso, folder):
                     skipped.append("%s (%s)" % (m, s))
                     continue
                 f = m.lower() + ".g3m"
-                cache.write_model(os.path.join(folder, f), model, cache.VERSION_2)
+                cache.write_model(os.path.join(folder, f), model, cache.VERSION_3)
                 done.append((m, f))
+                for n, _ in model.people_points:
+                    have[n] += 1
                 if wheel not in wheels:
                     wheels.append(wheel)
 
@@ -400,17 +437,39 @@ def convert_into(iso, folder):
                 for w in wheels:
                     f = w.lower() + ".g3m"
                     cache.write_model(os.path.join(folder, f), wheel_model(wclump, w, wdicts, textures),
-                                      cache.VERSION_2)
+                                      cache.VERSION_3)
                     wheel_files.append((w, f))
+            weapon_files = []
+            has_weapons_dff = any(p.lower() == WEAPONS_DFF.lower() for p, _ in disc.list())
+            if has_weapons_dff:
+                kclump = rw.read_clump(disc.read(WEAPONS_DFF), "weapons.dff")
+                misc = (read_dict(disc.read(MISC_TXD), "misc.txd")
+                        if any(p.lower() == MISC_TXD for p, _ in disc.list()) else {})
+                for w in dict.fromkeys(objs.values()):
+                    model = weapon_model(kclump, w, (generic, misc), textures)
+                    if model is None:
+                        continue
+                    f = "weapon_%s.g3m" % w.lower()
+                    cache.write_model(os.path.join(folder, f), model, cache.VERSION_3)
+                    weapon_files.append((w, f))
         finally:
             writer.close()
-        cache.write_index(os.path.join(folder, "index.txt"), sha, done, wheel_files, fx, cache.VERSION_2)
+        cache.write_index(os.path.join(folder, "index.txt"), sha, done, wheel_files, fx, cache.VERSION_3, weapon_files)
 
     lines = ["converted %d cars, %d wheels, %d textures; skipped: %s"
              % (len(done), len(wheel_files), writer.count, ", ".join(skipped) or "none"),
              "env map: " + env,
              "fx textures: " + fx_say,
              "shadows: " + shad_say]
+    lines.append("people points: frontseat %d, backseat %d, doors lf %d rf %d lr %d rr %d"
+                 % (have["ped_frontseat"], have["ped_backseat"], have["door_lf_dummy"], have["door_rf_dummy"],
+                    have["door_lr_dummy"], have["door_rr_dummy"]))
+    if weapon_files:
+        lines.append("weapons: %s from weapons.dff" % ", ".join(n for n, _ in weapon_files))
+    elif has_weapons_dff:
+        lines.append("weapons: none (no atomic <name>_l0 of an objs entry in weapons.dff)")
+    else:
+        lines.append("weapons: none (no models/Generic/weapons.dff)")
     if textures.missing:
         by_model = {}
         for model, name in textures.missing:
@@ -436,14 +495,15 @@ def main(argv=None):
     f.add_argument("outdir")
     f2 = sub.add_parser("fixture-v2", help="write a tiny synthetic v2 cache (dents, engine, fire), for tests")
     f2.add_argument("outdir")
+    f3 = sub.add_parser("fixture-v3", help="write a tiny synthetic v3 cache (seats, doors, a weapon), for tests")
+    f3.add_argument("outdir")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "convert":
             lines = write_atomically(args.outdir, lambda folder: convert_into(args.iso, folder))
         else:
-            v2 = args.cmd == "fixture-v2"
-            write_atomically(args.outdir, lambda folder: cache.write(folder, cache.fixture_v2() if v2
-                                                                     else cache.fixture()))
+            make = {"fixture": cache.fixture, "fixture-v2": cache.fixture_v2, "fixture-v3": cache.fixture_v3}[args.cmd]
+            write_atomically(args.outdir, lambda folder: cache.write(folder, make()))
             lines = ["wrote the synthetic fixture cache to %s" % args.outdir]
     except (ValueError, OSError) as e:
         msg = str(e).replace("\n", " ")

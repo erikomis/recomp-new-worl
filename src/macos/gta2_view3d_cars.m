@@ -193,6 +193,7 @@ static void cache_open(void) {
         g_failed = 1;
         return;
     }
+    if (g_c.version < 3) fprintf(stderr, "[3d] cars: convert again for GTA III doors, seats and weapons (the cache is v%u; they need v3)\n", g_c.version);
     if (g3c_table_load(&g_t, table, why, sizeof why) != 0) {
         fprintf(stderr, "[3d] cars: the table: %s; the cars are drawn as boxes\n", why);
         g3c_close(&g_c);

@@ -295,11 +295,14 @@ if(APPLE)
                 "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_cars.py" fixture "${CMAKE_BINARY_DIR}/cars3d-fixture")
             add_test(NAME gta2_cars3d_fixture_v2_write COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_cars.py" fixture-v2 "${CMAKE_BINARY_DIR}/cars3d-fixture-v2")
+            add_test(NAME gta2_cars3d_fixture_v3_write COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_cars.py" fixture-v3 "${CMAKE_BINARY_DIR}/cars3d-fixture-v3")
             add_test(NAME gta2_cars3d COMMAND gta2_cars3d_test "${CMAKE_BINARY_DIR}/cars3d-fixture"
                 "${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_SOURCE_DIR}/tools/gta3_xbox/carnames.txt"
-                "${CMAKE_BINARY_DIR}/cars3d-fixture-v2")
+                "${CMAKE_BINARY_DIR}/cars3d-fixture-v2" "${CMAKE_BINARY_DIR}/cars3d-fixture-v3")
             set_tests_properties(gta2_cars3d_fixture_write PROPERTIES FIXTURES_SETUP cars3d_fixture)
             set_tests_properties(gta2_cars3d_fixture_v2_write PROPERTIES FIXTURES_SETUP cars3d_fixture)
+            set_tests_properties(gta2_cars3d_fixture_v3_write PROPERTIES FIXTURES_SETUP cars3d_fixture)
             set_tests_properties(gta2_cars3d PROPERTIES FIXTURES_REQUIRED cars3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # GTA III fire for GTA2's 3D view: the particle frame classes and the engine particle pool. Pure C, under ASan/UBSan.

@@ -137,7 +137,10 @@ def testcar_dff():
               frame("wheel_rb_dummy", 2, pos=(-1.5, -1, 0.25)),
               frame("taillights", 0, pos=(0, -2, 0.375)),
               frame("brakelights", 0, pos=(0, -2, 0.5)),
-              frame("headlights", 2, pos=(0.5, 0.25, 0.25))]
+              frame("headlights", 2, pos=(0.5, 0.25, 0.25)),
+              frame("Ped_FrontSeat", 0, pos=(0.5, 0.25, -0.25)),
+              frame("door_lf_dummy", 2, pos=(0.5, 1, 0)),
+              frame("door_rf_dummy", 0, pos=(1, 1.5, 0))]
     fx = struct.pack("<IIfII", 2, 2, 0.5, 0, 0) + struct.pack("<I", 0)  # a MatFX env map
     body = geometry([(-1, -2, 0), (1, -2, 0), (1, 2, 0), (-1, 2, 0)],
                     [(0, 1, 2, 2), (0, 2, 3, 0), (1, 2, 3, 1)],
@@ -163,6 +166,7 @@ DEFAULT_IDE = """# a hand-built default.ide
 objs
 160, wheel_test, generic, 2, 20, 100, 0
 170, grenade, generic, 1, 100, 0
+171, testgun, generic, 1, 100, 0
 end
 cars
 # Id, Model, Txd, Type, Handling, Game name, Class, Frq, Lvl, Comprules, wheel id, wheel scale
@@ -190,10 +194,20 @@ end
 """
 
 
-def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", "coronastar", "shad_car", "shad_ped")):
+def weapons_dff():
+    frames = [frame("Group01", -1), frame("testgun", 0, pos=(5, 0, 0)),
+              frame("testgun_l0", 1, pos=(0.01, 0, 0)), frame("testgun_l1", 1)]
+    gun = geometry([(0, 0, 0), (0, 0.5, 0), (0, 0, 0.25)], [(0, 1, 2, 0)],
+                   [rwt.material((255, 255, 255, 255), "gentex")])
+    low = geometry([(0, -9, -9), (0, 9, -9), (0, 0, 9)], [(0, 1, 2, 0)], [rwt.material((255, 255, 255, 255))])
+    return rwt.clump(frames, [gun, low], [(2, 0), (3, 1)])
+
+
+def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", "coronastar", "shad_car", "shad_ped"),
+                   weapons=True):
     """The hand-built disc. extra_cars: more ide car lines; damaged: a model
     whose .dff in the archive overruns its clump; particle: the textures of
-    models/particle.txd (None: no such file)."""
+    models/particle.txd (None: no such file); weapons: models/Generic/weapons.dff."""
     entries = [("testcar.dff", disct.xbox_entry(testcar_dff())),
                ("testcar.txd", tex_dict([("bodytex", "bc1"), ("unused", "bc1")])),
                ("wheels.txd", tex_dict([("wheeltex", "bc1")]))]
@@ -205,6 +219,8 @@ def synthetic_disc(path, extra_cars=(), damaged=None, particle=("Reflection01", 
     d, data = img_archive(entries)
     extra = "".join("93,\t%s, %s, car, TESTCAR, X, ignore, 1, 7, 0, 160, 0.7\n" % (n, n) for n in extra_cars)
     files = {} if particle is None else {"models/particle.txd": tex_dict([(n, "bc1") for n in particle])}
+    if weapons:
+        files["models/Generic/weapons.dff"] = weapons_dff()
     build_disc(path, {
         **files,
         "data/default.ide": DEFAULT_IDE.replace("{extra}", extra).encode(),
@@ -295,11 +311,11 @@ class Fixture(unittest.TestCase):
         car.write_bytes(good + b"\0")
         with self.assertRaisesRegex(ValueError, "testcar.g3m: 1 bytes past the end"):
             cache.read(out)
-        car.write_bytes(good[:4] + struct.pack("<I", 3) + good[8:])
-        with self.assertRaisesRegex(ValueError, "not a v1 or v2 model"):
+        car.write_bytes(good[:4] + struct.pack("<I", 4) + good[8:])
+        with self.assertRaisesRegex(ValueError, "not a v1, v2 or v3 model"):
             cache.read(out)
         car.write_bytes(good)
-        (out / "index.txt").write_text("g3cars 3 " + "0" * 64 + "\n")
+        (out / "index.txt").write_text("g3cars 4 " + "0" * 64 + "\n")
         with self.assertRaisesRegex(ValueError, "first line"):
             cache.read(out)
 
@@ -383,6 +399,79 @@ class Fixture(unittest.TestCase):
             cache.read(out)
 
 
+    def fixture_v3(self):
+        out = self.dir / "fx3"
+        r = run_tool("fixture-v3", out)
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+        self.assertFalse(Path(str(out) + ".tmp").exists())
+        return out
+
+    def test_fixture_v3_roundtrip(self):
+        out = self.fixture_v3()
+        want = cache.fixture_v3()
+        got = cache.read(out)
+        self.assertEqual(got.version, 3)
+        self.assertEqual(got.weapons, [("testgun", "weapon_testgun.g3m")])
+        self.assertEqual(got.models, want.models)
+        self.assertEqual(got.textures, want.textures)
+        self.assertEqual(got, want)
+        car = got.models["testcar.g3m"]
+        self.assertEqual([n for n, _ in car.people_points],
+                         ["ped_frontseat", "ped_backseat", "door_lf_dummy", "door_rf_dummy"])
+        self.assertEqual(got.models["testwheel.g3m"].people_points, [])
+        gun = got.models["weapon_testgun.g3m"]
+        self.assertEqual((len(gun.parts), len(gun.parts[0].vertices), gun.parts[0].matrix[:4]), (1, 3, (1, 0, 0, 0)))
+        self.assertEqual((gun.wheel_name, gun.wheel_points, gun.fx_points, gun.people_points), ("", [], [], []))
+        self.assertNotEqual(gun.parts[0].subs[0].tex, NONE)
+        # The bytes: the index, the model's version and its people block.
+        idx = (out / "index.txt").read_bytes()
+        self.assertEqual(idx, b"g3cars 3 %s\ncar testcar testcar.g3m\nwheel testwheel testwheel.g3m\nfx fire testfire\n"
+                              b"weapon testgun weapon_testgun.g3m\n" % hashlib.sha256(b"g3cars fixture").hexdigest().encode())
+        data = (out / "testcar.g3m").read_bytes()
+        self.assertEqual(data[:8], b"G3MD\3\0\0\0")
+        people = 84 + 6 * 36 + 4 + 2 * 36
+        self.assertEqual(struct.unpack_from("<I", data, people)[0], 4)
+        self.assertEqual(data[people + 4:people + 28], b"ped_frontseat".ljust(24, b"\0"))
+        x, y, z = struct.unpack_from("<3f", data, people + 28)
+        self.assertEqual((round(x, 6), round(y, 6), round(z, 6)), (0.4, 0.07, -0.26))
+        part = people + 4 + 4 * 36
+        self.assertEqual(data[part:part + 10], b"chassis_hi")
+        wheel = (out / "testwheel.g3m").read_bytes()
+        self.assertEqual(struct.unpack_from("<2I", wheel, 72), (0, 0))                # nfx, npeople: none
+
+    def test_v2_stays_v2(self):
+        out = self.fixture_v2()
+        c = cache.read(out)
+        self.assertEqual((c.version, c.weapons), (2, []))
+        self.assertEqual(c.models["testcar.g3m"].people_points, [])
+        self.assertEqual((out / "testcar.g3m").read_bytes()[:8], b"G3MD\2\0\0\0")
+        with self.assertRaisesRegex(ValueError, "people points in a v2 model"):
+            cache.write_model(str(self.dir / "x.g3m"), cache.fixture_v3().models["testcar.g3m"], cache.VERSION_2)
+
+    def test_reader_refuses_v3_damage(self):
+        out = self.fixture_v3()
+        car = out / "testcar.g3m"
+        good = car.read_bytes()
+        people = 84 + 6 * 36 + 4 + 2 * 36
+        car.write_bytes(good[:people + 4 + 36 + 5])               # cut inside the people block
+        with self.assertRaisesRegex(ValueError, "testcar.g3m: truncated"):
+            cache.read(out)
+        car.write_bytes(good[:people] + struct.pack("<I", 9) + good[people + 4:])      # npeople too big
+        with self.assertRaisesRegex(ValueError, "testcar.g3m"):
+            cache.read(out)
+        car.write_bytes(good)
+        idx = (out / "index.txt").read_bytes()
+        (out / "index.txt").write_bytes(idx.replace(b"g3cars 3", b"g3cars 2"))
+        with self.assertRaisesRegex(ValueError, "index.txt line 5"):                   # a weapon line in a v2 index
+            cache.read(out)
+        (out / "index.txt").write_bytes(idx.replace(b"g3cars 3", b"g3cars 1").replace(b"fx fire testfire\n", b""))
+        with self.assertRaisesRegex(ValueError, "index.txt line 4"):
+            cache.read(out)
+        (out / "index.txt").write_bytes(idx.replace(b"weapon_testgun.g3m", b"missing.g3m"))
+        with self.assertRaises(OSError):
+            cache.read(out)
+
+
 class Convert(unittest.TestCase):
     def test_convert_writes_a_version_the_game_reads(self):
         import re
@@ -392,11 +481,10 @@ class Convert(unittest.TestCase):
         accepted = {int(v) for v in m.group(1).split()}
         # what the converter writes: the index version and every model's, from its source
         src = (ROOT / "tools" / "gta3_xbox_cars.py").read_text()
-        written = set(re.findall(r"cache\.write_model\([^\n]*cache\.VERSION(_2)?\)", src))
-        self.assertEqual(written, {"_2"})
-        self.assertIn(cache.VERSION_2, accepted)
-        self.assertIn(cache.VERSION, accepted)
-        self.assertIn("cache.VERSION_2", src.split("cache.write_index(", 1)[1].split("\n", 1)[0])
+        written = set(re.findall(r"cache\.write_model\([^\n]*cache\.VERSION(_[23])?\)", src))
+        self.assertEqual(written, {"_3"})
+        self.assertEqual(accepted, {cache.VERSION, cache.VERSION_2, cache.VERSION_3})
+        self.assertIn("cache.VERSION_3", src.split("cache.write_index(", 1)[1].split("\n", 1)[0])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -418,13 +506,17 @@ class Convert(unittest.TestCase):
                                    "fx textures: smoke 0, fire 0, explosion 0, flame 0; not in particle.txd: "
                                    + ", ".join(n for _, ns in cars.FX_TEXTURES for n in ns) + "\n"
                                    "shadows: shad_car, shad_ped from particle.txd\n"
+                                   "people points: frontseat 1, backseat 0, doors lf 1 rf 1 lr 0 rr 0\n"
+                                   "weapons: testgun from weapons.dff\n"
                                    "textures not found (drawn untextured): testcar: missingtex\n")
         self.assertEqual(sorted(p.name for p in out.iterdir()),
-                         ["index.txt", "testcar.g3m", "textures.bin", "wheel_test.g3m"])
+                         ["index.txt", "testcar.g3m", "textures.bin", "weapon_testgun.g3m",
+                          "wheel_test.g3m"])
         self.assertFalse(Path(str(out) + ".tmp").exists())
         c = cache.read(out)
         self.assertEqual(c.sha256, hashlib.sha256(iso.read_bytes()).hexdigest())
         self.assertEqual((c.cars, c.wheels), ([("testcar", "testcar.g3m")], [("wheel_test", "wheel_test.g3m")]))
+        self.assertEqual(c.weapons, [("testgun", "weapon_testgun.g3m")])
         names = [t.name for t in c.textures]
         # "unused" is not stored; of particle.txd only the env map and the two blob shadows.
         self.assertEqual(sorted(names), ["Reflection01", "bodytex", "gentex", "shad_car", "shad_ped", "wheeltex"])
@@ -442,7 +534,11 @@ class Convert(unittest.TestCase):
                                                      "door_lf_hi_dam01"])
         self.assertEqual([(p.dam, p.pair) for p in m.parts], [(0, -1), (0, 2), (1, 1), (1, -1)])
         chassis, bonnet = m.parts[:2]
-        self.assertEqual(c.version, 2)
+        self.assertEqual(c.version, 3)
+        # The people points: the first of each name found, in PEOPLE_DUMMIES' order, through the frame chain
+        # (door_lf_dummy sits under bonnet_dummy: x -> y, at (0,1,0)).
+        self.assertEqual(m.people_points, [("ped_frontseat", (0.5, 0.25, -0.25)), ("door_lf_dummy", (-1, 1.5, 0)),
+                                           ("door_rf_dummy", (1, 1.5, 0))])
         # No engine or exhaust dummy: from the bbox (-1,-2,0.5)..(1,2.5,1).
         f32 = lambda x: struct.unpack("<f", struct.pack("<f", x))[0]
         self.assertEqual(m.fx_points, [("engine", (0, 1.875, f32(0.6))), ("exhaust", (-0.5, -2, f32(0.2)))])
@@ -478,6 +574,15 @@ class Convert(unittest.TestCase):
         self.assertEqual(w.parts[0].subs, [cache.SubMesh(0, 3, names.index("wheeltex"), 0, 1, (255, 255, 255, 255))])
         self.assertEqual((w.wheel_name, w.wheel_points, w.colpairs), ("", [], []))
 
+        # The weapon: its _l0 atomic alone, at the identity (its frames' offsets dropped), with generic.txd's texture.
+        g = c.models["weapon_testgun.g3m"]
+        self.assertEqual([p.name for p in g.parts], ["testgun_l0"])
+        self.assertEqual(g.parts[0].matrix, (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0))
+        self.assertEqual((g.bbox_min, g.bbox_max), ((0, 0, 0), (0, 0.5, 0.25)))
+        self.assertEqual(g.parts[0].subs, [cache.SubMesh(0, 3, names.index("gentex"), 0, 0, (255, 255, 255, 255))])
+        self.assertEqual((g.wheel_name, g.wheel_points, g.fx_points, g.people_points, g.colpairs),
+                         ("", [], [], [], []))
+
         # Converting again replaces the folder.
         (out / "stale.g3m").write_bytes(b"x")
         r = run_tool("convert", iso, out)
@@ -501,6 +606,17 @@ class Convert(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertFalse(old.exists())
         self.assertEqual(cache.read(out).cars, [("testcar", "testcar.g3m")])
+
+    def test_weapons_absent(self):
+        iso = self.dir / "nw.iso"
+        synthetic_disc(iso, weapons=False)
+        out = self.dir / "cars-nw"
+        r = run_tool("convert", iso, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("\nweapons: none (no models/Generic/weapons.dff)\n", r.stdout)
+        self.assertNotIn("weapon", (out / "index.txt").read_text())
+        self.assertEqual(cache.read(out).weapons, [])
+        self.assertFalse(any(p.name.startswith("weapon_") for p in out.iterdir()))
 
     def test_synthetic_fx(self):
         iso = self.dir / "f.iso"
@@ -599,7 +715,7 @@ class RealConvert(unittest.TestCase):
             self.assertRegex(r.stdout, r"^converted \d+ cars, \d+ wheels, \d+ textures; skipped: ")
             self.assertIn("\nenv map: reflection01 from particle.txd\n", r.stdout)
             lines = (out / "index.txt").read_text().splitlines()
-            self.assertTrue(lines[0].startswith("g3cars 2 "))
+            self.assertTrue(lines[0].startswith("g3cars 3 "))
             self.assertGreaterEqual(sum(1 for x in lines if x.startswith("car ")), 40)
             self.assertTrue((out / "banshee.g3m").exists())
             banshee = cache.read_model(out / "banshee.g3m")
@@ -632,7 +748,7 @@ class RealConvert(unittest.TestCase):
             r = run_tool("convert", os.environ["GTA3_XBOX_ISO"], out)
             self.assertEqual(r.returncode, 0, r.stderr)
             lines = (out / "index.txt").read_text().splitlines()
-            self.assertTrue(lines[0].startswith("g3cars 2 "))
+            self.assertTrue(lines[0].startswith("g3cars 3 "))
             fx = [x.split(" ") for x in lines if x.startswith("fx ")]
             for role in cache.FX_ROLES:
                 self.assertGreaterEqual(sum(1 for x in fx if x[1] == role), 1, role)
@@ -645,8 +761,29 @@ class RealConvert(unittest.TestCase):
                 self.assertEqual(banshee.parts[p.pair].pair, i)
                 self.assertEqual(banshee.parts[p.pair].dam, 0)
             size = sum(f.stat().st_size for f in out.iterdir())
-            print("\ncache v2 folder: %.2f MB, %d files" % (size / 1e6, len(list(out.iterdir()))), file=sys.stderr)
+            print("\ncache v3 folder: %.2f MB, %d files" % (size / 1e6, len(list(out.iterdir()))), file=sys.stderr)
             self.assertLess(size, 24 * 1024 * 1024)
+
+    def test_real_convert_v3(self):
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "gta3-cars"
+            r = run_tool("convert", os.environ["GTA3_XBOX_ISO"], out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            print("\n" + r.stdout, file=sys.stderr)
+            c = cache.read(out)
+            self.assertEqual(c.version, 3)
+            for car in ("kuruma", "police"):
+                names = [n for n, _ in c.models[car + ".g3m"].people_points]
+                for want in ("ped_frontseat", "door_lf_dummy", "door_rf_dummy"):
+                    self.assertIn(want, names, car)
+            weapons = dict(c.weapons)
+            missing = "".join(l for l in r.stdout.splitlines() if l.startswith("textures not found"))
+            for w in "colt45 uzi ak47 m16 shotgun rocket flame molotov grenade sniper bat".split():
+                self.assertIn(w, weapons)
+                m = c.models[weapons[w]]
+                self.assertEqual(len(m.parts), 1, w)
+                self.assertEqual((m.wheel_points, m.fx_points, m.people_points), ([], [], []), w)
+                self.assertNotRegex(missing, r"(\): |; )%s: " % w)   # no texture of it left out
 
 
 if __name__ == "__main__":

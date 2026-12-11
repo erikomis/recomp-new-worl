@@ -14,7 +14,7 @@
 
 /* The cache versions this loader reads; tests/gta3_xbox_cache_test.py checks the
  * converter writes one of them. */
-#define G3C_VERSIONS "1 2"
+#define G3C_VERSIONS "1 2 3"
 
 static void fail(char *why, size_t n, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void fail(char *why, size_t n, const char *fmt, ...)
@@ -187,7 +187,7 @@ static int load_model(g3c_model_t *m, const char *dir, const char *file, uint32_
         r.at += 36;
     }
 
-    if (version == 2) {
+    if (version >= 2) {
         uint32_t nfx;
         if (need(&r, 4, why, wn)) goto out;
         nfx = u32at(r.d + r.at);
@@ -210,8 +210,38 @@ static int load_model(g3c_model_t *m, const char *dir, const char *file, uint32_
         }
     }
 
-    /* every part is at least 84 bytes (92 in v2) */
-    if ((uint64_t)nparts * (version == 2 ? 92 : 84) > len - r.at) {
+    if (version == 3) {                 /* the people points: seats and door hinges */
+        static const char *const dn[G3C_DOORS] = { "door_lf_dummy", "door_rf_dummy", "door_lr_dummy", "door_rr_dummy" };
+        uint32_t npeople;
+        if (need(&r, 4, why, wn)) goto out;
+        npeople = u32at(r.d + r.at);
+        r.at += 4;
+        if ((uint64_t)npeople * 36 > len - r.at) {
+            fail(why, wn, "%s: truncated: %u people points cannot fit in the %zu bytes left", file, npeople,
+                 len - r.at);
+            goto out;
+        }
+        for (i = 0; i < npeople; i++) {
+            char nm[24];
+            float *dst = NULL;
+            p = r.d + r.at;
+            if (name_at(&r, p, 24, nm, why, wn)) goto out;
+            if (!strcmp(nm, "ped_frontseat") && !m->has_frontseat) { dst = m->frontseat; m->has_frontseat = 1; }
+            else if (!strcmp(nm, "ped_backseat") && !m->has_backseat) { dst = m->backseat; m->has_backseat = 1; }
+            else
+                for (k = 0; k < G3C_DOORS; k++)
+                    if (!strcmp(nm, dn[k]) && !(m->door_mask & (1u << k))) {
+                        dst = m->door[k];
+                        m->door_mask |= 1u << k;
+                    }
+            if (dst)                    /* any other name is skipped, as unknown fx names are */
+                for (k = 0; k < 3; k++) dst[k] = f32at(p + 24 + 4 * k);
+            r.at += 36;
+        }
+    }
+
+    /* every part is at least 84 bytes (92 from v2) */
+    if ((uint64_t)nparts * (version >= 2 ? 92 : 84) > len - r.at) {
         fail(why, wn, "%s: truncated: %u parts cannot fit in the %zu bytes left", file, nparts, len - r.at);
         goto out;
     }
@@ -232,7 +262,7 @@ static int load_model(g3c_model_t *m, const char *dir, const char *file, uint32_
         nv = u32at(p + 72); ni = u32at(p + 76); ns = u32at(p + 80);
         r.at += 84;
         pt->pair = -1;
-        if (version == 2) {
+        if (version >= 2) {
             int32_t pair;
             if (need(&r, 8, why, wn)) goto out;
             memcpy(&pair, r.d + r.at + 4, 4);
@@ -318,7 +348,8 @@ out:
 
 /* ---- index.txt and the folder -------------------------------------------- */
 
-typedef struct { char kind; char name[64]; char file[256]; } idx_entry_t;
+typedef struct { char kind;           /* c car, w wheel, k weapon */
+                  char name[64]; char file[256]; } idx_entry_t;
 
 typedef struct { char role[16]; char tex[32]; } fx_line_t;
 
@@ -375,15 +406,16 @@ static int parse_index(const char *dir, char sha[65], uint32_t *version, idx_ent
             s = q + 1;
         }
         if (line == 1) {
-            if (nf != 3 || strcmp(f[0], "g3cars") || (strcmp(f[1], "1") && strcmp(f[1], "2")) || strlen(f[2]) != 64) {
-                fail(why, wn, "index.txt: first line is not 'g3cars 1 <sha256>' or 'g3cars 2 <sha256>' (an old, new or foreign cache?)");
+            if (nf != 3 || strcmp(f[0], "g3cars") || (strcmp(f[1], "1") && strcmp(f[1], "2") && strcmp(f[1], "3"))
+                || strlen(f[2]) != 64) {
+                fail(why, wn, "index.txt: first line is not 'g3cars 1, 2 or 3 <sha256>' (an old, new or foreign cache?)");
                 goto bad;
             }
             *version = (uint32_t)(f[1][0] - '0');
             memcpy(sha, f[2], 65);
             continue;
         }
-        if (*version == 2 && nf == 3 && !strcmp(f[0], "fx")) {
+        if (*version >= 2 && nf == 3 && !strcmp(f[0], "fx")) {
             if (strcmp(f[1], "smoke") && strcmp(f[1], "fire") && strcmp(f[1], "explosion") && strcmp(f[1], "flame")) {
                 fail(why, wn, "index.txt line %d: fx role '%s' is not smoke, fire, explosion or flame", line, f[1]);
                 goto bad;
@@ -404,9 +436,11 @@ static int parse_index(const char *dir, char sha[65], uint32_t *version, idx_ent
             fcnt++;
             continue;
         }
-        if (nf != 3 || (strcmp(f[0], "car") && strcmp(f[0], "wheel")) || !f[1][0] || !f[2][0]
+        if (nf != 3 || (strcmp(f[0], "car") && strcmp(f[0], "wheel") && (*version < 3 || strcmp(f[0], "weapon")))
+            || !f[1][0] || !f[2][0]
             || strchr(f[2], '/') || strlen(f[1]) >= sizeof list->name || strlen(f[2]) >= sizeof list->file) {
-            fail(why, wn, "index.txt line %d: not 'car|wheel <name> <file>'", line);
+            fail(why, wn, "index.txt line %d: not 'car|wheel%s <name> <file>'", line,
+                 *version >= 3 ? "|weapon" : "");
             goto bad;
         }
         if (cnt == cap) {
@@ -416,7 +450,7 @@ static int parse_index(const char *dir, char sha[65], uint32_t *version, idx_ent
             list = nl;
             cap = nc;
         }
-        list[cnt].kind = f[0][0];
+        list[cnt].kind = f[0][0] == 'w' && f[0][1] == 'e' ? 'k' : f[0][0];
         strcpy(list[cnt].name, f[1]);
         strcpy(list[cnt].file, f[2]);
         cnt++;
@@ -426,7 +460,7 @@ static int parse_index(const char *dir, char sha[65], uint32_t *version, idx_ent
         goto bad;
     }
     free(buf);
-    /* cars first, then wheels, each in file order (the file already lists them so) */
+    /* file order: the file lists cars, then wheels, then weapons */
     *out = list;
     *n = (uint32_t)cnt;
     *fxo = fxl;
@@ -491,6 +525,7 @@ int g3c_open(g3c_cache_t *c, const char *dir, char *why, size_t whylen)
         c->nmodels = i + 1;
         if (load_model(m, dir, list[i].file, c->ntextures, c->version, why, whylen)) goto bad;
         memcpy(m->name, list[i].name, sizeof m->name);
+        m->role = list[i].kind == 'k' ? G3C_ROLE_WEAPON : list[i].kind == 'w' ? G3C_ROLE_WHEEL : G3C_ROLE_CAR;
     }
     free(list);
     free(fxl);
@@ -507,7 +542,16 @@ const g3c_model_t *g3c_model(const g3c_cache_t *c, const char *name)
     uint32_t i;
     if (!c || !name) return NULL;
     for (i = 0; i < c->nmodels; i++)
-        if (!strcmp(c->models[i].name, name)) return &c->models[i];
+        if (c->models[i].role != G3C_ROLE_WEAPON && !strcmp(c->models[i].name, name)) return &c->models[i];
+    return NULL;
+}
+
+const g3c_model_t *g3c_weapon(const g3c_cache_t *c, const char *name)
+{
+    uint32_t i;
+    if (!c || !name) return NULL;
+    for (i = 0; i < c->nmodels; i++)
+        if (c->models[i].role == G3C_ROLE_WEAPON && !strcmp(c->models[i].name, name)) return &c->models[i];
     return NULL;
 }
 

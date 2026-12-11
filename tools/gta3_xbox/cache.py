@@ -1,4 +1,4 @@
-"""The GTA III cars cache, formats v1 and v2: the folder tools/gta3_xbox_cars.py
+"""The GTA III cars cache, formats v1, v2 and v3: the folder tools/gta3_xbox_cars.py
 writes from the user's own GTA III Xbox disc and GTA2's 3D view reads. The
 writer streams (one model and one texture at a time); the reader checks
 every count and size and is used by the tests. No game data is held here.
@@ -64,6 +64,20 @@ reader takes both):
       the wheel block: u32 nfx, then nfx x (char[24] name, f32 pos[3]):
       the points "engine" and "exhaust".
     textures.bin is unchanged.
+
+Format v3 is v2 with these changes only (the writer takes version=3; the
+reader takes all three):
+    index.txt: the first line is "g3cars 3 <sha256>"; new lines
+        weapon <gta3name> <file>
+      one per weapon model, the file "weapon_<name>.g3m"; a weapon line in a
+      v1 or v2 index is an error. A weapon is a rigid model drawn the cars'
+      way: 1 part at the identity, no wheel, fx or people points.
+    <name>.g3m: version 3. After the fx block: u32 npeople, then npeople x
+      (char[24] name, f32 pos[3]): the people points, each one of
+      ped_frontseat, ped_backseat, door_lf_dummy, door_rf_dummy,
+      door_lr_dummy, door_rr_dummy the model has (the first of each, matched
+      without regard to case), in model space through the whole frame chain,
+      as the wheel points are.
 """
 
 import hashlib
@@ -73,11 +87,14 @@ import struct
 from dataclasses import dataclass, field
 
 __all__ = ["Texture", "SubMesh", "Part", "Model", "Cache", "TextureWriter", "write_model", "read_model",
-           "read_textures", "write_index", "read_index", "read", "mip_sizes", "fixture", "fixture_v2", "write",
-           "pair_parts", "FORMATS", "NO_TEXTURE", "INDEX_MAGIC", "VERSION", "VERSION_2", "FX_ROLES"]
+           "read_textures", "write_index", "read_index", "read", "mip_sizes", "fixture", "fixture_v2", "fixture_v3", "write",
+           "pair_parts", "FORMATS", "NO_TEXTURE", "INDEX_MAGIC", "VERSION", "VERSION_2", "VERSION_3", "FX_ROLES", "PEOPLE_DUMMIES"]
 
 VERSION = 1
 VERSION_2 = 2
+VERSION_3 = 3
+PEOPLE_DUMMIES = ("ped_frontseat", "ped_backseat", "door_lf_dummy", "door_rf_dummy", "door_lr_dummy",
+                  "door_rr_dummy")
 FX_ROLES = ("smoke", "fire", "explosion", "flame")
 INDEX_MAGIC = "g3cars"
 MODEL_MAGIC = b"G3MD"
@@ -140,6 +157,7 @@ class Model:
     wheel_points: list              # (dummy name, (x, y, z)): wheel_*_dummy, then headlights, taillights
     parts: list
     fx_points: list = field(default_factory=list)   # v2: (name, (x, y, z)): engine, exhaust
+    people_points: list = field(default_factory=list)   # v3: (name, (x, y, z)): PEOPLE_DUMMIES the model has
 
 
 @dataclass
@@ -150,7 +168,8 @@ class Cache:
     models: dict = field(default_factory=dict)      # file -> Model
     textures: list = field(default_factory=list)
     fx: list = field(default_factory=list)          # v2: (role, texture name), in phase order
-    version: int = VERSION          # 1 or 2: what write() writes and read() found
+    weapons: list = field(default_factory=list)     # v3: (gta3name, file)
+    version: int = VERSION          # 1, 2 or 3: what write() writes and read() found
 
 
 def _name(s, size, what):
@@ -297,8 +316,10 @@ def pair_parts(names):
 
 
 def write_model(path, m, version=VERSION):
-    if version not in (VERSION, VERSION_2):
-        raise ValueError("model version %d is not 1 or 2" % version)
+    if version not in (VERSION, VERSION_2, VERSION_3):
+        raise ValueError("model version %d is not 1, 2 or 3" % version)
+    if m.people_points and version != VERSION_3:
+        raise ValueError("%d people points in a v%d model" % (len(m.people_points), version))
     if len(m.colpairs) > MAX_COLOUR_PAIRS:
         raise ValueError("%d colour pairs, at most %d" % (len(m.colpairs), MAX_COLOUR_PAIRS))
     with open(path, "wb") as f:
@@ -308,10 +329,14 @@ def write_model(path, m, version=VERSION):
         f.write(_WHEEL_HEAD.pack(_name(m.wheel_name, 24, "wheel model name"), m.wheel_scale, len(m.wheel_points)))
         for n, pos in m.wheel_points:
             f.write(_WHEEL_POINT.pack(_name(n, 24, "wheel dummy name"), *pos))
-        if version == VERSION_2:
+        if version >= VERSION_2:
             f.write(_NFX.pack(len(m.fx_points)))
             for n, pos in m.fx_points:
                 f.write(_WHEEL_POINT.pack(_name(n, 24, "fx point name"), *pos))
+        if version == VERSION_3:
+            f.write(_NFX.pack(len(m.people_points)))
+            for n, pos in m.people_points:
+                f.write(_WHEEL_POINT.pack(_name(n, 24, "people point name"), *pos))
         for p in m.parts:
             if len(p.vertices) > 0x10000:
                 raise ValueError("part %r has %d vertices, more than u16 indices reach" % (p.name, len(p.vertices)))
@@ -319,7 +344,7 @@ def write_model(path, m, version=VERSION):
                 raise ValueError("part %r: a transform of %d floats" % (p.name, len(p.matrix)))
             f.write(_PART_HEAD.pack(_name(p.name, 24, "part name"), *p.matrix,
                                     len(p.vertices), len(p.indices), len(p.subs)))
-            if version == VERSION_2:
+            if version >= VERSION_2:
                 if not -1 <= p.pair < len(m.parts):
                     raise ValueError("part %r: pair %d of %d parts" % (p.name, p.pair, len(m.parts)))
                 f.write(_PART_DAM.pack(p.dam, p.pair))
@@ -335,8 +360,8 @@ def read_model(path, n_textures=None):
     with open(path, "rb") as f:
         r = _Bytes(f.read(), name)
     magic, version, *box, nparts, ncol = r.take(_MODEL_HEAD)
-    if magic != MODEL_MAGIC or version not in (VERSION, VERSION_2):
-        raise ValueError("%s: not a v1 or v2 model (%r, version %d)" % (name, magic, version))
+    if magic != MODEL_MAGIC or version not in (VERSION, VERSION_2, VERSION_3):
+        raise ValueError("%s: not a v1, v2 or v3 model (%r, version %d)" % (name, magic, version))
     if ncol > MAX_COLOUR_PAIRS:
         raise ValueError("%s: %d colour pairs, at most %d" % (name, ncol, MAX_COLOUR_PAIRS))
     col = struct.Struct("<6B")
@@ -350,18 +375,23 @@ def read_model(path, n_textures=None):
         pname, *pos = r.take(_WHEEL_POINT)
         points.append((r.string(pname), tuple(pos)))
     m = Model(tuple(box[:3]), tuple(box[3:]), colpairs, r.string(wname), wscale, points, [])
-    if version == VERSION_2:
+    if version >= VERSION_2:
         (nfx,) = r.take(_NFX)
         for _ in range(nfx):
             pname, *pos = r.take(_WHEEL_POINT)
             m.fx_points.append((r.string(pname), tuple(pos)))
+    if version == VERSION_3:
+        (npeople,) = r.take(_NFX)
+        for _ in range(npeople):
+            pname, *pos = r.take(_WHEEL_POINT)
+            m.people_points.append((r.string(pname), tuple(pos)))
     for _ in range(nparts):
         at = r.at
         pname, *rest = r.take(_PART_HEAD)
         pname = r.string(pname)
         matrix, (nv, ni, ns) = tuple(rest[:12]), rest[12:]
         dam, pair = 0, -1
-        if version == VERSION_2:
+        if version >= VERSION_2:
             dam, pair = r.take(_PART_DAM)
             if dam > 1 or not -1 <= pair < nparts:
                 raise ValueError("%s: part %r at %d: dam %d, pair %d of %d parts" % (name, pname, at, dam, pair, nparts))
@@ -391,66 +421,71 @@ def read_model(path, n_textures=None):
 
 # -- index.txt and the folder -------------------------------------------------
 
-def write_index(path, sha256, cars, wheels, fx=None, version=VERSION):
-    fx = fx or []
-    if version not in (VERSION, VERSION_2) or (fx and version != VERSION_2):
-        raise ValueError("index.txt: version %d with %d fx lines" % (version, len(fx)))
+def write_index(path, sha256, cars, wheels, fx=None, version=VERSION, weapons=None):
+    fx, weapons = fx or [], weapons or []
+    if version not in (VERSION, VERSION_2, VERSION_3) or (fx and version < VERSION_2) \
+            or (weapons and version != VERSION_3):
+        raise ValueError("index.txt: version %d with %d fx lines and %d weapon lines"
+                         % (version, len(fx), len(weapons)))
     for role, _ in fx:
         if role not in FX_ROLES:
             raise ValueError("index.txt: fx role %r is not one of %s" % (role, ", ".join(FX_ROLES)))
-    for name in [sha256] + [x for pair in cars + wheels + fx for x in pair]:
+    for name in [sha256] + [x for pair in cars + wheels + fx + weapons for x in pair]:
         if not name or not name.isprintable() or any(c.isspace() for c in name) or "/" in name:
             raise ValueError("index.txt: name %r is empty, holds a space, a '/' or an unprintable byte" % name)
     lines = ["%s %d %s" % (INDEX_MAGIC, version, sha256)]
     lines += ["car %s %s" % c for c in cars]
     lines += ["wheel %s %s" % w for w in wheels]
     lines += ["fx %s %s" % x for x in fx]
+    lines += ["weapon %s %s" % x for x in weapons]
     with open(path, "w", encoding="latin-1", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
 
 
 def _parse_index(path):
-    """(version, sha256, cars, wheels, fx)."""
+    """(version, sha256, cars, wheels, fx, weapons)."""
     with open(path, encoding="latin-1", newline="") as f:
         lines = f.read().split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     head = lines[0].split(" ") if lines else []
-    if (len(head) != 3 or head[0] != INDEX_MAGIC or head[1] not in (str(VERSION), str(VERSION_2))
+    if (len(head) != 3 or head[0] != INDEX_MAGIC or head[1] not in (str(VERSION), str(VERSION_2), str(VERSION_3))
             or len(head[2]) != 64):
-        raise ValueError("index.txt: first line %r is not 'g3cars 1 <sha256>' or 'g3cars 2 <sha256>'"
+        raise ValueError("index.txt: first line %r is not 'g3cars 1, 2 or 3 <sha256>'"
                          % (lines[0] if lines else ""))
     version = int(head[1])
-    cars, wheels, fx = [], [], []
+    cars, wheels, fx, weapons = [], [], [], []
     for k, line in enumerate(lines[1:], 2):
         f = line.split(" ")
-        kinds = ("car", "wheel") + (("fx",) if version == VERSION_2 else ())
+        kinds = ("car", "wheel") + (("fx",) if version >= VERSION_2 else ()) + (("weapon",) if version == VERSION_3 else ())
         if len(f) != 3 or f[0] not in kinds or not f[1] or not f[2] or "/" in f[2]:
             raise ValueError("index.txt line %d: %r" % (k, line))
         if f[0] == "fx":
             if f[1] not in FX_ROLES:
                 raise ValueError("index.txt line %d: %r: fx role %r" % (k, line, f[1]))
             fx.append((f[1], f[2]))
+        elif f[0] == "weapon":
+            weapons.append((f[1], f[2]))
         else:
             (cars if f[0] == "car" else wheels).append((f[1], f[2]))
-    return version, head[2], cars, wheels, fx
+    return version, head[2], cars, wheels, fx, weapons
 
 
 def read_index(path):
     """(sha256, cars, wheels); the fx lines of a v2 index are in read()."""
-    _, sha, cars, wheels, _ = _parse_index(path)
+    _, sha, cars, wheels, _, _ = _parse_index(path)
     return sha, cars, wheels
 
 
 def read(folder):
     """The whole cache folder, checked."""
-    version, sha, cars, wheels, fx = _parse_index(os.path.join(folder, "index.txt"))
-    c = Cache(sha, cars, wheels, fx=fx, version=version)
+    version, sha, cars, wheels, fx, weapons = _parse_index(os.path.join(folder, "index.txt"))
+    c = Cache(sha, cars, wheels, fx=fx, weapons=weapons, version=version)
     c.textures = read_textures(os.path.join(folder, "textures.bin"))
     for role, tname in fx:
         if tname not in [t.name for t in c.textures]:
             raise ValueError("index.txt: fx %s texture %r is not in textures.bin" % (role, tname))
-    for _, f in cars + wheels:
+    for _, f in cars + wheels + weapons:
         if f not in c.models:
             c.models[f] = read_model(os.path.join(folder, f), len(c.textures))
     return c
@@ -466,7 +501,7 @@ def write(folder, c):
         tw.close()
     for f, m in c.models.items():
         write_model(os.path.join(folder, f), m, c.version)
-    write_index(os.path.join(folder, "index.txt"), c.sha256, c.cars, c.wheels, c.fx, c.version)
+    write_index(os.path.join(folder, "index.txt"), c.sha256, c.cars, c.wheels, c.fx, c.version, c.weapons)
 
 
 # -- the synthetic fixture (no disc) ------------------------------------------
@@ -530,6 +565,30 @@ def fixture_v2():
                                bytes([0, 176, 255, 255])], True))
     c.fx = [("fire", "testfire")]
     c.version = VERSION_2
+    return c
+
+
+def fixture_v3():
+    """The v2 fixture as v3: "testcar" gains ped_frontseat, ped_backseat,
+    door_lf_dummy and door_rf_dummy; no other model has people points; and
+    the cache one weapon, "testgun" (1 part, 3 vertices, textured). Every
+    float is as stored in f32."""
+    c = fixture_v2()
+    f32 = lambda *v: tuple(struct.unpack("<f", struct.pack("<f", x))[0] for x in v)
+    c.models["testcar.g3m"].people_points = [("ped_frontseat", f32(0.40, 0.07, -0.26)),
+                                             ("ped_backseat", f32(0.40, -0.90, -0.26)),
+                                             ("door_lf_dummy", f32(-1.00, 1.02, -0.29)),
+                                             ("door_rf_dummy", f32(1.00, 1.02, -0.29))]
+    up = (0.0, 0.0, 1.0)
+    tri = [(0.0, 0.0, 0.0) + up + (0.0, 0.0) + (255, 255, 255, 255),
+           (0.0, 0.5, 0.0) + up + (1.0, 0.0) + (255, 255, 255, 255),
+           (0.0, 0.0, 0.25) + up + (0.0, 1.0) + (255, 255, 255, 255)]
+    gun = Model((0.0, 0.0, 0.0), (0.0, 0.5, 0.25), [], "", 1.0, [],
+                [Part("testgun_l0", (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0), tri,
+                      [0, 1, 2], [SubMesh(0, 3, 0, 0, 0, (255, 255, 255, 255))])])
+    c.models["weapon_testgun.g3m"] = gun
+    c.weapons = [("testgun", "weapon_testgun.g3m")]
+    c.version = VERSION_3
     return c
 
 

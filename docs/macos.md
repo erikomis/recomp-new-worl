@@ -1156,6 +1156,17 @@ their sprites. Nothing from GTA III is in this repository or its builds.
   disc of the project's owner; another image that lacks the files it reads
   (`data/default.ide`, `models/gta3.img`...) stops with one line and leaves no
   folder. **Never distribute the converted folder**: it is GTA III's art.
+- **People stage 2 needs the cars cache converted again (v3), and the peds
+  cache too.** The v3 cars cache adds, per car, the seat points
+  (`ped_frontseat`, `ped_backseat`) and the door hinge points
+  (`door_lf_dummy`, `door_rf_dummy`, `door_lr_dummy`, `door_rr_dummy`), and the
+  GTA III weapons (`models/Generic/weapons.dff`: colt45, uzi, ak47, ... one
+  rigid model each, `weapon_<name>.g3m`); the game still reads v1 and v2
+  caches, with one log line asking you to convert again for doors, seats and
+  weapons. Run `tools/gta3_xbox_cars.py convert` and
+  `tools/gta3_xbox_peds.py convert` again: the peds converter now also keeps
+  the clips listed in `tools/gta3_xbox/pedclips.txt` (doors, seats, falls,
+  combat), and stops by name if the disc's `ped.ifp` lacks one.
 - **Options.** `[game] cars3d=gta3|boxes` (default `gta3`) and `cars3d_dir`
   (default: `gta3-cars` beside the binary) in `gta2-macos.ini`; F10's "3D
   cars" item (GTA2 only) switches "GTA III models" and "Boxes" and saves the

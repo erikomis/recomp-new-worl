@@ -2,7 +2,7 @@
  * folder written by `python3 -I tools/gta3_xbox_cars.py fixture <dir>`; the
  * damaged copies are made beside it (<dir>.t1, <dir>.t2 ...). argv[2] is the
  * shipped table, argv[3] the GTA III car names it is checked against, argv[4] a v2 fixture
- * (`fixture-v2 <dir>`). Run
+ * (`fixture-v2 <dir>`), argv[5] a v3 fixture (`fixture-v3 <dir>`). Run
  * under ASan and LeakSanitizer by CMake. */
 #include "gta2_cars3d.h"
 
@@ -100,6 +100,104 @@ static void test_open_fixture_v2(const char *dir)
         CHECK(m->has_engine && NEAR(m->engine[1], 1.5f) && NEAR(m->engine[2], 0.75f));
         CHECK(m->has_exhaust && NEAR(m->exhaust[0], -0.5f) && NEAR(m->exhaust[1], -2.0f) && NEAR(m->exhaust[2], 0.25f));
     }
+    g3c_close(&c);
+}
+
+/* v3: the seats, the door hinges and the weapon, as `fixture-v3` writes them. */
+static void test_open_fixture_v3(const char *dir)
+{
+    g3c_cache_t c;
+    char why[256];
+    const g3c_model_t *m, *w;
+    int rc = g3c_open(&c, dir, why, sizeof why);
+    CHECK(rc == 0);
+    if (rc) { printf("  why: %s\n", why); return; }
+    CHECK(c.version == 3);
+    m = g3c_model(&c, "testcar");
+    CHECK(m != NULL && m->role == G3C_ROLE_CAR);
+    if (m) {
+        CHECK(m->nparts == 3 && m->has_engine && m->has_frontseat && m->has_backseat);
+        CHECK(NEAR(m->frontseat[0], 0.40f) && NEAR(m->frontseat[1], 0.07f) && NEAR(m->frontseat[2], -0.26f));
+        CHECK(NEAR(m->backseat[0], 0.40f) && NEAR(m->backseat[1], -0.90f) && NEAR(m->backseat[2], -0.26f));
+        CHECK(m->door_mask == ((1u << G3C_DOOR_LF) | (1u << G3C_DOOR_RF)));
+        CHECK(NEAR(m->door[G3C_DOOR_LF][0], -1.00f) && NEAR(m->door[G3C_DOOR_LF][1], 1.02f) && NEAR(m->door[G3C_DOOR_LF][2], -0.29f));
+        CHECK(NEAR(m->door[G3C_DOOR_RF][0], 1.00f) && NEAR(m->door[G3C_DOOR_RF][1], 1.02f) && NEAR(m->door[G3C_DOOR_RF][2], -0.29f));
+        CHECK(!strcmp(m->parts[1].name, "bonnet_hi_ok") && m->parts[1].pair == 2);     /* the parts after the block */
+    }
+    m = g3c_model(&c, "testwheel");
+    CHECK(m != NULL && m->role == G3C_ROLE_WHEEL && !m->has_frontseat && !m->has_backseat && m->door_mask == 0);
+    w = g3c_weapon(&c, "testgun");
+    CHECK(w != NULL && w->role == G3C_ROLE_WEAPON && w->nparts == 1 && w->parts[0].nverts == 3);
+    CHECK(w && w->parts[0].subs[0].tex < c.ntextures && w->nwheels == 0 && !w->has_engine && w->door_mask == 0);
+    CHECK(g3c_weapon(&c, "testcar") == NULL && g3c_weapon(&c, "testwheel") == NULL && g3c_weapon(&c, "nope") == NULL);
+    CHECK(g3c_model(&c, "testgun") == NULL);                       /* a weapon is not a car or a wheel */
+    g3c_close(&c);
+}
+
+/* v3 points the model lacks, and names it does not know. */
+static void test_v3_missing_points(const char *dir)
+{
+    char d[1024], a[1100], b[1100];
+    g3c_cache_t c;
+    char why[256];
+    const g3c_model_t *m;
+    unsigned char *buf;
+    long n, people = 376;                                          /* where the fixture's people block starts */
+    FILE *f;
+    snprintf(d, sizeof d, "%s.m1", dir);
+    mkdir(d, 0777);
+    {
+        const char *files[] = { "index.txt", "textures.bin", "testcar.g3m", "testwheel.g3m", "weapon_testgun.g3m" };
+        const char *save = fix;
+        size_t i;
+        fix = dir;
+        for (i = 0; i < 5; i++) copy_file(d, files[i], -1, -1, 0);
+        fix = save;
+    }
+    snprintf(a, sizeof a, "%s/testcar.g3m", dir);
+    snprintf(b, sizeof b, "%s/testcar.g3m", d);
+    f = fopen(a, "rb");
+    if (!f) { printf("FAIL cannot read %s\n", a); exit(1); }
+    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+    buf = malloc((size_t)n);
+    if (fread(buf, 1, (size_t)n, f) != (size_t)n) exit(1);
+    fclose(f);
+    f = fopen(b, "wb");
+    {
+        unsigned two = 2;
+        fwrite(buf, 1, (size_t)people, f);                         /* up to the people count */
+        fwrite(&two, 4, 1, f);
+        fwrite(buf + people + 4, 1, 36, f);                        /* ped_frontseat */
+        memcpy(buf + people + 4 + 36, "ped_unknown\0", 12);       /* the second: a name the reader skips */
+        fwrite(buf + people + 4 + 36, 1, 36, f);
+        fwrite(buf + people + 4 + 4 * 36, 1, (size_t)(n - (people + 4 + 4 * 36)), f);
+    }
+    fclose(f);
+    free(buf);
+    CHECK(g3c_open(&c, d, why, sizeof why) == 0);
+    m = g3c_model(&c, "testcar");
+    CHECK(m != NULL && m->has_frontseat && !m->has_backseat && m->door_mask == 0 && m->nparts == 3);
+    g3c_close(&c);
+}
+
+/* The v2 fixture has none of v3's flags, and the roles are right. */
+static void test_v2_has_no_people(const char *dir)
+{
+    g3c_cache_t c;
+    char why[256];
+    const g3c_model_t *m;
+    uint32_t i;
+    CHECK(g3c_open(&c, dir, why, sizeof why) == 0);
+    for (i = 0; i < c.nmodels; i++) {
+        m = &c.models[i];
+        CHECK(!m->has_frontseat && !m->has_backseat && m->door_mask == 0);
+        CHECK(m->role == G3C_ROLE_CAR || m->role == G3C_ROLE_WHEEL);
+    }
+    m = g3c_model(&c, "testcar");
+    CHECK(m && m->role == G3C_ROLE_CAR);
+    m = g3c_model(&c, "testwheel");
+    CHECK(m && m->role == G3C_ROLE_WHEEL);
+    CHECK(g3c_weapon(&c, "testcar") == NULL);
     g3c_close(&c);
 }
 
@@ -339,7 +437,7 @@ static void test_open_bad_version(void)
     make_copy(dir, NULL, -1);
     snprintf(p, sizeof p, "%s/index.txt", dir);
     f = fopen(p, "w");
-    fprintf(f, "g3cars 3 %064d\ncar testcar testcar.g3m\n", 0);
+    fprintf(f, "g3cars 4 %064d\ncar testcar testcar.g3m\n", 0);
     fclose(f);
     CHECK(g3c_open(&c, dir, why, sizeof why) == -1);
     CHECK(strstr(why, "index.txt") != NULL);
@@ -357,6 +455,42 @@ static void test_open_bad_version(void)
     fclose(f);
     CHECK(g3c_open(&c, dir, why, sizeof why) == -1);
     CHECK(strstr(why, "ghost.g3m") != NULL);
+}
+
+/* v3: a v3 model under a v2 index, a weapon line in a v2 index, a truncated
+ * people block: each -1 naming the file, and an empty cache. */
+static void test_open_bad_v3(const char *v3, const char *v2)
+{
+    char dir[1024], p[1100], why[256];
+    g3c_cache_t c;
+    FILE *f;
+    const char *files[] = { "index.txt", "textures.bin", "testcar.g3m", "testwheel.g3m", "weapon_testgun.g3m" };
+    const char *save = fix;
+    size_t i;
+    snprintf(dir, sizeof dir, "%s.b1", v3);
+    mkdir(dir, 0777);
+    fix = v3;
+    for (i = 0; i < 5; i++) copy_file(dir, files[i], !strcmp(files[i], "testcar.g3m") ? 376 + 4 + 36 + 5 : -1, -1, 0);
+    CHECK(g3c_open(&c, dir, why, sizeof why) == -1);               /* the cut inside the people block */
+    CHECK(strstr(why, "testcar.g3m") != NULL && strstr(why, "truncated") != NULL);
+    CHECK(c.nmodels == 0 && c.models == NULL && c.textures == NULL && c.version == 0);
+    /* a v3 model under a v2 index (the v2 fixture's index, and its fx texture, with the v3 model) */
+    fix = v2;
+    for (i = 0; i < 4; i++) copy_file(dir, files[i], -1, -1, 0);
+    fix = v3;
+    copy_file(dir, "testcar.g3m", -1, -1, 0);
+    CHECK(g3c_open(&c, dir, why, sizeof why) == -1);
+    CHECK(strstr(why, "testcar.g3m") != NULL && c.nmodels == 0 && c.models == NULL);
+    /* a weapon line in a v2 index */
+    fix = v2;
+    copy_file(dir, "testcar.g3m", -1, -1, 0);
+    snprintf(p, sizeof p, "%s/index.txt", dir);
+    f = fopen(p, "a");
+    fprintf(f, "weapon testgun weapon_testgun.g3m\n");
+    fclose(f);
+    CHECK(g3c_open(&c, dir, why, sizeof why) == -1);
+    CHECK(strstr(why, "index.txt") != NULL && c.nmodels == 0 && c.models == NULL);
+    fix = save;
 }
 
 static void test_table_parse(void)
@@ -544,6 +678,9 @@ int main(int argc, char **argv)
     fix = argv[1];
     test_open_fixture();
     if (argc > 4) test_open_fixture_v2(argv[4]);
+    if (argc > 4) test_v2_has_no_people(argv[4]);
+    if (argc > 5) { test_open_fixture_v3(argv[5]); test_v3_missing_points(argv[5]); }
+    if (argc > 5) test_open_bad_v3(argv[5], argv[4]);
     test_state_from_fields();
     test_dent_and_emit(); test_retry_latch();
     test_part_drawn(argc > 4 ? argv[4] : NULL);

@@ -19,7 +19,9 @@ What is read from the disc:
   models/gta3.img     <model>.dff and <txd>.txd of each ped; player.dff
                       and player.txd.
   anim/ped.ifp        the clips named by config/gta3-ped-animgroups.txt for
-                      the groups the converted peds use.
+                      the groups the converted peds use, then those listed in
+                      tools/gta3_xbox/pedclips.txt (doors, seats, falls,
+                      combat); a name the file lacks fails by name.
 
 A ped's skeleton is its 16 HAnim frames in HAnim (depth first) order. The
 skinned body is the atomic holding a Skin PLG: its vertices stay in the
@@ -41,6 +43,7 @@ from gta3_xbox_cars import Textures, mat_mul, read_dict, sha256_file, vertex_nor
 PROG = "gta3_xbox_peds"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GROUPS_FILE = os.path.join(ROOT, "config", "gta3-ped-animgroups.txt")
+PEDCLIPS_FILE = os.path.join(ROOT, "tools", "gta3_xbox", "pedclips.txt")
 CACHE_FILE = re.compile(r"^(index\.txt|textures\.bin|anims\.bin|[^/]+\.g3p)$")
 SLOTS = ("walk", "run", "sprint", "idle")
 
@@ -88,6 +91,40 @@ def read_animgroups(text, name="gta3-ped-animgroups.txt"):
         except ValueError as e:
             raise ValueError("%s line %d: %r: %s" % (name, n, raw.strip(), e)) from None
         out[words[0].lower()] = slots
+    return out
+
+
+def read_pedclips(text, name="pedclips.txt"):
+    """The extra clip names, in file order: one a line, `#` comments, no
+    repeats (case-insensitive)."""
+    out, seen = [], set()
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if len(line.split()) != 1:
+            raise ValueError("%s line %d: %r: one clip name a line" % (name, n, raw.strip()))
+        if line.lower() in seen:
+            raise ValueError("%s line %d: %r: a clip named twice" % (name, n, raw.strip()))
+        seen.add(line.lower())
+        out.append(line)
+    return out
+
+
+def wanted_clips(groups, used_groups, extra):
+    """The clips to convert: the used groups' SLOTS clips in order, then the
+    extra ones in order, each once (case-insensitive)."""
+    out, seen = [], set()
+    for g in list(used_groups):
+        for slot in SLOTS:
+            n = groups[g][slot]
+            if n.lower() not in seen:
+                seen.add(n.lower())
+                out.append(n)
+    for n in extra:
+        if n.lower() not in seen:
+            seen.add(n.lower())
+            out.append(n)
     return out
 
 
@@ -280,17 +317,15 @@ def convert_into(iso, folder):
                     used_groups.append(ped["group"])
         finally:
             writer.close()
-        wanted = []
-        for g in used_groups:
-            for slot in SLOTS:
-                if groups[g][slot].lower() not in [w.lower() for w in wanted]:
-                    wanted.append(groups[g][slot])
+        extra = read_pedclips(open(PEDCLIPS_FILE, encoding="latin-1").read())
+        wanted = wanted_clips(groups, used_groups, extra)
         anims = convert_anims(ifp.read_anpk(disc.read("anim/ped.ifp")), wanted, bone_names)
         cache.write_anims(os.path.join(folder, "anims.bin"), anims)
         cache.write_peds_index(os.path.join(folder, "index.txt"), sha, done)
 
     lines = ["converted %d peds, %d anims, %d textures; skipped: %s"
-             % (len(done), len(anims), writer.count, ", ".join(skipped) or "none")]
+             % (len(done), len(anims), writer.count, ", ".join(skipped) or "none"),
+             "clips: %d (groups %d, pedclips.txt %d)" % (len(anims), len(used_groups), len(extra))]
     if textures.missing:
         by_model = {}
         for model, name in textures.missing:

@@ -19,6 +19,7 @@ import gta3_xbox_peds as peds  # noqa: E402
 
 TOOL = ROOT / "tools" / "gta3_xbox_peds.py"
 GROUPS = ROOT / "config" / "gta3-ped-animgroups.txt"
+PEDCLIPS = ROOT / "tools" / "gta3_xbox" / "pedclips.txt"
 
 
 def run_tool(*args):
@@ -116,6 +117,29 @@ class Synthetic(unittest.TestCase):
             if line:
                 self.assertEqual(len(line.split()), 5, line)
 
+    def test_pedclips_file(self):
+        clips = peds.read_pedclips(PEDCLIPS.read_text())
+        have = {c.lower() for c in clips}
+        for n in ("CAR_shuffle_RHS", "CAR_sit", "CAR_sitp", "handsCOWER", "Getup", "Getup_front", "FIGHTppunch",
+                  "FIGHTpunch"):
+            self.assertIn(n.lower(), have)
+        self.assertEqual(len(have), len(clips))
+        self.assertEqual(clips[0], "CAR_open_LHS")
+
+    def test_pedclips_errors(self):
+        with self.assertRaisesRegex(ValueError, "line 2"):
+            peds.read_pedclips("a\nA\n")
+        with self.assertRaisesRegex(ValueError, "line 2"):
+            peds.read_pedclips("# c\na b\n")
+        self.assertEqual(peds.read_pedclips("# x\n\nCAR_sit  # y\nb\n"), ["CAR_sit", "b"])
+
+    def test_wanted_clips(self):
+        groups = {"man": {"walk": "walk_civi", "run": "run_civi", "sprint": "sprint_civi", "idle": "idle_stance"},
+                  "fatman": {"walk": "walk_fat", "run": "run_civi", "sprint": "sprint_civi", "idle": "idle_stance"}}
+        self.assertEqual(peds.wanted_clips(groups, ["man", "fatman"], ["CAR_sit", "sprint_civi", "car_sit"]),
+                         ["walk_civi", "run_civi", "sprint_civi", "idle_stance", "walk_fat", "CAR_sit"])
+        self.assertEqual(peds.wanted_clips(groups, [], ["b", "a"]), ["b", "a"])
+
 
 GATE = unittest.skipUnless(os.environ.get("GTA3_XBOX_ISO"),
                            "GTA3_XBOX_ISO not set (the user's own GTA III Xbox disc image)")
@@ -150,6 +174,11 @@ class Real(unittest.TestCase):
         names = {a.name.lower() for a in c.anims}
         for n in ("walk_civi", "run_civi", "idle_stance"):
             self.assertIn(n, names)
+        for n in peds.read_pedclips(PEDCLIPS.read_text()):
+            self.assertIn(n.lower(), names)
+        self.assertRegex(self.proc.stdout, r"\nclips: \d+ \(groups \d+, pedclips.txt \d+\)\n")
+        print("\n" + self.proc.stdout + "anims.bin: %d bytes" % (self.out / "anims.bin").stat().st_size,
+              file=sys.stderr)
         size = sum(f.stat().st_size for f in self.out.iterdir())
         self.assertLess(size, 8 * 1024 * 1024)
 

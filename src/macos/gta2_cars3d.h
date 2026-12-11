@@ -1,5 +1,5 @@
 /* GTA III car models for GTA2's 3D view: the loader of the cars cache (formats
- * v1 and v2, written by tools/gta3_xbox_cars.py from the user's own GTA III Xbox
+ * v1, v2 and v3, written by tools/gta3_xbox_cars.py from the user's own GTA III Xbox
  * disc; the byte layout is in tools/gta3_xbox/cache.py), the table that maps a
  * GTA2 car to a GTA III model, and the per-car maths (fit, colour, wheels).
  * Pure C: no game data here, no drawing. The reader checks every count and
@@ -18,6 +18,11 @@
 #define G3C_MAX_WHEEL_POINTS 16     /* wheel_* points kept per model */
 #define G3C_FX_ROLES 4              /* smoke, fire, explosion, flame */
 #define G3C_MAX_FX_TEX 8            /* textures kept per role */
+
+/* The doors a car's people points name (v3: door_lf_dummy ... door_rr_dummy). */
+enum { G3C_DOOR_LF, G3C_DOOR_RF, G3C_DOOR_LR, G3C_DOOR_RR, G3C_DOORS };
+/* What the index lists a model as: a car, a wheel or (v3) a weapon. */
+enum { G3C_ROLE_CAR, G3C_ROLE_WHEEL, G3C_ROLE_WEAPON };
 
 typedef struct {
     float pos[3], nrm[3], uv[2];
@@ -61,18 +66,23 @@ typedef struct {
     float headlights[3], taillights[3]; /* as given: one side; GTA III mirrors them across x */
     int has_engine, has_exhaust;    /* v2: the "engine" and "exhaust" points */
     float engine[3], exhaust[3];
+    uint8_t role;                   /* G3C_ROLE_*: from the index line that lists the model */
+    int has_frontseat, has_backseat;    /* v3: the "ped_frontseat" and "ped_backseat" points */
+    float frontseat[3], backseat[3];
+    uint32_t door_mask;             /* v3: bit 1u << G3C_DOOR_* for each hinge point the model has */
+    float door[G3C_DOORS][3];       /* the hinge points (door_*_dummy), model space */
     uint32_t nparts;
     g3c_part_t *parts;
 } g3c_model_t;
 
 typedef struct {
     char sha256[65];                /* the disc image's, from index.txt */
-    uint32_t nmodels;               /* cars first, then wheels, in index order */
+    uint32_t nmodels;               /* cars, wheels, then (v3) weapons, in index order */
     g3c_model_t *models;
     uint32_t ntextures;
     g3c_texture_t *textures;
     uint8_t *tex_blob;              /* textures.bin as read; textures[].data points in */
-    uint32_t version;               /* 1 or 2: the index's */
+    uint32_t version;               /* 1, 2 or 3: the index's */
     uint32_t fx_tex[G3C_FX_ROLES][G3C_MAX_FX_TEX];  /* v2: per role (smoke, fire, explosion, flame), texture indices in phase order */
     uint32_t nfx_tex[G3C_FX_ROLES];
 } g3c_cache_t;
@@ -81,7 +91,8 @@ typedef struct {
  * or whylen 0). On -1 *c is empty and nothing is left allocated. */
 int g3c_open(g3c_cache_t *c, const char *dir, char *why, size_t whylen);
 void g3c_close(g3c_cache_t *c);                     /* frees everything; safe twice */
-const g3c_model_t *g3c_model(const g3c_cache_t *c, const char *name);   /* NULL if absent */
+const g3c_model_t *g3c_model(const g3c_cache_t *c, const char *name);   /* a car or wheel; NULL if absent or a weapon */
+const g3c_model_t *g3c_weapon(const g3c_cache_t *c, const char *name);  /* NULL unless the role is weapon */
 
 /* The table: one entry per line,
  * "<gta2-key> <gta3name|none> [scale=<f>] [flip] [burnt]", '#' starts a comment. */
