@@ -1,0 +1,467 @@
+/* GTA III sky for GTA2's 3D view: the sky cache loader, the time cycle mix and
+ * the clock. See gta2_sky.h; the cache format is documented in
+ * tools/gta3_xbox/cache.py (g3sky), whose readers this mirrors check for check.
+ * All fields are little-endian and unpadded, so they are read with memcpy. */
+#include "gta2_sky.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "gta2_view3d_peds.h"       /* V3D_PED_BLOCKS_PER_UNIT */
+
+static void fail(char *why, size_t n, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void fail(char *why, size_t n, const char *fmt, ...)
+{
+    va_list ap;
+    if (!why || !n) return;
+    va_start(ap, fmt);
+    vsnprintf(why, n, fmt, ap);
+    va_end(ap);
+}
+
+static int read_whole(const char *dir, const char *file, uint8_t **buf, size_t *len, char *why, size_t wn)
+{
+    char path[4096];
+    FILE *f;
+    long sz;
+    uint8_t *b;
+    if (snprintf(path, sizeof path, "%s/%s", dir, file) >= (int)sizeof path) {
+        fail(why, wn, "%s: path too long", file);
+        return -1;
+    }
+    f = fopen(path, "rb");
+    if (!f) {
+        fail(why, wn, "%s: cannot open (%s)", file, strerror(errno));
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_END) || (sz = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
+        fail(why, wn, "%s: cannot size it", file);
+        fclose(f);
+        return -1;
+    }
+    b = malloc((size_t)sz ? (size_t)sz : 1);
+    if (!b) {
+        fail(why, wn, "%s: out of memory for %ld bytes", file, sz);
+        fclose(f);
+        return -1;
+    }
+    if (fread(b, 1, (size_t)sz, f) != (size_t)sz) {
+        fail(why, wn, "%s: read error", file);
+        free(b);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    *buf = b;
+    *len = (size_t)sz;
+    return 0;
+}
+
+static uint32_t u32at(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static float f32at(const uint8_t *p) { float v; memcpy(&v, p, 4); return v; }
+
+/* a NUL-terminated name in a field of n bytes, copied; -1 when there is no NUL */
+static int name_at(char *dst, const uint8_t *p, size_t n)
+{
+    if (!memchr(p, 0, n)) return -1;
+    memcpy(dst, p, n);
+    return 0;
+}
+
+/* ---- index.txt ------------------------------------------------------------ */
+
+static int parse_index(const char *dir, char sha[65], char *why, size_t wn)
+{
+    static const char *const want[3] = { "timecyc timecyc.bin", "lights lights.bin", "rain rain.txt" };
+    uint8_t *buf;
+    size_t len, pos = 0;
+    int i;
+    if (read_whole(dir, "index.txt", &buf, &len, why, wn)) return -1;
+    if (len > 4096 || memchr(buf, 0, len)) {
+        fail(why, wn, "index.txt: %s", len > 4096 ? "too large" : "holds a NUL byte");
+        goto bad;
+    }
+    if (len && buf[len - 1] == '\n') len--;
+    for (i = 0; i < 4; i++) {
+        size_t end = pos, ll;
+        char tmp[256];
+        if (pos > len) {
+            fail(why, wn, "index.txt: a cut cache (fewer than 4 lines)");
+            goto bad;
+        }
+        while (end < len && buf[end] != '\n') end++;
+        ll = end - pos;
+        if (ll >= sizeof tmp) {
+            fail(why, wn, "index.txt line %d: too long", i + 1);
+            goto bad;
+        }
+        memcpy(tmp, buf + pos, ll);
+        tmp[ll] = 0;
+        if (i == 0) {
+            if (strncmp(tmp, "g3sky 1 ", 8) || strlen(tmp + 8) != 64 || strchr(tmp + 8, ' ')) {
+                fail(why, wn, "index.txt: first line is not 'g3sky 1 <sha256>' (an old, new or foreign cache?)");
+                goto bad;
+            }
+            memcpy(sha, tmp + 8, 65);
+        } else if (strcmp(tmp, want[i - 1])) {
+            fail(why, wn, "index.txt line %d: not '%s' (a cut cache?)", i + 1, want[i - 1]);
+            goto bad;
+        }
+        pos = end + 1;
+    }
+    if (pos <= len) {
+        fail(why, wn, "index.txt: lines past the rain file");
+        goto bad;
+    }
+    free(buf);
+    return 0;
+bad:
+    free(buf);
+    return -1;
+}
+
+/* ---- timecyc.bin ---------------------------------------------------------- */
+
+static int load_timecyc(g3s_cache_t *c, const char *dir, char *why, size_t wn)
+{
+    uint8_t *buf;
+    size_t len;
+    uint32_t w, h, k;
+    if (read_whole(dir, "timecyc.bin", &buf, &len, why, wn)) return -1;
+    if (len < 20) {
+        fail(why, wn, "timecyc.bin: truncated: 20 bytes wanted at offset 0, %zu there", len);
+        goto bad;
+    }
+    if (memcmp(buf, "G3TC", 4) || u32at(buf + 4) != 1 || u32at(buf + 8) != G3S_WEATHERS
+        || u32at(buf + 12) != G3S_HOURS || u32at(buf + 16) != G3S_COLS) {
+        fail(why, wn, "timecyc.bin: not a v1 4x24x40 time cycle");
+        goto bad;
+    }
+    if (len != 20 + sizeof c->rows) {
+        fail(why, wn, "timecyc.bin: %s (%zu bytes, %zu wanted)", len < 20 + sizeof c->rows ? "truncated" : "bytes past the end",
+             len, 20 + sizeof c->rows);
+        goto bad;
+    }
+    for (w = 0; w < G3S_WEATHERS; w++)
+        for (h = 0; h < G3S_HOURS; h++)
+            for (k = 0; k < G3S_COLS; k++) {
+                float v = f32at(buf + 20 + 4 * ((w * G3S_HOURS + h) * G3S_COLS + k));
+                if (!isfinite(v)) {
+                    fail(why, wn, "timecyc.bin: weather %u hour %u column %u is not finite", w, h, k);
+                    goto bad;
+                }
+                c->rows[w][h].c[k] = v;
+            }
+    free(buf);
+    return 0;
+bad:
+    free(buf);
+    return -1;
+}
+
+/* ---- lights.bin ----------------------------------------------------------- */
+
+#define LIGHT_SIZE 116
+
+typedef struct { g3s_light_t l; uint32_t order; } keyed_t;
+
+static int cmp_keyed(const void *a, const void *b)
+{
+    const keyed_t *x = a, *y = b;
+    int d = strcmp(x->l.model, y->l.model);
+    if (d) return d;
+    return x->order > y->order ? 1 : x->order < y->order ? -1 : 0;
+}
+
+static int load_lights(g3s_cache_t *c, const char *dir, char *why, size_t wn)
+{
+    uint8_t *buf;
+    size_t len;
+    uint32_t i, count, nm = 0;
+    keyed_t *tmp = NULL;
+    if (read_whole(dir, "lights.bin", &buf, &len, why, wn)) return -1;
+    if (len < 12) {
+        fail(why, wn, "lights.bin: truncated: 12 bytes wanted at offset 0, %zu there", len);
+        goto bad;
+    }
+    if (memcmp(buf, "G3LT", 4) || u32at(buf + 4) != 1) {
+        fail(why, wn, "lights.bin: not a v1 light file");
+        goto bad;
+    }
+    count = u32at(buf + 8);
+    if ((uint64_t)count * LIGHT_SIZE != len - 12) {
+        fail(why, wn, "lights.bin: %s (%u lights of %d bytes, %zu bytes after the header)",
+             (uint64_t)count * LIGHT_SIZE > len - 12 ? "truncated" : "bytes past the end", count, LIGHT_SIZE, len - 12);
+        goto bad;
+    }
+    tmp = calloc(count ? count : 1, sizeof *tmp);
+    c->lights = calloc(count ? count : 1, sizeof *c->lights);
+    c->models = calloc(count ? count : 1, sizeof *c->models);
+    if (!tmp || !c->lights || !c->models) {
+        fail(why, wn, "lights.bin: out of memory");
+        goto bad;
+    }
+    for (i = 0; i < count; i++) {
+        const uint8_t *p = buf + 12 + (size_t)i * LIGHT_SIZE;
+        g3s_light_t *l = &tmp[i].l;
+        tmp[i].order = i;
+        if (name_at(l->model, p, 24) || name_at(l->corona, p + 40, 24) || name_at(l->shadow, p + 64, 24)) {
+            fail(why, wn, "lights.bin: light %u has a name that is not NUL-terminated", i);
+            goto bad;
+        }
+        l->pos[0] = f32at(p + 24), l->pos[1] = f32at(p + 28), l->pos[2] = f32at(p + 32);
+        memcpy(l->rgba, p + 36, 4);
+        l->corona_far = f32at(p + 88), l->range = f32at(p + 92), l->corona_size = f32at(p + 96);
+        l->shadow_size = f32at(p + 100);
+        l->shadow_intensity = u32at(p + 104), l->flash = u32at(p + 108), l->flags = u32at(p + 112);
+        if (!l->model[0] || !isfinite(l->pos[0]) || !isfinite(l->pos[1]) || !isfinite(l->pos[2])
+            || !isfinite(l->corona_far) || !isfinite(l->range) || !isfinite(l->corona_size) || !isfinite(l->shadow_size)) {
+            fail(why, wn, "lights.bin: light %u has no model name or a value that is not finite", i);
+            goto bad;
+        }
+    }
+    qsort(tmp, count, sizeof *tmp, cmp_keyed);          /* a model's lights together, file order within */
+    for (i = 0; i < count; i++) {
+        c->lights[i] = tmp[i].l;
+        if (!nm || strcmp(c->models[nm - 1].name, tmp[i].l.model)) {
+            strcpy(c->models[nm].name, tmp[i].l.model);
+            c->models[nm].first = i;
+            c->models[nm++].count = 0;
+        }
+        c->models[nm - 1].count++;
+    }
+    c->nlights = count;
+    c->nmodels = nm;
+    free(tmp);
+    free(buf);
+    return 0;
+bad:
+    free(tmp);
+    free(buf);
+    free(c->lights);
+    free(c->models);
+    c->lights = NULL;
+    c->models = NULL;
+    return -1;
+}
+
+uint32_t g3s_lights(const g3s_cache_t *c, const char *model, const g3s_light_t **out)
+{
+    uint32_t lo = 0, hi;
+    if (out) *out = NULL;
+    if (!c || !model || !c->nmodels) return 0;
+    hi = c->nmodels;
+    while (lo < hi) {                                   /* the models are sorted by name */
+        uint32_t mid = (lo + hi) / 2;
+        int d = strcmp(c->models[mid].name, model);
+        if (!d) {
+            if (out) *out = c->lights + c->models[mid].first;
+            return c->models[mid].count;
+        }
+        if (d < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+}
+
+/* ---- rain.txt ------------------------------------------------------------- */
+
+static int parse_f(const char *s, float *out)
+{
+    char *e;
+    double v;
+    errno = 0;
+    v = strtod(s, &e);
+    if (e == s || *e || errno || !isfinite(v) || v < 0 || v > 1e9) return -1;
+    *out = (float)v;
+    return 0;
+}
+
+static int load_rain(g3s_cache_t *c, const char *dir, char *why, size_t wn)
+{
+    static const char *const names[G3S_MAX_RAIN] = { "RAINDROP", "RAINDROP_SMALL", "RAIN_SPLASH", "RAIN_SPLASH_BIGGROW",
+                                                    "RAIN_SPLASHUP" };
+    uint8_t *buf;
+    size_t len, pos = 0;
+    int i;
+    if (read_whole(dir, "rain.txt", &buf, &len, why, wn)) return -1;
+    if (len > (1u << 16) || memchr(buf, 0, len)) {
+        fail(why, wn, "rain.txt: %s", len > (1u << 16) ? "too large" : "holds a NUL byte");
+        goto bad;
+    }
+    if (len && buf[len - 1] == '\n') len--;
+    for (i = 0; i < G3S_MAX_RAIN; i++) {
+        size_t end = pos, ll;
+        char tmp[512], *f[8], *q, *t, *save = NULL;
+        int nf = 0, ok;
+        g3s_rain_t *r = &c->rain[i];
+        if (pos > len) {
+            fail(why, wn, "rain.txt: %d lines, %d wanted (a cut cache?)", i, G3S_MAX_RAIN);
+            goto bad;
+        }
+        while (end < len && buf[end] != '\n') end++;
+        ll = end - pos;
+        if (ll >= sizeof tmp) {
+            fail(why, wn, "rain.txt line %d: too long", i + 1);
+            goto bad;
+        }
+        memcpy(tmp, buf + pos, ll);
+        tmp[ll] = 0;
+        pos = end + 1;
+        for (q = tmp;; q++) {
+            if (nf == 8) { nf = 9; break; }
+            f[nf++] = q;
+            q = strchr(q, ' ');
+            if (!q) break;
+            *q = 0;
+        }
+        if (nf != 8 || strcmp(f[0], "particle") || strcmp(f[2], "size") || strcmp(f[4], "life") || strcmp(f[6], "tex")
+            || strcmp(f[1], names[i]) || strlen(f[1]) >= G3S_NAME) {
+            fail(why, wn, "rain.txt line %d: not 'particle %s size <n> life <n> tex <names>'", i + 1, names[i]);
+            goto bad;
+        }
+        strcpy(r->name, f[1]);
+        ok = !parse_f(f[3], &r->size) && !parse_f(f[5], &r->life);
+        r->ntex = 0;
+        if (ok && f[7][0]) {
+            if (f[7][0] == ',' || f[7][strlen(f[7]) - 1] == ',' || strstr(f[7], ",,")) ok = 0;
+            for (t = strtok_r(f[7], ",", &save); ok && t; t = strtok_r(NULL, ",", &save)) {
+                if (r->ntex == G3S_MAX_RAIN_TEX || strlen(t) >= G3S_NAME) ok = 0;
+                else strcpy(r->tex[r->ntex++], t);
+            }
+        }
+        if (!ok) {
+            fail(why, wn, "rain.txt line %d: a bad number or texture list", i + 1);
+            goto bad;
+        }
+    }
+    if (pos <= len) {
+        fail(why, wn, "rain.txt: lines past the %d particles", G3S_MAX_RAIN);
+        goto bad;
+    }
+    c->nrain = G3S_MAX_RAIN;
+    free(buf);
+    return 0;
+bad:
+    free(buf);
+    memset(c->rain, 0, sizeof c->rain);
+    return -1;
+}
+
+/* ---- the cache ------------------------------------------------------------ */
+
+void g3s_close(g3s_cache_t *c)
+{
+    if (!c) return;
+    free(c->lights);
+    free(c->models);
+    g3t_free(&c->tex);
+    memset(c, 0, sizeof *c);
+}
+
+int g3s_open(g3s_cache_t *c, const char *dir, char *why, size_t n)
+{
+    memset(c, 0, sizeof *c);
+    if (why && n) why[0] = 0;
+    if (!dir) {
+        fail(why, n, "no sky cache folder given");
+        return -1;
+    }
+    if (parse_index(dir, c->sha256, why, n) || load_timecyc(c, dir, why, n) || load_lights(c, dir, why, n)
+        || load_rain(c, dir, why, n) || g3t_load(&c->tex, dir, why, n)) {
+        g3s_close(c);
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- the clock and the mix ------------------------------------------------ */
+
+static float wrap_hour(double h)
+{
+    h = fmod(h, 24.0);
+    if (h < 0) h += 24.0;
+    if (!(h < 24.0)) h = 0;
+    return (float)h;
+}
+
+static int clamp_weather(int w) { return w < 0 ? 0 : w >= G3S_WEATHERS ? G3S_WEATHERS - 1 : w; }
+
+void g3s_mix(const g3s_cache_t *c, float hour, int from, int to, float mix, g3s_row_t *out)
+{
+    float h = isfinite(hour) ? wrap_hour(hour) : 0.0f;
+    int h0 = (int)floorf(h), h1 = (h0 + 1) % G3S_HOURS, k;
+    float f = h - (float)h0;
+    int w[2];
+    float v[2][G3S_COLS];
+    int i;
+    w[0] = clamp_weather(from), w[1] = clamp_weather(to);
+    for (i = 0; i < 2; i++)
+        for (k = 0; k < G3S_COLS; k++) {
+            float a = c->rows[w[i]][h0].c[k], b = c->rows[w[i]][h1].c[k];
+            v[i][k] = a + (b - a) * f;
+        }
+    for (k = 0; k < G3S_COLS; k++) out->c[k] = v[0][k] + (v[1][k] - v[0][k]) * mix;
+}
+
+static double luminance(const g3s_row_t *r)
+{
+    double rgb[3];
+    int i;
+    for (i = 0; i < 3; i++) rgb[i] = (double)r->c[G3S_AMB + i] + (double)r->c[G3S_DIR + i];
+    return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+}
+
+float g3s_hour_level(const g3s_cache_t *c, float a)
+{
+    g3s_row_t r;
+    double noon, limit;
+    int m;
+    g3s_mix(c, 12.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    noon = luminance(&r);
+    if (!(a < 1.0f)) return 12.0f;
+    limit = (double)a * noon;
+    for (m = 12 * 60 + 1; m <= 24 * 60; m++) {
+        g3s_mix(c, (float)m / 60.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+        if (luminance(&r) <= limit) return (float)(m % (24 * 60)) / 60.0f;
+    }
+    return 0.0f;
+}
+
+float g3s_hour_run(float start, double game_s)
+{
+    return wrap_hour((double)start + game_s / 60.0);
+}
+
+float g3s_hour_mac(const struct tm *t)
+{
+    return (float)t->tm_hour + (float)t->tm_min / 60.0f + (float)t->tm_sec / 3600.0f;
+}
+
+int g3s_parse_env(const char *s, float *hour, int *weather)
+{
+    static const char *const names[G3S_WEATHERS] = { "sunny", "cloudy", "rain", "fog" };
+    char *e;
+    double h;
+    int w;
+    if (!s || !strspn(s, "0123456789.") || s[strspn(s, "0123456789.")] != ',') return -1;   /* plain decimals only */
+    errno = 0;
+    h = strtod(s, &e);
+    if (e == s || errno || *e != ',' || !isfinite(h) || h < 0 || h > 24) return -1;
+    for (w = 0; w < G3S_WEATHERS; w++)
+        if (!strcmp(e + 1, names[w])) break;
+    if (w == G3S_WEATHERS) return -1;
+    *hour = (float)h;
+    *weather = w;
+    return 0;
+}
+
+void g3s_fog_blocks(const g3s_row_t *r, float out[2])
+{
+    out[0] = r->c[G3S_FOG_ST] * V3D_PED_BLOCKS_PER_UNIT;
+    out[1] = r->c[G3S_FAR_CLP] * V3D_PED_BLOCKS_PER_UNIT;
+}

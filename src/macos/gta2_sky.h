@@ -1,0 +1,93 @@
+/* GTA III sky for GTA2's 3D view: the time cycle, the 2dfx lights and the rain
+ * particles from the sky cache (tools/gta3_xbox_sky.py, g3sky v1; the formats
+ * are documented in tools/gta3_xbox/cache.py), and the clock. Pure C, no GPU.
+ * Colours are in the file's units (0..255); distances are in GTA III units
+ * until g3s_fog_blocks scales them to GTA2 blocks. */
+#ifndef GTA2_SKY_H
+#define GTA2_SKY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "gta2_g3tex.h"
+
+struct tm;
+
+enum { G3S_SUNNY, G3S_CLOUDY, G3S_RAINY, G3S_FOGGY, G3S_WEATHERS };
+#define G3S_HOURS 24
+#define G3S_COLS 40
+
+/* the columns of a row (each colour is 3 floats, red first) */
+enum {
+    G3S_AMB = 0, G3S_DIR = 3, G3S_SKY_TOP = 6, G3S_SKY_BOT = 9, G3S_SUN_CORE = 12, G3S_SUN_CORONA = 15,
+    G3S_SUN_SZ = 18, G3S_SPR_SZ = 19, G3S_SPR_BGHT = 20, G3S_SHDW = 21, G3S_LIGHT_SHD = 22, G3S_TREE_SHD = 23,
+    G3S_FAR_CLP = 24, G3S_FOG_ST = 25, G3S_LIGHT_ON_GROUND = 26, G3S_LOW_CLOUDS = 27, G3S_TOP_CLOUD = 30,
+    G3S_BOTTOM_CLOUD = 33, G3S_WATER = 36
+};
+
+#define G3S_NAME 24
+#define G3S_MAX_RAIN 5
+#define G3S_MAX_RAIN_TEX 6
+
+typedef struct { float c[G3S_COLS]; } g3s_row_t;
+
+/* one 2dfx light, as lights.bin holds it (pos in the model's space) */
+typedef struct {
+    char model[G3S_NAME];
+    float pos[3];
+    uint8_t rgba[4];
+    char corona[G3S_NAME], shadow[G3S_NAME];        /* texture names; "" for none */
+    float corona_far, range, corona_size, shadow_size;
+    uint32_t shadow_intensity, flash, flags;        /* flags: reserved, unread */
+} g3s_light_t;
+
+typedef struct {
+    char name[G3S_NAME];
+    float size, life;                               /* life in ms */
+    char tex[G3S_MAX_RAIN_TEX][G3S_NAME];
+    int ntex;
+} g3s_rain_t;
+
+typedef struct {
+    char name[G3S_NAME];
+    uint32_t first, count;                          /* in lights */
+} g3s_model_lights_t;
+
+typedef struct {
+    char sha256[65];                                /* the disc image's, from index.txt */
+    g3s_row_t rows[G3S_WEATHERS][G3S_HOURS];
+    uint32_t nlights;
+    g3s_light_t *lights;                            /* grouped by model, in file order within a model */
+    uint32_t nmodels;
+    g3s_model_lights_t *models;
+    g3s_rain_t rain[G3S_MAX_RAIN];
+    int nrain;
+    g3t_set_t tex;
+} g3s_cache_t;
+
+/* 0 ok, -1 with the reason in why (why may be NULL or n 0). On -1 *c is empty
+ * and nothing is left allocated. */
+int g3s_open(g3s_cache_t *c, const char *dir, char *why, size_t n);
+void g3s_close(g3s_cache_t *c);                     /* frees everything; safe twice */
+
+/* The lights of a model: their count, *out their first; 0 (and *out NULL) when it has none. */
+uint32_t g3s_lights(const g3s_cache_t *c, const char *model, const g3s_light_t **out);
+
+/* The row at hour (taken modulo 24): row floor(h) and the next one by the
+ * fraction, for weather from and for weather to, those two by mix (0 gives from). */
+void g3s_mix(const g3s_cache_t *c, float hour, int from, int to, float mix, g3s_row_t *out);
+
+/* The first hour in [12, 24], to the minute, at which the luminance
+ * (0.299, 0.587, 0.114) of the sunny Amb + Dir is at most a times its value at 12:00.
+ * 12 when a >= 1; 0 (midnight) when no hour is that dark. */
+float g3s_hour_level(const g3s_cache_t *c, float a);
+/* start + game_s / 60 modulo 24: one game minute per game second, GTA III's rate. */
+float g3s_hour_run(float start, double game_s);
+/* The Mac's local time as an hour. */
+float g3s_hour_mac(const struct tm *t);
+/* "<0..24>,<sunny|cloudy|rain|fog>": 0, or -1 for anything else (outputs untouched). */
+int g3s_parse_env(const char *s, float *hour, int *weather);
+/* FogSt and FarClp of a row in GTA2 blocks. */
+void g3s_fog_blocks(const g3s_row_t *r, float out[2]);
+
+#endif

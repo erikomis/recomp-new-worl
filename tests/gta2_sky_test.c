@@ -1,0 +1,315 @@
+/* GTA III sky for GTA2's 3D view: the sky cache loader, the time cycle mix, the
+ * clock and the fog. argv[1] is a fixture folder written by
+ * `python3 -I tools/gta3_xbox_sky.py fixture <dir>`; damaged copies are made
+ * beside it (<dir>.t1 ...). Run under ASan/UBSan by CMake. */
+#include "gta2_sky.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+#define NEAR(a, b, e) (fabs((double)(a) - (double)(b)) < (e))
+
+static const char *fix;
+static const char *const files[] = { "index.txt", "textures.bin", "timecyc.bin", "lights.bin", "rain.txt" };
+#define NFILES 5
+
+static void copy_file(const char *dir, const char *name, long cut, long patch_at, int patch_val)
+{
+    char a[1024], b[1024];
+    FILE *in, *out;
+    unsigned char *buf;
+    long n;
+    snprintf(a, sizeof a, "%s/%s", fix, name);
+    snprintf(b, sizeof b, "%s/%s", dir, name);
+    in = fopen(a, "rb");
+    out = fopen(b, "wb");
+    if (!in || !out) { printf("FAIL cannot copy %s\n", name); exit(1); }
+    fseek(in, 0, SEEK_END); n = ftell(in); fseek(in, 0, SEEK_SET);
+    buf = malloc((size_t)n + 1);
+    if (fread(buf, 1, (size_t)n, in) != (size_t)n) exit(1);
+    if (patch_at >= 0) buf[patch_at] = (unsigned char)patch_val;
+    fwrite(buf, 1, cut >= 0 && cut < n ? (size_t)cut : (size_t)n, out);
+    free(buf); fclose(in); fclose(out);
+}
+
+/* a copy of the fixture in dir, one file cut or patched; which NULL leaves a whole copy; skip leaves one file out */
+static void make_copy(const char *dir, const char *which, long cut, long patch_at, int patch_val, const char *skip)
+{
+    int i;
+    mkdir(dir, 0777);
+    for (i = 0; i < NFILES; i++) {
+        int me = which && !strcmp(which, files[i]);
+        if (skip && !strcmp(skip, files[i])) continue;
+        copy_file(dir, files[i], me ? cut : -1, me ? patch_at : -1, patch_val);
+    }
+}
+
+static int is_empty(const g3s_cache_t *c)
+{
+    static const g3s_cache_t zero;
+    return !memcmp(c, &zero, sizeof zero);
+}
+
+static g3s_cache_t cache;
+
+/* ---- the loader ----------------------------------------------------------- */
+
+static void test_open_fixture(void)
+{
+    g3s_cache_t c;
+    char why[256];
+    const g3s_light_t *l = NULL;
+    int rc = g3s_open(&c, fix, why, sizeof why);
+    CHECK(rc == 0);
+    if (rc) { printf("  why: %s\n", why); return; }
+    CHECK(strlen(c.sha256) == 64 && c.tex.ntextures == 1 && !strcmp(c.tex.textures[0].name, "corona"));
+    CHECK(c.nlights == 2 && c.nmodels == 1 && c.nrain == 5);
+    CHECK(g3s_lights(&c, "testlamp", &l) == 2 && l);
+    if (l) {
+        CHECK(NEAR(l[0].pos[2], 4.0, 1e-6) && l[0].rgba[0] == 255 && l[0].rgba[1] == 200 && l[0].rgba[2] == 100);
+        CHECK(!strcmp(l[0].corona, "corona") && !l[0].shadow[0] && NEAR(l[0].corona_far, 100.0, 1e-6));
+        CHECK(NEAR(l[0].range, 20.0, 1e-6) && NEAR(l[0].corona_size, 1.0, 1e-6));
+        CHECK(l[0].flash == 0 && l[1].flash == 1 && NEAR(l[1].pos[0], 1.0, 1e-6) && l[1].rgba[1] == 0);
+    }
+    CHECK(g3s_lights(&c, "nolamp", &l) == 0 && l == NULL);
+    CHECK(g3s_lights(&c, NULL, &l) == 0);
+    CHECK(!strcmp(c.rain[0].name, "RAINDROP") && NEAR(c.rain[0].size, 0.5, 1e-6) && NEAR(c.rain[0].life, 1000, 1e-6)
+          && c.rain[0].ntex == 1 && !strcmp(c.rain[0].tex[0], "corona"));
+    CHECK(!strcmp(c.rain[4].name, "RAIN_SPLASHUP") && NEAR(c.rain[4].life, 25, 1e-6));
+    /* the sunny midnight and midday rows, by the fixture's values */
+    CHECK(c.rows[G3S_SUNNY][0].c[G3S_AMB] == 74 && c.rows[G3S_SUNNY][0].c[G3S_DIR + 2] == 105);
+    CHECK(c.rows[G3S_SUNNY][12].c[G3S_AMB] == 85 && c.rows[G3S_SUNNY][12].c[G3S_SKY_TOP + 1] == 200);
+    CHECK(NEAR(c.rows[G3S_SUNNY][12].c[G3S_SPR_BGHT], 0.3, 1e-6));
+    CHECK(c.rows[G3S_SUNNY][12].c[G3S_FAR_CLP] == 2000 && c.rows[G3S_FOGGY][5].c[G3S_FAR_CLP] == 200
+          && c.rows[G3S_FOGGY][5].c[G3S_FOG_ST] == -30);
+    CHECK(c.rows[G3S_SUNNY][12].c[G3S_WATER - 1] == 80 || c.rows[G3S_SUNNY][12].c[G3S_BOTTOM_CLOUD + 2] == 180);
+    g3s_close(&c);
+    CHECK(is_empty(&c));
+    g3s_close(&c);                                      /* twice is safe */
+}
+
+static void test_open_missing(void)
+{
+    g3s_cache_t c;
+    char why[256];
+    char d[1024];
+    int i;
+    CHECK(g3s_open(&c, "/nonexistent/sky-cache", why, sizeof why) == -1 && why[0] && is_empty(&c));
+    CHECK(g3s_open(&c, NULL, why, sizeof why) == -1 && why[0] && is_empty(&c));
+    CHECK(g3s_open(&c, "/nonexistent/sky-cache", NULL, 0) == -1);
+    for (i = 0; i < NFILES; i++) {
+        snprintf(d, sizeof d, "%s.m%d", fix, i);
+        make_copy(d, NULL, -1, -1, 0, files[i]);
+        why[0] = 0;
+        CHECK(g3s_open(&c, d, why, sizeof why) == -1 && why[0] && is_empty(&c));
+        if (!why[0] || strncmp(why, files[i], strlen(files[i]))) printf("  %s: why: %s\n", files[i], why);
+    }
+}
+
+static void test_open_truncated(void)
+{
+    g3s_cache_t c;
+    char why[256];
+    char d[1024];
+    static const struct { const char *file; long cut; } cuts[] = {
+        { "timecyc.bin", 0 }, { "timecyc.bin", 19 }, { "timecyc.bin", 20 }, { "timecyc.bin", 15000 },
+        { "lights.bin", 0 }, { "lights.bin", 11 }, { "lights.bin", 12 }, { "lights.bin", 12 + 116 + 50 },
+        { "textures.bin", 5 }, { "index.txt", 0 }, { "index.txt", 40 }, { "index.txt", 100 },
+        { "rain.txt", 0 }, { "rain.txt", 30 },
+    };
+    size_t i;
+    for (i = 0; i < sizeof cuts / sizeof *cuts; i++) {
+        snprintf(d, sizeof d, "%s.t%zu", fix, i);
+        make_copy(d, cuts[i].file, cuts[i].cut, -1, 0, NULL);
+        why[0] = 0;
+        CHECK(g3s_open(&c, d, why, sizeof why) == -1 && why[0] && is_empty(&c));
+        if (!why[0]) printf("  %s cut at %ld gave no reason\n", cuts[i].file, cuts[i].cut);
+    }
+    /* a too-small why buffer must not overrun (ASan) */
+    snprintf(d, sizeof d, "%s.t0", fix);
+    CHECK(g3s_open(&c, d, why, 4) == -1 && strlen(why) == 3);
+}
+
+static void test_open_bad_version(void)
+{
+    g3s_cache_t c;
+    char why[256];
+    char d[1024];
+    snprintf(d, sizeof d, "%s.v1", fix);
+    make_copy(d, "timecyc.bin", -1, 4, 2, NULL);        /* version 2 */
+    CHECK(g3s_open(&c, d, why, sizeof why) == -1 && why[0] && is_empty(&c));
+    snprintf(d, sizeof d, "%s.v2", fix);
+    make_copy(d, "lights.bin", -1, 4, 9, NULL);
+    CHECK(g3s_open(&c, d, why, sizeof why) == -1 && why[0] && is_empty(&c));
+    snprintf(d, sizeof d, "%s.v3", fix);
+    make_copy(d, "index.txt", -1, 6, '2', NULL);        /* "g3sky 2 ..." */
+    CHECK(g3s_open(&c, d, why, sizeof why) == -1 && strstr(why, "g3sky 1") && is_empty(&c));
+}
+
+static void test_open_bad_magic(void)
+{
+    g3s_cache_t c;
+    char why[256];
+    char d[1024];
+    snprintf(d, sizeof d, "%s.g1", fix);
+    make_copy(d, "timecyc.bin", -1, 0, 'X', NULL);
+    CHECK(g3s_open(&c, d, why, sizeof why) == -1 && why[0] && is_empty(&c));
+    snprintf(d, sizeof d, "%s.g2", fix);
+    make_copy(d, "lights.bin", -1, 1, 'X', NULL);
+    CHECK(g3s_open(&c, d, why, sizeof why) == -1 && why[0] && is_empty(&c));
+    snprintf(d, sizeof d, "%s.g3", fix);
+    make_copy(d, "index.txt", -1, 0, 'X', NULL);
+    CHECK(g3s_open(&c, d, why, sizeof why) == -1 && why[0] && is_empty(&c));
+    snprintf(d, sizeof d, "%s.g4", fix);
+    make_copy(d, NULL, -1, -1, 0, NULL);                  /* a NaN in the first float: not finite */
+    {
+        char p[1100];
+        FILE *f;
+        unsigned char nan4[4] = { 0, 0, 0xc0, 0x7f };
+        snprintf(p, sizeof p, "%s/timecyc.bin", d);
+        f = fopen(p, "r+b");
+        if (f) { fseek(f, 20, SEEK_SET); fwrite(nan4, 1, 4, f); fclose(f); }
+    }
+    CHECK(g3s_open(&c, d, why, sizeof why) == -1 && strstr(why, "finite") && is_empty(&c));
+}
+
+/* ---- the mix -------------------------------------------------------------- */
+
+static void test_mix_noon(void)
+{
+    g3s_row_t r;
+    int k;
+    g3s_mix(&cache, 12.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    CHECK(!memcmp(&r, &cache.rows[G3S_SUNNY][12], sizeof r));
+    g3s_mix(&cache, 12.0f, G3S_SUNNY, G3S_FOGGY, 0.0f, &r);
+    CHECK(!memcmp(&r, &cache.rows[G3S_SUNNY][12], sizeof r));
+    for (k = 0; k < G3S_COLS; k++) CHECK(r.c[k] == cache.rows[G3S_SUNNY][12].c[k]);
+}
+
+static void test_mix_half_hour(void)
+{
+    g3s_row_t r;
+    int k;
+    g3s_mix(&cache, 18.5f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    for (k = 0; k < G3S_COLS; k++)
+        CHECK(NEAR(r.c[k], (cache.rows[G3S_SUNNY][18].c[k] + cache.rows[G3S_SUNNY][19].c[k]) / 2, 1e-4));
+    CHECK(NEAR(r.c[G3S_AMB], (85 + 74) / 2.0, 1e-4));
+}
+
+static void test_mix_wrap(void)
+{
+    g3s_cache_t c;
+    g3s_row_t a, b;
+    memset(&c, 0, sizeof c);
+    c.rows[G3S_SUNNY][23].c[G3S_FAR_CLP] = 100;
+    c.rows[G3S_SUNNY][0].c[G3S_FAR_CLP] = 300;
+    g3s_mix(&c, 23.5f, G3S_SUNNY, G3S_SUNNY, 0.0f, &a);
+    CHECK(NEAR(a.c[G3S_FAR_CLP], 200, 1e-3));
+    g3s_mix(&c, 24.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &a);
+    g3s_mix(&c, 0.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &b);
+    CHECK(!memcmp(&a, &b, sizeof a) && NEAR(a.c[G3S_FAR_CLP], 300, 1e-3));
+    g3s_mix(&c, 48.5f, G3S_SUNNY, G3S_SUNNY, 0.0f, &a);          /* modulo 24 */
+    g3s_mix(&c, 0.5f, G3S_SUNNY, G3S_SUNNY, 0.0f, &b);
+    CHECK(!memcmp(&a, &b, sizeof a));
+    g3s_mix(&c, -0.5f, G3S_SUNNY, G3S_SUNNY, 0.0f, &a);          /* 23.5 */
+    CHECK(NEAR(a.c[G3S_FAR_CLP], 200, 1e-3));
+}
+
+static void test_mix_weather(void)
+{
+    g3s_row_t r;
+    g3s_mix(&cache, 0.0f, G3S_SUNNY, G3S_FOGGY, 0.25f, &r);
+    CHECK(NEAR(r.c[G3S_FAR_CLP], 2000 * 0.75 + 200 * 0.25, 1e-3));
+    CHECK(NEAR(r.c[G3S_FOG_ST], 100 * 0.75 + -30 * 0.25, 1e-3));
+}
+
+static void test_hour_level(void)
+{
+    float h;
+    CHECK(g3s_hour_level(&cache, 1.0f) == 12.0f);
+    CHECK(g3s_hour_level(&cache, 1.2f) == 12.0f);
+    h = g3s_hour_level(&cache, 0.6f);
+    CHECK(NEAR(h, 18.0 + 49.0 / 60.0, 1.0 / 60.0));
+    if (!NEAR(h, 18.0 + 49.0 / 60.0, 1.0 / 60.0)) printf("  got %f\n", h);
+    CHECK(g3s_hour_level(&cache, 0.1f) == 0.0f);
+}
+
+/* ---- the clock, the environment, the fog -------------------------------- */
+
+static void test_hour_run(void)
+{
+    struct tm t;
+    CHECK(NEAR(g3s_hour_run(23.0f, 120.0), 1.0, 1e-5));
+    CHECK(NEAR(g3s_hour_run(0.0f, 0.0), 0.0, 1e-9));
+    CHECK(NEAR(g3s_hour_run(12.0f, 30.0), 12.5, 1e-5));
+    CHECK(g3s_hour_run(5.0f, 24.0 * 60 * 60) == 5.0f);
+    memset(&t, 0, sizeof t);
+    t.tm_hour = 18, t.tm_min = 30, t.tm_sec = 36;
+    CHECK(NEAR(g3s_hour_mac(&t), 18.51, 1e-4));
+}
+
+static void test_env_parse(void)
+{
+    float h = -1;
+    int w = -1;
+    CHECK(g3s_parse_env("19.5,sunny", &h, &w) == 0 && h == 19.5f && w == G3S_SUNNY);
+    CHECK(g3s_parse_env("0,rain", &h, &w) == 0 && h == 0.0f && w == G3S_RAINY);
+    CHECK(g3s_parse_env("6,cloudy", &h, &w) == 0 && w == G3S_CLOUDY);
+    CHECK(g3s_parse_env("24,fog", &h, &w) == 0 && h == 24.0f && w == G3S_FOGGY);
+    h = -1, w = -1;
+    CHECK(g3s_parse_env("25,sunny", &h, &w) == -1);
+    CHECK(g3s_parse_env("12,snow", &h, &w) == -1);
+    CHECK(g3s_parse_env("abc", &h, &w) == -1);
+    CHECK(g3s_parse_env("", &h, &w) == -1);
+    CHECK(g3s_parse_env("-1,sunny", &h, &w) == -1);
+    CHECK(g3s_parse_env("12,sunny,", &h, &w) == -1);
+    CHECK(g3s_parse_env("12 ,sunny", &h, &w) == -1);
+    CHECK(g3s_parse_env("12", &h, &w) == -1);
+    CHECK(g3s_parse_env("nan,sunny", &h, &w) == -1);
+    CHECK(g3s_parse_env(NULL, &h, &w) == -1);
+    CHECK(h == -1 && w == -1);
+}
+
+static void test_fog_blocks(void)
+{
+    g3s_row_t r;
+    float f[2];
+    memset(&r, 0, sizeof r);
+    r.c[G3S_FAR_CLP] = 2000, r.c[G3S_FOG_ST] = -30;
+    g3s_fog_blocks(&r, f);
+    CHECK(NEAR(f[1], 377.6, 1e-2) && NEAR(f[0], -5.664, 1e-3));
+}
+
+int main(int argc, char **argv)
+{
+    char why[256];
+    if (argc < 2) { printf("usage: %s <fixture dir>\n", argv[0]); return 2; }
+    fix = argv[1];
+    test_open_fixture();
+    test_open_missing();
+    test_open_truncated();
+    test_open_bad_version();
+    test_open_bad_magic();
+    if (g3s_open(&cache, fix, why, sizeof why)) {
+        printf("FAIL the fixture does not open: %s\n", why);
+        return 1;
+    }
+    test_mix_noon();
+    test_mix_half_hour();
+    test_mix_wrap();
+    test_mix_weather();
+    test_hour_level();
+    g3s_close(&cache);
+    test_hour_run();
+    test_env_parse();
+    test_fog_blocks();
+    if (failures) { printf("%d failure(s)\n", failures); return 1; }
+    printf("gta2_sky: all tests passed\n");
+    return 0;
+}
