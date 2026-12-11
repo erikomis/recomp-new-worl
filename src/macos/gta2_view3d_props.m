@@ -31,6 +31,16 @@
  *    tiles kept by reason, and every 5 s under GTA2_3D_CHECK=props the props
  *    drawn a frame.
  *
+ * Stage 3, the loose objects (the spec's "No jogo: objetos soltos"): the
+ * sprite pass hands over each sprite of type 4 or 5 with its object's model
+ * (gta2_view3d.m's obj_read); the table's `object` line for that model gives
+ * the GTA III model and its pose (g3o_object_pose, g3o_object_matrix), drawn
+ * alone with the lamps' shaders and light, the sprite's fade cut by an
+ * ordered dither; the traffic light's housing is fitted to the map
+ * (g3o_signal_fit) and its lamp bar's card moved to the model's heads. A
+ * model with no line, or whose model or fit fails, keeps its card; the 5 s
+ * line under GTA2_3D_CHECK=props counts the cards by model.
+ *
  * Resources: the cache, the table, the placement's pool (sized once, at the
  * open) and the models' buffers live while the option is on, opened at start
  * (gta2_main.c) or at the first map after the option turns on, and freed when
@@ -103,6 +113,7 @@ static id<MTLDepthStencilState> g_ds_write, g_ds_test;
 static id<MTLSamplerState> g_smp;
 static id<MTLTexture> g_white;
 static int g_gpu;                                    /* 1 made, -1 could not be */
+static uint32_t g_map_gen = 1;                       /* the placements made (a map anew or changed): the traffic lights' fits follow */
 
 /* GTA2_3D_CHECK=props: the 5 s line's counts. */
 static uint32_t g_rep_t0;
@@ -309,14 +320,17 @@ static int model_make(id<MTLDevice> dev, int mi, int ai) {
     return 0;
 }
 
-/* The light level (0..3) of the ground's lid at an instance's foot: the block whose top the model's base stands on. */
-static int foot_light(const v3d_dmap_t *m, const g3o_inst_t *in) {
-    float x = in->m[3], y = in->m[7], z = in->m[11] + in->m[10] * in->model->bbox_min[2];
+/* The light level (0..3) of the lid a thing stands on at (x, y, z): the block whose top is at z. */
+static int floor_light(const v3d_dmap_t *m, float x, float y, float z) {
     int lv = (int)ceilf(z - 1e-3f) - 1;
-    if (!(x >= 0 && y >= 0 && x < 256 && y < 256) || lv < 0 || lv > 7) return 0;
+    if (!m || !(x >= 0 && y >= 0 && x < 256 && y < 256) || lv < 0 || lv > 7) return 0;
     const uint8_t *b = v3d_block(m, (int)x, (int)y, lv);
     unsigned lid = b ? (unsigned)(b[8] | b[9] << 8) : 0;
     return lid & 0x3FF ? (int)(lid >> 10 & 3) : 0;
+}
+/* ...at an instance's foot: the block whose top the model's base stands on. */
+static int foot_light(const v3d_dmap_t *m, const g3o_inst_t *in) {
+    return floor_light(m, in->m[3], in->m[7], in->m[11] + in->m[10] * in->model->bbox_min[2]);
 }
 
 /* The placement's instances on the GPU, grouped by model and atomic, and their models' buffers. -1 if any cannot be
@@ -391,6 +405,7 @@ static int place(const v3d_dmap_t *m, int anew, uint8_t dirty[V3D_NCHUNK]) {
     else memset(g_skip_old, 0, CELLS);
     const char *st = v3d_style_name();
     double t0 = now_s();
+    g_map_gen++;                                     /* the traffic lights' fits are made again */
     g3o_place_map(&g_p, m, &g_t, st, &g_c);
     double ms = (now_s() - t0) * 1000.0;
     if (instances_make(dev, m) != 0) {
@@ -471,7 +486,7 @@ static void draw_group(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, const g
             if (gm->trans[g->atomic][s] != trans || !sb->count) continue;
             id<MTLTexture> t = sb->tex != G3C_NO_TEXTURE ? texture(dev, sb->tex) : nil;
             od_t d = { { sb->rgba[0] / 255.0f, sb->rgba[1] / 255.0f, sb->rgba[2] / 255.0f, sb->rgba[3] / 255.0f },
-                       { AMBIENT, t ? 1.0f : 0.0f, trans ? 1.0f : 0.0f, 0 } };
+                       { AMBIENT, t ? 1.0f : 0.0f, trans ? 1.0f : 0.0f, 1.0f } };   /* light.w 1: no fade */
             [e setFragmentBytes:&d length:sizeof d atIndex:1];
             [e setFragmentTexture:t ? t : g_white atIndex:0];
             [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sb->count indexType:MTLIndexTypeUInt32
@@ -529,9 +544,160 @@ void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], c
     g_rep_t0 = t, g_rep_frames = g_n_drawn = g_n_far = g_n_draws = 0;
 }
 
+/* ---- the loose objects (stage 3) ----
+ * Each object the sprite pass hands over is looked up by its GTA2 model in the table's `object` lines
+ * (g3o_object_pose) and drawn alone, as a single instance (setVertexBytes: nothing allocated), with the lamps'
+ * shaders and light (the floor's lid level under the sprite) and the sprite's fade cut by the ordered dither.
+ *  - falling: drawn lying at once (Ruling G's fallback). GTA2 keeps no fraction of a fall: the countdown that was
+ *    to give it, the word [[obj+0x10]+0x28] sub_00487A30 runs to 0 (0x00487B49..0x00487B5D), reads 0 through a
+ *    cone's whole fall in game (Task 9, work/o9/cones: 17 frames of model 155, "cd 0" in each).
+ *  - signal: the traffic light's housing, placed by g3o_signal_fit on the live map; its lamp bar's card is then
+ *    moved to the model's heads (gta2_view3d_props_signal_lamp), so that GTA2's colour shows and is not doubled. */
+
+#define SIGNALS 64                                   /* traffic lights drawn a frame */
+#define KINDS 512                                    /* GTA2 kinds counted by the 5 s line (they are under 0x128) */
+static struct { float pos[3], heading, head[3]; } g_sig[SIGNALS];
+/* The traffic lights' fits, kept while their object, place and heading and the map stay (the fit scans the map:
+ * a few hundred ground lookups each), until the map is placed again (g_map_gen). */
+static struct { uint32_t obj; float pos[3], heading; uint32_t gen; int rc; float m[12], head[3]; uint64_t frame; } g_fit[SIGNALS];
+
+static int g_nsig;
+static const void *g_ou;                             /* this frame's U, its size and map (objects_begin) */
+static size_t g_oulen;
+static const v3d_dmap_t *g_omap;
+static uint64_t g_oframe;
+/* GTA2_3D_CHECK=props: the 5 s line's counts. */
+static uint32_t g_orep_t0;
+static uint64_t g_orep_frames, g_o_model, g_o_hidden, g_o_card, g_o_lamp_moved, g_o_lamp_kept;
+static uint32_t g_o_cards[KINDS], g_o_refused[G3O_FIT_NREASONS];
+
+static void objects_report(void) {
+    if (!check_on()) return;
+    uint32_t t = hle_ticks_ms();
+    if (!g_orep_t0) g_orep_t0 = t;
+    if (t - g_orep_t0 < 5000 || !g_orep_frames) return;
+    double f = (double)g_orep_frames;
+    char cards[400], refused[200];
+    size_t at = 0;
+    cards[0] = refused[0] = 0;
+    for (int k = 0; k < KINDS; k++)
+        if (g_o_cards[k] && at + 24 < sizeof cards) at += (size_t)snprintf(cards + at, sizeof cards - at, " %d:%.1f", k, g_o_cards[k] / f);
+    at = 0;
+    for (int r = 1; r < G3O_FIT_NREASONS; r++)
+        if (g_o_refused[r]) at += (size_t)snprintf(refused + at, sizeof refused - at, " %s %.1f", g3o_fit_reason(r), g_o_refused[r] / f);
+    fprintf(stderr, "[3d] props: loose objects a frame over %llu frames: %.1f GTA III models, %.1f hidden, %.1f cards (by model:%s); "
+            "traffic lights refused:%s; signal lamps at a model's heads %.1f, kept %.1f\n", (unsigned long long)g_orep_frames,
+            g_o_model / f, g_o_hidden / f, g_o_card / f, cards[0] ? cards : " none", refused[0] ? refused : " none", g_o_lamp_moved / f,
+            g_o_lamp_kept / f);
+    g_orep_t0 = t, g_orep_frames = g_o_model = g_o_hidden = g_o_card = g_o_lamp_moved = g_o_lamp_kept = 0;
+    memset(g_o_cards, 0, sizeof g_o_cards), memset(g_o_refused, 0, sizeof g_o_refused);
+}
+
+int gta2_view3d_props_objects_begin(const void *u, size_t ulen, const v3d_dmap_t *map) {
+    g_nsig = 0;
+    if (g_exit || !g_open || g_gpu <= 0 || !gta_menu_gta2_props3d()) return 0;
+    g_ou = u, g_oulen = ulen, g_omap = map;
+    g_oframe++, g_orep_frames++;
+    objects_report();
+    return 1;
+}
+
+/* g3o_signal_fit through g_fit: the same object at the same place, heading and map takes its last fit. */
+static int signal_fit(const v3d_obj_t *o, const g3o_pose_t *p, float m[12], float head[3]) {
+    int k = -1, old = 0;
+    for (int i = 0; i < SIGNALS; i++) {
+        if (g_fit[i].obj == o->obj && g_fit[i].gen == g_map_gen && !memcmp(g_fit[i].pos, o->pos, sizeof g_fit[i].pos) &&
+            g_fit[i].heading == o->heading) { k = i; break; }
+        if (g_fit[i].frame < g_fit[old].frame) old = i;
+    }
+    if (k < 0) {
+        k = old;
+        g_fit[k].obj = o->obj, memcpy(g_fit[k].pos, o->pos, sizeof g_fit[k].pos), g_fit[k].heading = o->heading, g_fit[k].gen = g_map_gen;
+        g_fit[k].rc = g3o_signal_fit(g_omap, p->model, p->atomic, o->pos, o->heading, g_fit[k].m, g_fit[k].head);
+    }
+    g_fit[k].frame = g_oframe;
+    memcpy(m, g_fit[k].m, sizeof g_fit[k].m), memcpy(head, g_fit[k].head, sizeof g_fit[k].head);
+    return g_fit[k].rc;
+}
+
+/* One model's atomic at matrix m: the solid materials, then the see-through ones blended. 0 if its buffers cannot be. */
+static int object_draw(id<MTLRenderCommandEncoder> e, const g3o_model_t *md, int ai, const float m[12], int light, float fade) {
+    id<MTLDevice> dev = e.device;
+    int mi = (int)(md - g_c.models);
+    if (model_make(dev, mi, ai) != 0) return 0;
+    const gmodel_t *gm = &g_gm[mi];
+    const g3o_atomic_t *a = &md->atomics[ai];
+    ginst_t gi;
+    static const uint32_t first = 0;
+    memcpy(gi.r, m, sizeof gi.r);
+    gi.misc[0] = (float)light, gi.misc[1] = gi.misc[2] = gi.misc[3] = 0;
+    [e setCullMode:MTLCullModeNone];                 /* the matrix mirrors (model +Y is north), as the lamps' */
+    [e setVertexBytes:g_ou length:g_oulen atIndex:1];
+    [e setFragmentBytes:g_ou length:g_oulen atIndex:0];
+    [e setFragmentSamplerState:g_smp atIndex:0];
+    [e setVertexBuffer:gm->vb[ai] offset:0 atIndex:0];
+    [e setVertexBytes:&gi length:sizeof gi atIndex:2];
+    [e setVertexBytes:&first length:sizeof first atIndex:3];
+    for (int trans = 0; trans < 2; trans++) {
+        if (trans && !gm->any_trans[ai]) break;
+        [e setRenderPipelineState:trans ? g_pp_blend : g_pp_solid];
+        [e setDepthStencilState:trans ? g_ds_test : g_ds_write];
+        for (uint32_t s = 0; s < a->nsub; s++) {
+            const g3c_sub_t *sb = &a->subs[s];
+            if (gm->trans[ai][s] != trans || !sb->count) continue;
+            id<MTLTexture> t = sb->tex != G3C_NO_TEXTURE ? texture(dev, sb->tex) : nil;
+            od_t d = { { sb->rgba[0] / 255.0f, sb->rgba[1] / 255.0f, sb->rgba[2] / 255.0f, sb->rgba[3] / 255.0f },
+                       { AMBIENT, t ? 1.0f : 0.0f, trans ? 1.0f : 0.0f, fade } };
+            [e setFragmentBytes:&d length:sizeof d atIndex:1];
+            [e setFragmentTexture:t ? t : g_white atIndex:0];
+            [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sb->count indexType:MTLIndexTypeUInt32
+                         indexBuffer:gm->ib[ai] indexBufferOffset:(NSUInteger)sb->first * 4 instanceCount:1];
+        }
+    }
+    return 1;
+}
+
 int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) {
-    (void)e, (void)o;
-    return 0;                                        /* stage 3 (Task 9): the loose objects keep their cards until then */
+    if (g_exit || !g_open || g_gpu <= 0 || !g_ou || !o) return 0;
+    g3o_pose_t p;
+    float m[12], head[3], fade = o->alpha < 1.0f ? (o->alpha > 0.0f ? o->alpha : 0.0f) : 1.0f;
+    int rc = G3O_FIT_OK, light;
+    if (!g3o_object_pose(&g_t, &g_c, o->model, 1.0f, &p)) goto card;   /* a fall: its end (no fraction in game) */
+    if (p.hide) { g_o_hidden++; return 1; }
+    if (p.signal) {
+        rc = signal_fit(o, &p, m, head);
+        if (rc != G3O_FIT_OK) { g_o_refused[rc]++; goto card; }
+        light = floor_light(g_omap, m[3], m[7], m[11] + m[10] * p.model->bbox_min[2]);
+    } else {
+        g3o_object_matrix(&p, o->pos, o->heading, m);
+        light = floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2]);
+    }
+    if (!object_draw(e, p.model, p.atomic, m, light, fade)) goto card;
+    if (p.signal && g_nsig < SIGNALS) {
+        memcpy(g_sig[g_nsig].pos, o->pos, sizeof g_sig[0].pos), memcpy(g_sig[g_nsig].head, head, sizeof head);
+        g_sig[g_nsig++].heading = o->heading;
+    }
+    g_o_model++;
+    return 1;
+card:
+    g_o_card++;
+    if (o->model >= 0 && o->model < KINDS) g_o_cards[o->model]++;
+    return 0;
+}
+
+int gta2_view3d_props_signal_lamp(const float pos[3], float heading, float out[3]) {
+    for (int i = 0; i < g_nsig; i++) {
+        float dh = remainderf(heading - g_sig[i].heading, 6.28318531f);
+        if (hypotf(pos[0] - g_sig[i].pos[0], pos[1] - g_sig[i].pos[1]) > 0.2f || fabsf(pos[2] - g_sig[i].pos[2]) > 0.05f || fabsf(dh) > 0.1f)
+            continue;
+        float f[2] = { sinf(heading), -cosf(heading) };
+        out[0] = g_sig[i].head[0] + 0.03f * f[0], out[1] = g_sig[i].head[1] + 0.03f * f[1];
+        out[2] = g_sig[i].head[2] - 0.03f;           /* the card's bottom: its 4 texels (1/16 block) about the heads' middle */
+        g_o_lamp_moved++;
+        return 1;
+    }
+    g_o_lamp_kept++;
+    return 0;
 }
 
 void gta2_view3d_props_stop(void) {

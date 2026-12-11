@@ -29,7 +29,8 @@
  * The table. "tile <style> <tile> <one|pair|patch> <model>[,<model>...]
  * <lamp|trunk> [at <u> <v>] [pole <u> <v>] [below <tile>[,<tile>...]]
  * [yaw <deg>]", "object <gta2model> <gta3model> <whole|damaged|falling|
- * lying|hide>", '#' starts a comment. at and pole are points of the tile
+ * lying|hide|signal> [yaw <deg>]", '#' starts a comment (hide and signal
+ * take no yaw). at and pole are points of the tile
  * (u right, v down, 0..1 for at; -1..2 for pole: the real pole stands up to
  * half a block past the lamp tile's edge), before the face's flip and
  * rotation. A lamp tile needs both, a trunk neither. A list of models is
@@ -129,12 +130,13 @@ typedef struct {
     float yaw;                      /* degrees, added to the fit */
 } g3o_tile_rule_t;
 
-enum { G3O_OBJ_WHOLE, G3O_OBJ_DAMAGED, G3O_OBJ_FALLING, G3O_OBJ_LYING, G3O_OBJ_HIDE };
+enum { G3O_OBJ_WHOLE, G3O_OBJ_DAMAGED, G3O_OBJ_FALLING, G3O_OBJ_LYING, G3O_OBJ_HIDE, G3O_OBJ_SIGNAL };
 
 typedef struct {
     int gta2model;                  /* the object's GTA2 model id */
     char model[G3O_NAME];
     int pose;                       /* G3O_OBJ_* */
+    float yaw;                      /* degrees about the model's vertical, from its +X toward its +Y; 0 when not given */
 } g3o_obj_rule_t;
 
 typedef struct {
@@ -199,14 +201,51 @@ typedef struct {
     int atomic;                     /* the atomic to draw */
     float tilt;                     /* radians about the axis perpendicular to the sprite's heading (horizontal),
                                      * the model's top falling toward the heading; 0 upright */
+    float yaw;                      /* radians about the model's vertical (the rule's yaw), before the tilt */
     int hide;                       /* draw nothing, and skip the card too */
+    int signal;                     /* a traffic light: placed by g3o_signal_fit, not by g3o_object_matrix */
 } g3o_pose_t;
 
 /* 1 with *out set; 0 when the table has no rule for gta2model, or its model
- * is not in the cache (hide needs no model): the card stays. whole gives the
- * whole atomic, tilt 0. damaged, lying and falling give the damaged atomic
- * (the whole one when the model has none); lying is tilted 90 degrees, falling
- * 90 degrees * fall (clamped to 0..1). */
+ * is not in the cache (hide needs no model): the card stays. whole and signal
+ * give the whole atomic, tilt 0. damaged, lying and falling give the damaged
+ * atomic (the whole one when the model has none); lying is tilted 90 degrees,
+ * falling 90 degrees * fall (clamped to 0..1). */
 int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, float fall, g3o_pose_t *out);
+
+/* A loose object's model to the world (3 x 4, as the placement's): the model
+ * turned by the pose's yaw, then tipped by its tilt about its front bottom
+ * edge (the edge at the turned model's largest +Y and its box's bottom, so
+ * that it stays on the ground and falls forward), then stood with its box's
+ * bottom on pos (blocks: the sprite's place, its floor) and its +Y along the
+ * sprite's heading (radians, the view's: 0 north, then clockwise: forward is
+ * (sin h, -cos h) in the world's x east, y south). */
+void g3o_object_matrix(const g3o_pose_t *p, const float pos[3], float heading, float m[12]);
+
+/* The reasons a fit is refused (as the placement counts them): 0 ok. */
+enum { G3O_FIT_OK, G3O_FIT_ROAD, G3O_FIT_SOLID, G3O_FIT_OFFMAP, G3O_FIT_NOGROUND, G3O_FIT_HEIGHT, G3O_FIT_NOMODEL, G3O_FIT_REACH,
+       G3O_FIT_NREASONS };
+const char *g3o_fit_reason(int rc);                 /* "ok", "road", "solid", "off the map", "no ground", "height", "no model", "reach" */
+
+/* A traffic light's model (a pole with an arm, its signal heads at the arm's
+ * end facing both ways along the model's Y: trafficlight1) for GTA2's
+ * hanging signal at pos (blocks, the housing sprite's place) facing heading
+ * (as g3o_object_matrix's). The arm runs across the signal's facing, either
+ * way; its heads hang at pos + e along the arm and its pole stands an arm's
+ * length back. The smallest |e| (0.02 block steps, up to a block) whose pole
+ * stands on pavement or field (and 0.1 block either way along the arm: off
+ * the kerb), under no solid block up to the signal's level and on the map,
+ * wins; on a tie the heads on the driver's right of pos (the lanes the signal
+ * faces), then the arm reaching toward the driver's right. So the heads hang
+ * as near GTA2's housing as a pole can stand, never stretched. Refused (the
+ * reason returned, the card stays): G3O_FIT_REACH when no such pole is within
+ * a block, G3O_FIT_HEIGHT when the heads' height is more than a block from
+ * pos's, G3O_FIT_NOMODEL for no model, lights or pole. On G3O_FIT_OK, m is
+ * the model's matrix and head the middle of its lights that face the
+ * signal's way (world, blocks). The pole is where the atomic's lowest
+ * vertices are (within 0.25 unit of its bottom); the heads are the mean of
+ * the model's lights. */
+int g3o_signal_fit(const v3d_dmap_t *map, const g3o_model_t *md, int atomic, const float pos[3], float heading, float m[12],
+                   float head[3]);
 
 #endif

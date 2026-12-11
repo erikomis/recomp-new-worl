@@ -128,6 +128,7 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage, car_a9;
                  uint32_t ped, owner; int anim_state, ped_set; int remap; float ped_pos[3];   /* a ped's: see ped_read */
                  uint32_t ped_flags; uint8_t ped_in_car, ped_head_ok; float ped_heading;
+                 uint32_t obj; int obj_model;      /* a loose object's: see obj_read */
                } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
 /* flags: the image is mirrored on screen (the game's corners map it with the
@@ -170,7 +171,10 @@ enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
  * the word at car+0x74 (0..32000, 0x7D01 blown up), car_stage, the byte at
  * car+0x8C (3 smoking, 4 on fire), and car_a9, the byte at car+0xA9 (the
  * countdown to the wreck's sprite: 50 at the explosion, 0 once GTA2 lights
- * the wreck's fire), all 0 when the car could not be read. */
+ * the wreck's fire), all 0 when the car could not be read.
+ * A loose object's (obj_read, sprite types 4 and 5 only): obj, the object
+ * ([sprite+8]), obj_model its kind ([obj+0x18]), -1 for any other sprite or
+ * one not read. */
 #define V3D_MIRRORED 1u
 #define V3D_KEYED 2u
 #define V3D_OVERLAID 4u
@@ -1471,6 +1475,24 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         uint32_t player = player_of(), me = 0;
         if (player && guest_read(player + 0x2C4, &me, 4)) me = 0;   /* the player's ped (0x004A7FA2) */
         for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_PED) model[i] = (uint8_t)ped_model(e, &g_spr[i], i, me);
+    }
+    /* GTA III's street props for the loose objects (gta2_view3d_props.h): types 4 and 5 only (obj_read), each by its
+     * model's table line; a traffic light's lamp bar then follows its housing's model (its card at the model's heads) */
+    if (gta2_view3d_props_objects_begin(u, sizeof *u, g_map_live ? &g_map : NULL)) {
+        for (int i = 0; i < g_nspr; i++) {
+            v3d_sprite_t *s = &g_spr[i];
+            if (model[i] || s->kind != K_OBJECT || !s->obj || s->obj_model < 0 || s->obj_model == V3D_SIGNAL_LAMP_KIND || s->flame)
+                continue;                            /* a burning thing's flame (code object 0xC5) is the effects' */
+            v3d_obj_t o = { s->obj, s->obj_model, { s->pos[0], s->pos[1], s->pos[2] }, s->heading, g_fade[i] };
+            model[i] = (uint8_t)gta2_view3d_props_object(e, &o);
+        }
+        for (int i = 0; i < g_nspr; i++) {
+            v3d_sprite_t *s = &g_spr[i];
+            float at[3];
+            if (!model[i] && s->kind == K_OBJECT && s->obj && s->obj_model == V3D_SIGNAL_LAMP_KIND &&
+                gta2_view3d_props_signal_lamp(s->pos, s->heading, at))
+                memcpy(s->pos, at, sizeof at);
+        }
     }
     if (shadows) gta2_view3d_shadow_flush(e);
     if (fx)
@@ -3566,12 +3588,15 @@ static void props_note(uint32_t spr, uint32_t type, const v3d_sprite_t *s) {
     int iok = ok && info && !guest_read(info + 0x24, &ikind, 4) && !guest_read(info + 0x1E, &ifirst, 2) &&
               !guest_read(info + 0x6C, &icount, 1) && !guest_read(info + 0x64, &idelay, 1);
     int aok = ok && anim && !guest_read(anim + 4, &loops, 2) && !guest_read(anim + 6, &a6, 1) && !guest_read(anim + 7, &a7, 1);
-    char what[200];
+    uint32_t motion = 0;                             /* the motion sub-object's word +0x28, the countdown sub_00487A30 runs */
+    int16_t cdw = 0;                                 /* to 0 (0x00487B49..0x00487B5D); -1 not read. Task 9: 0 through a */
+    int cd = ok && !guest_read(obj + 0x10, &motion, 4) && motion && !guest_read(motion + 0x28, &cdw, 2) ? cdw : -1;   /* cone's fall */
+    char what[220];
     if (!ok) snprintf(what, sizeof what, "obj %08X not read", obj);
     else
-        snprintf(what, sizeof what, "obj %08X model %u (info %08X kind %u%s, owner %s) anim %08X frame %d/%d tick %d/%d loops %d first %d",
+        snprintf(what, sizeof what, "obj %08X model %u (info %08X kind %u%s, owner %s) anim %08X frame %d/%d tick %d/%d loops %d first %d cd %d",
                  obj, model, info, ikind, !iok ? " not read" : ikind == model ? "" : " DIFFERS", ospr == spr ? "ok" : "DIFFERS", anim,
-                 aok ? a7 : -1, iok ? icount : -1, aok ? a6 : -1, iok ? idelay : -1, aok ? loops : -1, iok ? ifirst : -1);
+                 aok ? a7 : -1, iok ? icount : -1, aok ? a6 : -1, iok ? idelay : -1, aok ? loops : -1, iok ? ifirst : -1, cd);
     if (g_props_frame == g_ck_frames)
         fprintf(stderr, "[3d] props: obj tick %u spr %08X type %u frame %u %s at %.3f,%.3f,%.3f heading %.1f\n", MEM16(TICK_VA), spr, type,
                 sfr, what, s->pos[0], s->pos[1], s->pos[2], s->heading);
@@ -3588,6 +3613,21 @@ static void props_note(uint32_t spr, uint32_t type, const v3d_sprite_t *s) {
     g_props_tk[h].obj = obj, g_props_tk[h].model = model, g_props_tk[h].frame = fr;
 }
 
+/* A loose object's sprite (stage 3, gta2_view3d_props.h): for sprite types 4 (a code object) and 5 (a map object)
+ * only, the types sub_0040FE80 takes as an object's (with 1, never drawn): sub_0040FEC0 returns their [spr+8], the
+ * object, which sub_00482A30 wrote there (sub_00483990's call). A type 8 sprite (a particle) or any other is never
+ * read through +8. Then the object's kind [obj+0x18] (sub_00483990: [esi+0x18] = edi), checked by its owner
+ * [obj+4] == spr (sub_00483990). Every read checked (guest_read); nothing written. */
+static void obj_read(uint32_t spr, uint32_t type, v3d_sprite_t *s) {
+    uint32_t obj = 0, owner = 0, kind = 0;
+    s->obj = 0, s->obj_model = -1;
+    if (type != 4 && type != 5) return;
+    if (guest_read(spr + 8, &obj, 4) || !obj || guest_read(obj + 4, &owner, 4) || owner != spr || guest_read(obj + 0x18, &kind, 4) ||
+        kind > 0xFFFF)
+        return;
+    s->obj = obj, s->obj_model = (int)kind;
+}
+
 void gta2_view3d_sprite(uint32_t spr) {
     if (!g_phase) return;
     sprite_done();
@@ -3600,6 +3640,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));
     g_pend.kind = kind_of_type(type);
     fx_read(spr, type, &g_pend);                     /* the fire's fields (reads only) */
+    obj_read(spr, type, &g_pend);                    /* a loose object's (types 4 and 5 only; reads only) */
     props_note(spr, type, &g_pend);                  /* GTA2_3D_CHECK=props (reads only) */
     g_pend_va = spr;
     target_note(spr, type, g_pend.pos, g_pend.heading);

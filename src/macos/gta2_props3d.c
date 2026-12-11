@@ -523,17 +523,23 @@ static int parse_tile_line(char **tok, int nt, g3o_tile_rule_t *r, char *err, si
 
 static int parse_obj_line(char **tok, int nt, g3o_obj_rule_t *r, char *err, size_t en)
 {
-    static const char *const poses[] = { "whole", "damaged", "falling", "lying", "hide" };
+    static const char *const poses[] = { "whole", "damaged", "falling", "lying", "hide", "signal" };
     int i;
     memset(r, 0, sizeof *r);
-    if (nt != 4) { fail(err, en, "object: wanted '<gta2model> <gta3model> <pose>'"); return -1; }
+    if (nt != 4 && nt != 6) { fail(err, en, "object: wanted '<gta2model> <gta3model> <pose> [yaw <deg>]'"); return -1; }
     if (parse_i(tok[1], 0, 65535, &r->gta2model)) { fail(err, en, "object model '%s' is not 0..65535", tok[1]); return -1; }
     if (!tok[2][0] || strlen(tok[2]) >= G3O_NAME) { fail(err, en, "model name '%s' is too long", tok[2]); return -1; }
     strcpy(r->model, tok[2]);
-    for (i = 0; i < 5; i++)
-        if (!strcmp(tok[3], poses[i])) { r->pose = i; return 0; }
-    fail(err, en, "'%s' is not whole, damaged, falling, lying or hide", tok[3]);
-    return -1;
+    r->pose = -1;
+    for (i = 0; i < 6; i++)
+        if (!strcmp(tok[3], poses[i])) r->pose = i;
+    if (r->pose < 0) { fail(err, en, "'%s' is not whole, damaged, falling, lying, hide or signal", tok[3]); return -1; }
+    if (nt == 6) {
+        if (strcmp(tok[4], "yaw")) { fail(err, en, "unknown word '%s'", tok[4]); return -1; }
+        if (parse_f(tok[5], -360.0f, 360.0f, &r->yaw)) { fail(err, en, "yaw '%s' is not -360..360", tok[5]); return -1; }
+        if (r->pose == G3O_OBJ_HIDE || r->pose == G3O_OBJ_SIGNAL) { fail(err, en, "a %s object takes no yaw", tok[3]); return -1; }
+    }
+    return 0;
 }
 
 void g3o_table_free(g3o_table_t *t)
@@ -644,6 +650,8 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
     if (!m) return 0;
     out->model = m;
     out->atomic = m->whole;
+    out->yaw = r->yaw * 3.14159265358979f / 180.0f;
+    out->signal = r->pose == G3O_OBJ_SIGNAL;
     switch (r->pose) {
     case G3O_OBJ_DAMAGED:
         if (m->damaged >= 0) out->atomic = m->damaged;
@@ -669,7 +677,8 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
 #define NCELL (256 * 256 * 8)
 #define EPS 1e-4f
 
-enum { R_OK, R_ROAD, R_SOLID, R_OFFMAP, R_NOGROUND, R_HEIGHT, R_NOMODEL, R_REACH };
+enum { R_OK, R_ROAD, R_SOLID, R_OFFMAP, R_NOGROUND, R_HEIGHT, R_NOMODEL, R_REACH };   /* = G3O_FIT_*, in that order */
+_Static_assert(R_REACH == G3O_FIT_REACH && R_ROAD == G3O_FIT_ROAD && R_NOMODEL == G3O_FIT_NOMODEL, "the fit reasons are the placement's");
 
 static uint32_t cell_id(int x, int y, int z) { return ((uint32_t)y * 256 + (uint32_t)x) * 8 + (uint32_t)z; }
 
@@ -1140,4 +1149,110 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
         else hide_below(p, m, &p->below[i]);
     }
     return (int)p->n;
+}
+
+/* ---- a loose object's matrix, a traffic light's fit ------------------------- */
+
+const char *g3o_fit_reason(int rc)
+{
+    static const char *const n[G3O_FIT_NREASONS] = { "ok", "road", "solid", "off the map", "no ground", "height", "no model", "reach" };
+    return rc >= 0 && rc < G3O_FIT_NREASONS ? n[rc] : "?";
+}
+
+void g3o_object_matrix(const g3o_pose_t *p, const float pos[3], float heading, float m[12])
+{
+    const float s = V3D_PED_BLOCKS_PER_UNIT;
+    const g3o_model_t *md = p->model;
+    float cy = cosf(p->yaw), sy = sinf(p->yaw), ct = cosf(p->tilt), st = sinf(p->tilt), py = -1e30f, pz = md->bbox_min[2];
+    float a[12], b[12], t[3] = { pos[0], pos[1], pos[2] };
+    int k, r, cidx;
+    for (k = 0; k < 4; k++) {                           /* the turned box's largest +Y: the edge it tips over */
+        float x = k & 1 ? md->bbox_max[0] : md->bbox_min[0], y = k & 2 ? md->bbox_max[1] : md->bbox_min[1];
+        float yy = sy * x + cy * y;
+        if (yy > py) py = yy;
+    }
+    /* a = tilt (about the X axis through (., py, pz), the top toward +Y) after yaw (about Z), then the bottom to 0 */
+    a[0] = cy,       a[1] = -sy,      a[2] = 0,   a[3] = 0;
+    a[4] = ct * sy,  a[5] = ct * cy,  a[6] = st,  a[7] = py - ct * py - st * pz;
+    a[8] = -st * sy, a[9] = -st * cy, a[10] = ct, a[11] = pz + st * py - ct * pz - pz;
+    make_matrix(b, heading, s, t);                      /* model +Y along the heading's forward, scaled, at pos */
+    for (r = 0; r < 3; r++)
+        for (cidx = 0; cidx < 4; cidx++)
+            m[4 * r + cidx] = b[4 * r] * a[cidx] + b[4 * r + 1] * a[4 + cidx] + b[4 * r + 2] * a[8 + cidx] + (cidx == 3 ? b[4 * r + 3] : 0.0f);
+}
+
+/* Whether a pole can stand at p (and 0.1 block either way along dir, off any kerb): pavement or field, no solid
+ * block over it up to level zl, on the map. */
+static int pole_stands(const v3d_dmap_t *map, const float p[2], const float dir[2], int zl)
+{
+    float g;
+    int fx, fy, gl, k;
+    for (k = -1; k <= 1; k++) {
+        float q[2] = { p[0] + 0.1f * (float)k * dir[0], p[1] + 0.1f * (float)k * dir[1] };
+        if (ground_foot(map, q[0], q[1], zl, &g, &fx, &fy, &gl) != R_OK) return 0;
+    }
+    return 1;
+}
+
+int g3o_signal_fit(const v3d_dmap_t *map, const g3o_model_t *md, int atomic, const float pos[3], float heading, float m[12],
+                   float head[3])
+{
+    const float s = V3D_PED_BLOCKS_PER_UNIT;
+    const g3o_atomic_t *a;
+    float f[2] = { sinf(heading), -cosf(heading) }, dr[2] = { -cosf(heading), -sinf(heading) }, B[2] = { 0, 0 }, L[3] = { 0, 0, 0 };
+    float best_e = 2.0f, best_a[2] = { 0, 0 }, P[2], lw[2], bw[2], rb[2], theta, t[3], g, hz, H[2], n = 0, arm;
+    int k, zl = (int)floorf(pos[2]), fx, fy, gl, nb = 0, found = 0;
+    if (!map || !md || atomic < 0 || atomic >= (int)md->natomics || !md->nlights) return R_NOMODEL;
+    a = &md->atomics[atomic];
+    for (uint32_t i = 0; i < a->nverts; i++)            /* the pole: the mean of the lowest vertices */
+        if (a->verts[i].pos[2] <= md->bbox_min[2] + 0.25f) B[0] += a->verts[i].pos[0], B[1] += a->verts[i].pos[1], nb++;
+    if (!nb) return R_NOMODEL;
+    B[0] /= (float)nb, B[1] /= (float)nb;
+    for (k = 0; k < (int)md->nlights; k++)
+        for (int j = 0; j < 3; j++) L[j] += md->lights[k].pos[j] / (float)md->nlights;
+    lw[0] = (L[0] - B[0]) * s, lw[1] = -(L[1] - B[1]) * s;   /* the model's arm in the world's xy at turn 0 */
+    arm = hypotf(lw[0], lw[1]);
+    if (arm < 1e-6f) return R_NOMODEL;
+    if (zl < 0) zl = 0;
+    if (zl > 7) zl = 7;
+    /* The arm runs across the signal's facing, either way (ad, the way from the pole to the heads). The heads hang at
+     * pos + e * ad, the pole at pos - (arm - e) * ad: the smallest |e| (up to a block) where the pole stands wins; a
+     * tie, the heads on the driver's right of pos (the lanes the signal faces), then ad = the driver's right. */
+    for (int step = 0; step <= 50 && !found; step++) {
+        float best_side = 0;
+        for (int sg = 0; sg < 2; sg++) {                /* e = +step, then -step (0.02 block a step) */
+            float e = (sg ? -0.02f : 0.02f) * (float)step;
+            if (step == 0 && sg) continue;
+            for (k = 0; k < 2; k++) {                   /* ad = the driver's right first, then its left */
+                float ad[2] = { k ? -dr[0] : dr[0], k ? -dr[1] : dr[1] }, q[2] = { pos[0] - (arm - e) * ad[0], pos[1] - (arm - e) * ad[1] };
+                float side = e * (ad[0] * dr[0] + ad[1] * dr[1]);   /* > 0: the heads on the driver's right of pos */
+                if (!pole_stands(map, q, ad, zl)) continue;
+                if (!found || (side > 0 && best_side <= 0)) best_e = e, best_a[0] = ad[0], best_a[1] = ad[1], best_side = side;
+                found = 1;
+            }
+        }
+    }
+    if (!found) return R_REACH;
+    P[0] = pos[0] - (arm - best_e) * best_a[0], P[1] = pos[1] - (arm - best_e) * best_a[1];
+    theta = atan2f(best_a[1], best_a[0]) - atan2f(lw[1], lw[0]);
+    bw[0] = B[0] * s, bw[1] = -B[1] * s;
+    turn(theta, bw, rb);
+    if (ground_foot(map, P[0], P[1], zl, &g, &fx, &fy, &gl) != R_OK) return R_NOGROUND;   /* checked above: cannot be */
+    t[0] = P[0] - rb[0], t[1] = P[1] - rb[1], t[2] = g - s * md->bbox_min[2];
+    make_matrix(m, theta, s, t);
+    H[0] = m[0] * L[0] + m[1] * L[1] + m[3], H[1] = m[4] * L[0] + m[5] * L[1] + m[7];
+    hz = t[2] + s * L[2];
+    if (fabsf(hz - pos[2]) > 1.0f + EPS) return R_HEIGHT;
+    head[0] = head[1] = head[2] = 0;
+    for (k = 0; k < (int)md->nlights; k++) {            /* the lights on the signal's side of the heads' middle */
+        const float *q = md->lights[k].pos;
+        float w[3] = { m[0] * q[0] + m[1] * q[1] + m[2] * q[2] + m[3], m[4] * q[0] + m[5] * q[1] + m[6] * q[2] + m[7],
+                       m[8] * q[0] + m[9] * q[1] + m[10] * q[2] + m[11] };
+        if ((w[0] - H[0]) * f[0] + (w[1] - H[1]) * f[1] <= 1e-4f) continue;
+        for (int j = 0; j < 3; j++) head[j] += w[j];
+        n++;
+    }
+    if (n > 0) for (k = 0; k < 3; k++) head[k] /= n;
+    else head[0] = H[0], head[1] = H[1], head[2] = hz;
+    return R_OK;
 }

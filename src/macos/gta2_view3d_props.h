@@ -37,16 +37,22 @@ int gta2_view3d_props_map(const v3d_dmap_t *m, int anew, uint8_t dirty[V3D_NCHUN
 typedef int (*v3d_face_skip_fn)(void *ctx, int x, int y, int z, int kind);
 v3d_face_skip_fn gta2_view3d_props_skip(void **ctx);
 
-/* A loose object as its sprite shows it this frame (stage 3: Task 9 fills and draws it). */
+/* A loose object as its sprite shows it this frame (stage 3): a sprite of
+ * type 4 (a code object) or 5 (a map object) only, whose owner the caller
+ * read with the checked guest read (gta2_view3d.m's obj_read). */
 typedef struct {
     uint32_t obj;            /* the object (guest pointer, [sprite+8]) */
-    int model;               /* its GTA2 model, [obj+0x18] */
+    int model;               /* its GTA2 model (kind), [obj+0x18] */
     float pos[3];            /* the sprite's place (blocks): the foot */
-    float heading;           /* the sprite's heading */
-    float fall;              /* 0..1 of a fall, for a falling pose */
-    float shade[3];          /* the game's light of the sprite */
+    float heading;           /* the sprite's heading (radians, the view's) */
     float alpha;             /* 1, or less while it fades out at the view's edge */
 } v3d_obj_t;
+
+/* GTA2's traffic light (Task 3, the junction code sub_004C3C70): a housing,
+ * kind 0xAA (push 0xaa at 0x004C3D61), and its lamp bar, kind 0xFF (push 0xff
+ * at 0x004C3DE2), 0.094 block ahead of it, its frame (549 red, 550 green, 551
+ * amber) set by that code. */
+#define V3D_SIGNAL_LAMP_KIND 255
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>
@@ -58,9 +64,24 @@ typedef struct {
  * buffers 0-3, fragment buffers 0-1, texture 0 and sampler 0 are then the
  * props', for the caller to set again. */
 void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], const void *u, size_t ulen, float far);
-/* A loose object drawn with its GTA III model: 1 drawn (the caller leaves its
- * card out), 0 the card stays. Until stage 3 (Task 9) it always returns 0. */
+/* The sprite pass's loose objects (draw_sprites, after the people, before
+ * the cards): 1 when this frame can draw them (the option on, the cache and
+ * the GPU ready), 0 the cards stay. u is the city's U (ulen bytes), map the
+ * live map (NULL: none; the traffic lights then keep their cards). Also the
+ * 5 s line under GTA2_3D_CHECK=props: the objects drawn, hidden and left as
+ * cards a frame, the cards by model id. */
+int gta2_view3d_props_objects_begin(const void *u, size_t ulen, const v3d_dmap_t *map);
+/* A loose object drawn with its GTA III model, as the table's `object` line
+ * for its model says: 1 drawn, or hidden by the table (the caller leaves its
+ * card out); 0 the card stays (no line, the model or its fit refused, the GPU
+ * failed). The encoder's pipeline, depth state, cull mode, vertex buffers
+ * 0-3, fragment buffers 0-1, texture 0 and sampler 0 are then the props'. */
 int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o);
+/* A traffic light's lamp bar (kind V3D_SIGNAL_LAMP_KIND) at pos facing
+ * heading: 1 with out the place its card moves to (the middle of the lights
+ * facing its way on the GTA III model this frame drew for its housing, a
+ * hair in front of them), 0 when its housing kept its card (the bar stays). */
+int gta2_view3d_props_signal_lamp(const float pos[3], float heading, float out[3]);
 #endif
 
 #endif

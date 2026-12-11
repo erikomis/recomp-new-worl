@@ -240,7 +240,8 @@ V3D_MSL_U
  * 1 of the vertex, 0 of the fragment stage); PD the material's (buffer 1 of
  * the fragment stage): its colour, light.x the ambient (the cars' factor),
  * light.y textured, light.z blended (a see-through material: its alpha kept,
- * else 1). Lit as the cars are but with no sun (the models have no normals):
+ * else 1), light.w the fade (1 none; under 1 a loose object fading at the
+ * view's edge, cut by the cars' ordered dither). Lit as the cars are but with no sun (the models have no normals):
  * prelight + ambient, times the material and its texture, times the scene's
  * tint and the lid's light level at the foot, then the city's fog. */
 static const char *k_v3d_props_src __attribute__((unused)) =
@@ -269,6 +270,11 @@ static const char *k_v3d_props_src __attribute__((unused)) =
 "    if (d.light.y > 0) c *= t.sample(s, in.uv);\n"
 "    if (d.light.z > 0) { if (c.a < 0.5f / 255.0f) discard_fragment(); }\n"
 "    else c.a = 1;\n"
+"    if (d.light.w < 1) {\n"
+"        const float bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };\n"
+"        uint2 q = uint2(in.pos.xy) & 3u;\n"
+"        if (d.light.w * 16.0f <= bayer[q.y * 4u + q.x] + 0.5f) discard_fragment();\n"
+"    }\n"
 "    float3 rgb = c.rgb * (in.pre + d.light.x) * in.shade;\n"
 "    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
 "    return float4(rgb, c.a);\n"

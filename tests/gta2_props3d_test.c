@@ -286,6 +286,17 @@ static void test_table_parse(void)
     o = g3o_obj_rule(&table, 53);
     CHECK(o && o->pose == G3O_OBJ_LYING && !strcmp(o->model, "testcone"));
     CHECK(g3o_obj_rule(&table, 170) && g3o_obj_rule(&table, 170)->pose == G3O_OBJ_HIDE && g3o_obj_rule(&table, 99) == NULL);
+    CHECK(o && o->yaw == 0.0f);
+    snprintf(path, sizeof path, "%s.objyaw.txt", fix);  /* the optional yaw, and the traffic light's pose */
+    write_text(path, "object 22 bench whole yaw 90\nobject 170 trafficlight1 signal\nobject 21 barrier lying yaw -90.5\n");
+    CHECK(g3o_table_load(&t, path, why, sizeof why) == 0 && t.nobjs == 3);
+    o = g3o_obj_rule(&t, 22);
+    CHECK(o && o->pose == G3O_OBJ_WHOLE && NEAR(o->yaw, 90.0f));
+    o = g3o_obj_rule(&t, 170);
+    CHECK(o && o->pose == G3O_OBJ_SIGNAL && o->yaw == 0.0f && !strcmp(o->model, "trafficlight1"));
+    o = g3o_obj_rule(&t, 21);
+    CHECK(o && o->pose == G3O_OBJ_LYING && NEAR(o->yaw, -90.5f));
+    g3o_table_free(&t);
 
     CHECK(g3o_table_load(&t, "/nonexistent/props.txt", why, sizeof why) == -1 && why[0] && t.ntiles == 0 && t.tiles == NULL);
     CHECK(g3o_table_load(&t, "/nonexistent/props.txt", NULL, 0) == -1);
@@ -307,6 +318,11 @@ static void test_table_parse(void)
             { "object 3 cone whole\nobject 3 cone lying\n", "line 2" },
             { "object 3 cone sideways\n", "line 1" },
             { "object x cone whole\n", "line 1" },
+            { "object 3 cone whole yaw\n", "line 1" },                                  /* yaw without its degrees */
+            { "object 3 cone whole spin 90\n", "line 1" },
+            { "object 3 cone whole yaw 400\n", "line 1" },
+            { "object 170 - hide yaw 90\n", "line 1" },                                 /* hide and signal take no yaw */
+            { "object 170 trafficlight1 signal yaw 90\n", "line 1" },
             { "dance 3\n", "line 1" },
         };
         for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
@@ -1013,7 +1029,177 @@ static void test_object_pose(void)
         CHECK(g3o_object_pose(&t2, &cache, 7, 0.0f, &o) == 1 && o.atomic == 0);
         CHECK(g3o_object_pose(&t2, &cache, 8, 0.0f, &o) == 1 && o.atomic == 0 && g3o_object_pose(&t2, &cache, 10, 0.5f, &o) == 1 && o.atomic == 0);
         g3o_table_free(&t2);
+        /* the rule's yaw goes to the pose in radians; signal is the whole atomic, upright, flagged */
+        write_text(path, "object 22 testcone lying yaw 90\nobject 170 testcone signal\n");
+        CHECK(g3o_table_load(&t2, path, why, sizeof why) == 0);
+        CHECK(g3o_object_pose(&t2, &cache, 22, 0.0f, &o) == 1 && NEAR(o.yaw, PI_F / 2) && NEAR(o.tilt, PI_F / 2) && !o.signal);
+        CHECK(g3o_object_pose(&t2, &cache, 170, 0.7f, &o) == 1 && o.signal && o.atomic == 0 && o.tilt == 0 && o.yaw == 0 && !o.hide);
+        g3o_table_free(&t2);
     }
+    CHECK(g3o_object_pose(&table, &cache, 3, 0.0f, &o) == 1 && o.yaw == 0 && !o.signal);
+}
+
+/* A box model in memory: x -1..1, y -2..3, z -0.5..1.5 (GTA III units), no geometry (the matrix needs only the box). */
+static g3o_model_t box_model(void)
+{
+    g3o_model_t m;
+    memset(&m, 0, sizeof m);
+    m.bbox_min[0] = -1, m.bbox_min[1] = -2, m.bbox_min[2] = -0.5f;
+    m.bbox_max[0] = 1, m.bbox_max[1] = 3, m.bbox_max[2] = 1.5f;
+    m.damaged = -1;
+    return m;
+}
+
+static void test_object_matrix(void)
+{
+    g3o_model_t md = box_model();
+    g3o_pose_t p;
+    const float pos[3] = { 40.25f, 60.5f, 2.0f };
+    float m[12], w[3], lo;
+    memset(&p, 0, sizeof p);
+    p.model = &md;
+    /* upright, heading 0 (north): the box's bottom on pos, its +Y to the north (world -y), its +X to the east */
+    g3o_object_matrix(&p, pos, 0.0f, m);
+    apply(m, (float[]){ 0, 0, -0.5f }, w);
+    CHECK(NEAR(w[0], 40.25f) && NEAR(w[1], 60.5f) && NEAR(w[2], 2.0f));
+    apply(m, (float[]){ 0, 1, -0.5f }, w);
+    CHECK(NEAR(w[0], 40.25f) && NEAR(w[1], 60.5f - S) && NEAR(w[2], 2.0f));
+    apply(m, (float[]){ 1, 0, 1.5f }, w);
+    CHECK(NEAR(w[0], 40.25f + S) && NEAR(w[1], 60.5f) && NEAR(w[2], 2.0f + 2 * S));
+    /* heading 90 degrees (east): +Y to the east */
+    g3o_object_matrix(&p, pos, PI_F / 2, m);
+    apply(m, (float[]){ 0, 1, -0.5f }, w);
+    CHECK(NEAR(w[0], 40.25f + S) && NEAR(w[1], 60.5f));
+    /* lying (90 degrees): tipped forward over its front bottom edge (y 3): the top at the front, on the ground's side
+     * of nothing, its lowest point on pos's floor, the back (y -2) now 5 units up */
+    p.tilt = PI_F / 2;
+    g3o_object_matrix(&p, pos, 0.0f, m);
+    apply(m, (float[]){ 0, 3, -0.5f }, w);                 /* the edge it turned over stays */
+    CHECK(NEAR(w[0], 40.25f) && NEAR(w[1], 60.5f - 3 * S) && NEAR(w[2], 2.0f));
+    apply(m, (float[]){ 0, 0, 1.5f }, w);                  /* the top's middle: 2 units ahead of the edge, 3 up */
+    CHECK(NEAR(w[1], 60.5f - 5 * S) && NEAR(w[2], 2.0f + 3 * S));
+    apply(m, (float[]){ 0, -2, -0.5f }, w);                /* the back's bottom edge: 5 units up, over the front edge */
+    CHECK(NEAR(w[1], 60.5f - 3 * S) && NEAR(w[2], 2.0f + 5 * S));
+    /* any tilt of the fall: no corner under the floor, one on it */
+    for (int k = 0; k <= 8; k++) {
+        p.tilt = PI_F / 2 * (float)k / 8.0f;
+        g3o_object_matrix(&p, pos, 1.0f, m);
+        lo = 1e9f;
+        for (int c = 0; c < 8; c++) {
+            apply(m, (float[]){ c & 1 ? 1.0f : -1.0f, c & 2 ? 3.0f : -2.0f, c & 4 ? 1.5f : -0.5f }, w);
+            if (w[2] < lo) lo = w[2];
+        }
+        CHECK(NEAR(lo, 2.0f));
+    }
+    /* falling toward the heading: at heading 90 degrees the top goes east */
+    p.tilt = PI_F / 4;
+    g3o_object_matrix(&p, pos, PI_F / 2, m);
+    {
+        float a[3], b[3];
+        apply(m, (float[]){ 0, 0, -0.5f }, a);
+        apply(m, (float[]){ 0, 0, 1.5f }, b);
+        CHECK(b[0] - a[0] > 0.1f * S && NEAR(b[1], a[1]) && b[2] > a[2]);
+    }
+    /* yaw 90: the model's +X turns to its +Y (then north at heading 0); the tip edge is the turned box's front (x 1) */
+    p.tilt = 0, p.yaw = PI_F / 2;
+    g3o_object_matrix(&p, pos, 0.0f, m);
+    apply(m, (float[]){ 1, 0, -0.5f }, w);
+    CHECK(NEAR(w[0], 40.25f) && NEAR(w[1], 60.5f - S) && NEAR(w[2], 2.0f));
+    p.tilt = PI_F / 2;
+    g3o_object_matrix(&p, pos, 0.0f, m);
+    apply(m, (float[]){ 1, 0, -0.5f }, w);                 /* on the turned box's front bottom edge: stays */
+    CHECK(NEAR(w[1], 60.5f - S) && NEAR(w[2], 2.0f));
+}
+
+/* A traffic light in memory, shaped as trafficlight1: a pole at x 3 (its two lowest vertices at z -3), an arm to x -3.7
+ * where two heads face +Y and -Y (a light each at y 0.7 and -0.5, z 2.8). */
+static g3o_vertex_t sig_verts[4];
+static g3o_light_t sig_lights[2];
+static g3o_model_t signal_model(void)
+{
+    g3o_model_t m;
+    memset(&m, 0, sizeof m), memset(sig_verts, 0, sizeof sig_verts), memset(sig_lights, 0, sizeof sig_lights);
+    sig_verts[0].pos[0] = 2.9f, sig_verts[0].pos[2] = -3;
+    sig_verts[1].pos[0] = 3.1f, sig_verts[1].pos[2] = -3;
+    sig_verts[2].pos[0] = 3.0f, sig_verts[2].pos[2] = 3.5f;
+    sig_verts[3].pos[0] = -3.7f, sig_verts[3].pos[2] = 3.5f;
+    m.bbox_min[0] = -4, m.bbox_min[1] = -1, m.bbox_min[2] = -3;
+    m.bbox_max[0] = 3.5f, m.bbox_max[1] = 1, m.bbox_max[2] = 4;
+    m.natomics = 1, m.atomics[0].nverts = 4, m.atomics[0].verts = sig_verts, m.damaged = -1;
+    sig_lights[0].pos[0] = -3.7f, sig_lights[0].pos[1] = 0.7f, sig_lights[0].pos[2] = 2.8f;
+    sig_lights[1].pos[0] = -3.7f, sig_lights[1].pos[1] = -0.5f, sig_lights[1].pos[2] = 2.8f;
+    m.nlights = 2, m.lights = sig_lights;
+    return m;
+}
+
+/* a road x 10..(10 + width - 1) between pavements, y 5..30, its top at 1 */
+static void road_plate(int width)
+{
+    int r[1] = { 0 }, pv[1] = { 0 };
+    plate_init();
+    r[0] = ROAD, pv[0] = PAVE;
+    for (int y = 5; y <= 30; y++)
+        for (int x = 5; x <= 30; x++) column(x, y, 1, x >= 10 && x < 10 + width ? r : pv);
+}
+
+static void test_signal_fit(void)
+{
+    g3o_model_t md = signal_model();
+    const float arm = hypotf(3.0f + 3.7f, 0.1f) * S;     /* pole to heads (the lights' mean), blocks: 1.265 */
+    float m[12], head[3], w[3], pos[3] = { 12.3f, 10.0f, 3.0f };
+    road_plate(4);
+    /* facing north over a 4-wide road (x 10..13): the nearest pole is east (x 14.1 at least: heads 0.54 east of pos;
+     * a west pole needs them 1.14 off), the arm back west over the road */
+    CHECK(g3o_signal_fit(&map, &md, 0, pos, 0.0f, m, head) == G3O_FIT_OK);
+    apply(m, (float[]){ 3.0f, 0, -3.0f }, w);
+    CHECK(w[0] >= 14.1f - 1e-3f && w[0] < 14.13f && NEAR(w[1], 10.0f) && NEAR(w[2], 1.0f));
+    apply(m, (float[]){ -3.7f, 0.1f, 2.8f }, w);           /* the heads' middle: an arm west of the pole */
+    CHECK(fabsf(w[0] - (12.3f + 0.54f)) < 2e-3f && NEAR(w[1], 10.0f));   /* e = -0.54: the first step whose pole is off the kerb */
+    CHECK(fabsf(head[0] - w[0]) < 5e-3f && head[1] < 10.0f - 0.05f && NEAR(head[2], 1.0f + 5.8f * S));   /* the north-facing head */
+    /* facing south from the same place: the same pole, the south head */
+    CHECK(g3o_signal_fit(&map, &md, 0, pos, PI_F, m, head) == G3O_FIT_OK && head[1] > 10.0f + 0.05f);
+    apply(m, (float[]){ 3.0f, 0, -3.0f }, w);
+    CHECK(w[0] >= 14.1f - 1e-3f && w[0] < 14.13f);
+    /* nearer the west kerb: the pole goes west (x 9.9 at most), the heads a hair west of pos */
+    pos[0] = 11.2f;
+    CHECK(g3o_signal_fit(&map, &md, 0, pos, 0.0f, m, head) == G3O_FIT_OK);
+    apply(m, (float[]){ 3.0f, 0, -3.0f }, w);
+    CHECK(w[0] <= 9.9f + 1e-3f && w[0] > 9.87f && NEAR(w[1], 10.0f));
+    /* over the pavement: the heads at pos itself; of the two ways the arm can run (a tie), toward the driver's right
+     * (facing north: the driver looks south, his right is west), so the pole stands east */
+    pos[0] = 20.5f;
+    CHECK(g3o_signal_fit(&map, &md, 0, pos, 0.0f, m, head) == G3O_FIT_OK);
+    apply(m, (float[]){ 3.0f, 0, -3.0f }, w);
+    CHECK(NEAR(w[0], 20.5f + arm) && NEAR(w[1], 10.0f));
+    apply(m, (float[]){ -3.7f, 0.1f, 2.8f }, w);
+    CHECK(NEAR(w[0], 20.5f) && NEAR(w[1], 10.0f));
+    /* a median: the signal at its north edge facing west (the driver's right is south): the pole on the median, its
+     * heads as near as can be */
+    {
+        int fld[1] = { 0 };
+        road_plate(9);                                   /* road x 10..18 */
+        fld[0] = FIELD;
+        for (int x = 5; x <= 30; x++) column(x, 15, 1, fld);   /* a field across it at y 15 */
+        float p2[3] = { 14.0f, 15.0f, 3.0f };
+        CHECK(g3o_signal_fit(&map, &md, 0, p2, 3 * PI_F / 2, m, head) == G3O_FIT_OK);
+        apply(m, (float[]){ 3.0f, 0, -3.0f }, w);
+        CHECK(NEAR(w[0], 14.0f) && w[1] > 15.1f - 1e-3f && w[1] < 15.9f + 1e-3f);   /* on the median, off its kerbs */
+        apply(m, (float[]){ -3.7f, 0.1f, 2.8f }, w);
+        CHECK(fabsf(w[1] - 15.0f) <= 1.0f && w[1] < 15.0f);                       /* reaching north, as near as it can */
+    }
+    /* refused: a road too wide for the arm (heads more than a block off), too high, no pavement across the facing */
+    road_plate(9);
+    pos[0] = 14.0f;
+    CHECK(g3o_signal_fit(&map, &md, 0, pos, 0.0f, m, head) == G3O_FIT_REACH);
+    road_plate(4);
+    pos[0] = 12.3f, pos[2] = 4.5f;
+    CHECK(g3o_signal_fit(&map, &md, 0, pos, 0.0f, m, head) == G3O_FIT_HEIGHT);
+    pos[2] = 3.0f;
+    CHECK(g3o_signal_fit(&map, &md, 0, pos, PI_F / 2, m, head) == G3O_FIT_REACH);  /* facing east: the road both ways */
+    CHECK(g3o_signal_fit(NULL, &md, 0, pos, 0.0f, m, head) == G3O_FIT_NOMODEL && g3o_signal_fit(&map, NULL, 0, pos, 0.0f, m, head) != 0);
+    md.nlights = 0;
+    CHECK(g3o_signal_fit(&map, &md, 0, pos, 0.0f, m, head) == G3O_FIT_NOMODEL);
+    CHECK(!strcmp(g3o_fit_reason(G3O_FIT_REACH), "reach") && !strcmp(g3o_fit_reason(99), "?"));
 }
 
 static void test_object_pose_unknown(void)
@@ -1094,6 +1280,14 @@ static void test_real_props_table(const char *table_file, const char *names_path
             failures++;
         }
     CHECK(in_propnames(names_path, "lamppost1") && !in_propnames(names_path, "lamppost"));   /* the lookup itself */
+    /* stage 3: the cone's three states (Task 3's chain 3 -> 155 -> 53; the fall drawn lying, Ruling G: no fraction in
+     * game), the traffic light's housing as a signal, and no line for its lamp bar (255: its card follows the housing) */
+    {
+        const g3o_obj_rule_t *a = g3o_obj_rule(&t, 3), *b = g3o_obj_rule(&t, 155), *c = g3o_obj_rule(&t, 53), *d = g3o_obj_rule(&t, 170);
+        CHECK(a && a->pose == G3O_OBJ_WHOLE && b && b->pose == G3O_OBJ_LYING && c && c->pose == G3O_OBJ_LYING);
+        CHECK(a && b && c && !strcmp(a->model, "trafficcone") && !strcmp(b->model, "trafficcone") && !strcmp(c->model, "trafficcone"));
+        CHECK(d && d->pose == G3O_OBJ_SIGNAL && !strcmp(d->model, "trafficlight1") && g3o_obj_rule(&t, 255) == NULL);
+    }
     g3o_table_free(&t);
 }
 
@@ -1128,6 +1322,8 @@ int main(int argc, char **argv)
     test_place_rebuild();
     test_object_pose();
     test_object_pose_unknown();
+    test_object_matrix();
+    test_signal_fit();
     if (argc >= 4) test_real_props_table(argv[2], argv[3]);
     else printf("FAIL the shipped table and the prop names were not given (argv[2], argv[3])\n"), failures++;
     g3o_close(&cache);
