@@ -238,18 +238,20 @@ void g3o_spin(double t, float *yaw, float *lift);
 /* A placed object's ground shadow (the rectangle gta2_view3d_shadow_box
  * takes): the model's box corners through m, measured along the model's +Y
  * as it lies on the ground (its +X when +Y stands nearly upright) and across,
- * times spread. c the middle (blocks, x y), heading the view's (0 north,
+ times spread. c the middle (blocks, x y), heading the view's (0 north,
  * clockwise) of that length axis, half[0] along it, half[1] across. z, the
  * height the ground is looked for near (v3d_ground_z: up to half a block
- * over it), is the box's lowest point raised by how far the rectangle reaches
+ * over it), is the object's floor (the box's lowest point less drop: a
+ * spin's bob, which lifts the model off its floor and must not lift the
+ * search) raised by how far the rectangle reaches
  * from its middle, at most G3O_SHADOW_RISE: GTA2's steepest slopes (codes
  * 41-44) rise a block in a block, so an object at a ramp's foot whose shadow
  * reaches up the ramp finds the ramp there, not the ground under it; never
  * half a block or more, so that a wall beside the object (its top a block
  * over the object's floor) is not taken for its ground. */
 #define G3O_SHADOW_RISE 0.49f
-void g3o_object_footprint(const g3o_model_t *md, const float m[12], float spread, float c[2], float *z, float *heading,
-                          float half[2]);
+void g3o_object_footprint(const g3o_model_t *md, const float m[12], float spread, float drop, float c[2], float *z,
+                          float *heading, float half[2]);
 
 /* The reasons a fit is refused (as the placement counts them): 0 ok. */
 enum { G3O_FIT_OK, G3O_FIT_ROAD, G3O_FIT_SOLID, G3O_FIT_OFFMAP, G3O_FIT_NOGROUND, G3O_FIT_HEIGHT, G3O_FIT_NOMODEL, G3O_FIT_REACH,

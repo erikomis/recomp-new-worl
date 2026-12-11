@@ -116,11 +116,13 @@ def source_of(name, by_name, in_arc, weapon_atoms):
 
 
 def weapon_atomic(clump, name):
-    """The one atomic of weapons.dff named "<name>_l0" (any case)."""
+    """The one atomic of weapons.dff named "<name>_l0" (any case). None or
+    several: a Skip with the count, reported by the summary line (one odd
+    entry does not stop the conversion)."""
     want = (name + "_l0").lower()
     atoms = [a for a in clump.atomics if clump.frames[a.frame].name.lower() == want]
     if len(atoms) != 1:
-        raise ValueError("weapons.dff: %d atomics named %s_l0" % (len(atoms), name))
+        raise Skip("weapons.dff has %d atomics named %s_l0" % (len(atoms), name))
     return atoms[0]
 
 

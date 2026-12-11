@@ -698,6 +698,7 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) 
     g3o_pose_t p;
     float m[12], head[3], fade = o->alpha < 1.0f ? (o->alpha > 0.0f ? o->alpha : 0.0f) : 1.0f;
     int rc = G3O_FIT_OK, light;
+    float lift = 0;                                  /* a spin's bob: the model off its floor (the shadow stays on it) */
     if (!g3o_object_pose(&g_t, &g_c, o->model, 1.0f, &p)) goto card;   /* a fall: its end (no fraction in game) */
     if (p.hide) { g_o_hidden++; return 1; }
     if (p.decal) { g_o_decal++; return 2; }
@@ -706,7 +707,7 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) 
         if (rc != G3O_FIT_OK) { g_o_refused[rc]++; goto card; }
         light = floor_light(g_omap, m[3], m[7], m[11] + m[10] * p.model->bbox_min[2]);
     } else if (p.spin) {                             /* turned and lifted by the screen clock alone (not the sprite's heading) */
-        float lift, at[3] = { o->pos[0], o->pos[1], o->pos[2] };
+        float at[3] = { o->pos[0], o->pos[1], o->pos[2] };
         g3o_spin(g_spin_t, &p.yaw, &lift);
         at[2] += lift;
         g3o_object_matrix(&p, at, 0.0f, m);
@@ -718,7 +719,7 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) 
     if (!object_draw(e, p.model, p.atomic, m, light, fade)) goto card;
     {                                                /* its blob shadow, queued for draw_sprites' flush */
         float c[2], z, h, half[2];
-        g3o_object_footprint(p.model, m, 1.0f / SHADOW_CORE, c, &z, &h, half);
+        g3o_object_footprint(p.model, m, 1.0f / SHADOW_CORE, lift, c, &z, &h, half);
         gta2_view3d_shadow_box(c[0], c[1], z, h, half[0], half[1], fade, V3D_SHADOW_TEX_PED);
     }
     g_o_spin += p.spin != 0;

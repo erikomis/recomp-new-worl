@@ -689,8 +689,8 @@ void g3o_spin(double t, float *yaw, float *lift)
     if (lift) *lift = G3O_SPIN_BOB * 0.5f * (1.0f - cosf((float)(ph * 6.283185307179586)));
 }
 
-void g3o_object_footprint(const g3o_model_t *md, const float m[12], float spread, float c[2], float *z, float *heading,
-                          float half[2])
+void g3o_object_footprint(const g3o_model_t *md, const float m[12], float spread, float drop, float c[2], float *z,
+                          float *heading, float half[2])
 {
     float f[2] = { m[1], m[5] }, r[2], lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f }, zmin = 1e30f, l;
     int k;
@@ -718,7 +718,7 @@ void g3o_object_footprint(const g3o_model_t *md, const float m[12], float spread
     }
     *heading = atan2f(f[0], -f[1]);                                  /* forward is (sin h, -cos h) */
     half[0] = 0.5f * (hi[0] - lo[0]) * spread, half[1] = 0.5f * (hi[1] - lo[1]) * spread;
-    *z = zmin + fminf(hypotf(half[0], half[1]), G3O_SHADOW_RISE);   /* the corner's reach */
+    *z = zmin - drop + fminf(hypotf(half[0], half[1]), G3O_SHADOW_RISE);   /* the floor, raised by the corner's reach */
 }
 
 /* ---- placement ------------------------------------------------------------ */

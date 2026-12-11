@@ -229,13 +229,14 @@ object 49 - decal
 object 2 - decal
 
 # Code objects seen as cards in the recon runs (Task 9's 5 s lines), identified by their frames (code_object group)
-# and their motion in those logs: 254, a bullet (frames 15-17, a dot 2 px across, red, purple or orange; eight fly in
-# a line and turn into 120 when they hit); 120, its hit (frames 524-527, a red streak that fades over 45 ticks and
-# goes); 149, a grey thing 22 x 16 px (frame 0) that moves along the road behind the player in ste, of no GTA III
-# kind; 287-293, the gangs' signs on a red plate (frames 294-300: loonies, scientists, Zaibatsu, rednecks, yakuza,
-# Krishna, Russians), one at a time at a block's middle. Flat on the ground as GTA2 draws them.
-object 254 - decal
-object 120 - decal
+# and their motion in those logs: 149, a grey thing 22 x 16 px (frame 0) that moves along the road behind the player
+# in ste, of no GTA III kind; 287-293, the gangs' signs on a red plate (frames 294-300: loonies, scientists, Zaibatsu,
+# rednecks, yakuza, Krishna, Russians), one at a time at a block's middle. Flat on the ground as GTA2 draws them.
+#
+# No line here, on purpose: 254 and 265 are bullets in flight (254: frames 15-17, a dot 2 px across) and 120 is the
+# same bullet object after its hit (the game turns a 254 into 120: frames 524-527, a red streak that fades over 45
+# ticks). They belong to the shots plan (docs/superpowers/plans/2026-12-11-gta2-3d-shots-gta3.md), whose tracer and
+# impact replace them; until those land they draw as their cards.
 object 149 - decal
 object 287 - decal
 object 288 - decal

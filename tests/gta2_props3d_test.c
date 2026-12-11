@@ -1137,25 +1137,25 @@ static void test_object_footprint(void)
     memset(&p, 0, sizeof p);
     p.model = &md;
     g3o_object_matrix(&p, pos, 0.0f, m);             /* upright, facing north: the box's middle 0.5 unit north of pos */
-    g3o_object_footprint(&md, m, 1.0f, c, &z, &h, half);
+    g3o_object_footprint(&md, m, 1.0f, 0.0f, c, &z, &h, half);
     CHECK(NEAR(c[0], 40.25f) && NEAR(c[1], 60.5f - 0.5f * S));
     CHECK(fabsf(remainderf(h, 2 * PI_F)) < 1e-4f && NEAR(half[0], 2.5f * S) && NEAR(half[1], 1.0f * S));
     CHECK(NEAR(z, 2.0f + G3O_SHADOW_RISE));          /* its corner reaches 0.51 block: the rise is capped */
-    g3o_object_footprint(&md, m, 2.0f, c, &z, &h, half);   /* spread: the halves grow, the middle stays */
+    g3o_object_footprint(&md, m, 2.0f, 0.0f, c, &z, &h, half);   /* spread: the halves grow, the middle stays */
     CHECK(NEAR(c[1], 60.5f - 0.5f * S) && NEAR(half[0], 5.0f * S) && NEAR(half[1], 2.0f * S));
     g3o_object_matrix(&p, pos, PI_F / 2, m);         /* facing east */
-    g3o_object_footprint(&md, m, 1.0f, c, &z, &h, half);
+    g3o_object_footprint(&md, m, 1.0f, 0.0f, c, &z, &h, half);
     CHECK(NEAR(c[0], 40.25f + 0.5f * S) && NEAR(c[1], 60.5f) && NEAR(remainderf(h - PI_F / 2, 2 * PI_F), 0));
     CHECK(NEAR(half[0], 2.5f * S) && NEAR(half[1], 1.0f * S));
     p.tilt = PI_F / 2;                               /* lying, tipped forward over y 3: 2 units long (its height), 5 up */
     g3o_object_matrix(&p, pos, 0.0f, m);
-    g3o_object_footprint(&md, m, 1.0f, c, &z, &h, half);
+    g3o_object_footprint(&md, m, 1.0f, 0.0f, c, &z, &h, half);
     CHECK(NEAR(half[0], 1.0f * S) && NEAR(half[1], 1.0f * S));
     CHECK(NEAR(z, 2.0f + hypotf(S, S)));              /* the lowest point (the floor) and the corner's reach, 0.27 */
     CHECK(NEAR(c[0], 40.25f) && NEAR(c[1], 60.5f - 4.0f * S));
     p.tilt = 0, p.yaw = PI_F / 2;                    /* yaw 90: the box's length runs across the heading */
     g3o_object_matrix(&p, pos, 0.0f, m);
-    g3o_object_footprint(&md, m, 1.0f, c, &z, &h, half);
+    g3o_object_footprint(&md, m, 1.0f, 0.0f, c, &z, &h, half);
     CHECK(NEAR(half[0] > half[1] ? half[0] : half[1], 2.5f * S) && NEAR(half[0] < half[1] ? half[0] : half[1], 1.0f * S));
 }
 
@@ -1187,7 +1187,7 @@ static void test_object_shadow_ramp(void)
     p.model = &md;
     for (size_t k = 0; k < sizeof at / sizeof at[0]; k++) {
         g3o_object_matrix(&p, at[k], 0.3f, m);
-        g3o_object_footprint(&md, m, 1.0f / 0.7f, c, &z, &h, half);   /* as the view: over shad_ped's core */
+        g3o_object_footprint(&md, m, 1.0f / 0.7f, 0.0f, c, &z, &h, half);   /* as the view: over shad_ped's core */
         int n = v3d_shadow_mesh(&map, c[0], c[1], z, h, half[0], half[1], v, 512);
         float area = 0;
         CHECK(n > 0);
@@ -1201,6 +1201,44 @@ static void test_object_shadow_ramp(void)
             area += 0.5f * fabsf((v[i + 1].p[0] - v[i].p[0]) * (v[i + 2].p[1] - v[i].p[1]) -
                                  (v[i + 2].p[0] - v[i].p[0]) * (v[i + 1].p[1] - v[i].p[1]));
         CHECK(fabsf(area - 4 * half[0] * half[1]) < 1e-3f);
+    }
+}
+
+/* A spinning pickup's bob lifts the model, not its shadow's ground search: beside a wall one block over the pickup's
+ * floor, the search (the floor plus G3O_SHADOW_RISE, under v3d_ground_z's half block) must not reach the wall's top,
+ * bob or not. The pickup's box is wide enough that its shadow's reach is capped at the rise. */
+static void test_spin_shadow_wall(void)
+{
+    static v3d_shadow_vtx_t v[512];
+    g3o_model_t md = box_model();
+    g3o_pose_t p;
+    float m[12], c[2], z, h, half[2], lift;
+    map_init();
+    {
+        int fld = blk(0, 0, 0, 0, 100, 3), wall = blk(0, 0, 0, 0, 100, 3), b1[1] = { fld }, b2[2] = { fld, wall };
+        for (int y = 8; y <= 12; y++) column(10, y, 1, b1), column(11, y, 2, b2);   /* x 10: floor 1; x 11: a wall, top 2 */
+    }
+    memset(&p, 0, sizeof p);
+    p.model = &md;
+    g3o_spin(G3O_SPIN_PERIOD / 2.0, &p.yaw, &lift);         /* the top of the bob */
+    CHECK(NEAR(lift, G3O_SPIN_BOB));
+    {
+        const float at[3] = { 10.8f, 10.5f, 1.0f + lift };  /* the pickup lifted by its bob, 0.2 block from the wall */
+        g3o_object_matrix(&p, at, 0.0f, m);
+    }
+    g3o_object_footprint(&md, m, 1.0f / 0.7f, lift, c, &z, &h, half);
+    CHECK(NEAR(z, 1.0f + G3O_SHADOW_RISE));                 /* from the floor, not the lifted model */
+    int n = v3d_shadow_mesh(&map, c[0], c[1], z, h, half[0], half[1], v, 512);
+    CHECK(n > 0);
+    for (int i = 0; i < n; i++)
+        if (v[i].p[2] > 1.5f) printf("FAIL spin shadow on the wall's top: vertex %d at %.3f,%.3f z %.3f\n", i, v[i].p[0], v[i].p[1],
+                                     v[i].p[2]), failures++;
+    g3o_object_footprint(&md, m, 1.0f / 0.7f, 0.0f, c, &z, &h, half);   /* without the drop: the hazard the drop avoids */
+    n = v3d_shadow_mesh(&map, c[0], c[1], z, h, half[0], half[1], v, 512);
+    {
+        int on_wall = 0;
+        for (int i = 0; i < n; i++) on_wall |= v[i].p[2] > 1.5f;
+        CHECK(on_wall);
     }
 }
 
@@ -1501,6 +1539,8 @@ static void test_real_props_table(const char *table_file, const char *names_path
                 failures++;
             }
         }
+        /* Rulings AC and AD: the bullets in flight (254, 265) and the bullet after its hit (120) are the shots plan's */
+        CHECK(g3o_obj_rule(&t, 254) == NULL && g3o_obj_rule(&t, 265) == NULL && g3o_obj_rule(&t, 120) == NULL);
         for (k = 200; k <= 240; k++)
             if ((k <= 210 || (k >= 215 && k <= 218) || k >= 228) && !(g3o_obj_rule(&t, k) && g3o_obj_rule(&t, k)->pose == G3O_OBJ_SPIN)) {
                 printf("FAIL collectable %d does not spin\n", k);
@@ -1546,6 +1586,7 @@ int main(int argc, char **argv)
     test_object_matrix();
     test_object_footprint();
     test_object_shadow_ramp();
+    test_spin_shadow_wall();
     test_signal_fit();
     test_signal_lamp_of_frame();
     test_signal_lamp();

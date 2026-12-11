@@ -1639,6 +1639,7 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
      * model's table line (a model drawn queues its blob shadow before the flush below; a decal's card is laid flat);
      * a traffic light's lamp bar then lights its housing model's lamp (its card left out), or, with no lamp to light,
      * its card moves to the model's heads */
+    for (int i = 0; i < g_nspr; i++) g_spr[i].decal = 0;   /* a capture drawn again: this draw decides (the option may be off now) */
     if (gta2_view3d_props_objects_begin(u, sizeof *u, g_map_live ? &g_map : NULL)) {
         for (int i = 0; i < g_nspr; i++) {
             v3d_sprite_t *s = &g_spr[i];
@@ -1646,8 +1647,8 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
                 continue;                            /* a burning thing's flame (code object 0xC5) is the effects' */
             v3d_obj_t o = { s->obj, s->obj_model, { s->pos[0], s->pos[1], s->pos[2] }, s->heading, g_fade[i] };
             int r = gta2_view3d_props_object(e, &o);
-            if (r == 2) s->decal = 1;                /* the card stays, laid flat (spr_geom) */
-            else model[i] = (uint8_t)r;
+            s->decal = r == 2;                       /* the card stays, laid flat (spr_geom) */
+            if (r != 2) model[i] = (uint8_t)r;
         }
         for (int i = 0; i < g_nspr; i++) {
             v3d_sprite_t *s = &g_spr[i];

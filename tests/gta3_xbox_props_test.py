@@ -123,6 +123,18 @@ class Synthetic(unittest.TestCase):
         self.assertNotIn("rocketla", names)
         self.assertEqual(len(names), len(set(names)))
 
+    def test_weapon_atomic(self):
+        """weapons.dff's "<name>_l0": the one atomic; none or two is a Skip naming the count, not an error that
+        stops the conversion."""
+        from types import SimpleNamespace as NS
+        frames = [NS(name="colt45_L0"), NS(name="uzi_l0"), NS(name="uzi_l0")]
+        clump = NS(frames=frames, atomics=[NS(frame=0), NS(frame=1), NS(frame=2)])
+        self.assertIs(props.weapon_atomic(clump, "colt45"), clump.atomics[0])
+        with self.assertRaisesRegex(props.Skip, "2 atomics named uzi_l0"):
+            props.weapon_atomic(clump, "uzi")
+        with self.assertRaisesRegex(props.Skip, "0 atomics named bat_l0"):
+            props.weapon_atomic(clump, "bat")
+
     def test_damaged_rule(self):
         roles = lambda d: tuple(r for _, r in ide.atomic_roles(d))
         self.assertEqual(roles((59, 58)), (0, 1))
