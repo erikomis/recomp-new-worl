@@ -37,6 +37,18 @@ int g3sh_axis(const float corner[4][3], float axis[3], float *len, float *wid);
 void g3sh_ribbon(const float a[3], const float b[3], float width, const float eye[3], const float right[3],
                  float out[4][3]);
 
+/* ---- an electro gun's piece -------------------------------------------- */
+
+#define G3SH_LIFT 0.01f             /* block: off the street, as the shadows (gta2_view3d.m) */
+
+/* The ends of an electro piece's ribbon (g3sh_ribbon, width wid): along its
+ * axis (g3sh_axis), len long, centred at its place pos lifted by wid/2 +
+ * G3SH_LIFT (Ruling S19). pos is the sprite's z, the street it stands on:
+ * the ribbon, turned to the eye, reaches wid/2 either side of its line, so
+ * from any eye it stays above the street, inside the upright card the 3D
+ * view draws from pos for the game's sprite. */
+void g3sh_electro_ends(const float pos[3], const float axis[3], float len, float wid, float a[3], float b[3]);
+
 /* ---- a frame's colour ----------------------------------------------------- */
 
 /* The mean colour (0..1) of the texels of the w x h rect at (x0, y0) of an

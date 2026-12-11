@@ -27,9 +27,10 @@
  *  - the electro gun's pieces (0xAF..0xBE): a streek ribbon (g3sh_ribbon)
  *    along the piece's axis (g3sh_axis: corner 0 -> 3; the trace saw one
  *    bolt only, so that this axis is the piece's long side is a weak
- *    inference), its length and width the corners', centred at its place,
- *    added, in the mean colour of GTA2's own frame (measured by gta2_view3d.m
- *    from the frame's texels, gta2_view3d_fx_electro_colour), fading out over
+ *    inference), its length and width the corners', centred at its place
+ *    lifted by half its width + 0.01 (off the street, Ruling S19), added,
+ *    in the mean colour of GTA2's own frame (measured by gta2_view3d.m from
+ *    the frame's texels, gta2_view3d_fx_electro_colour), fading out over
  *    its life; and a fainter coronastar at its middle. Until the colour is
  *    measured the piece stays the game's sprite (counted): no colour is
  *    invented. It needs the shot textures streek and coronastar (the cars
@@ -292,20 +293,20 @@ static fxq_t *q_add(float d) {
 }
 
 /* An electro gun's piece: a streek ribbon along its axis (corner 0 -> 3: the one bolt traced, a weak inference), its
- * length and width the corners', centred at its place, and a coronastar at its middle; both added, in the colour
- * measured from GTA2's frame. 1 taken; 0 the game's sprite. */
+ * length and width the corners', centred at its place lifted off the street (g3sh_electro_ends, Ruling S19), and a
+ * coronastar at its middle; both added, in the colour measured from GTA2's frame. 1 taken; 0 the game's sprite. */
 static int electro(const v3d_fx_sprite_t *s, float t) {
+    if (!(s->wid > 1e-4f)) return 0;                 /* no width from its corners: the game's sprite */
     if (!g3sh_have(g_shot, G3FX_ELECTRO)) return 0;  /* said once: convert again */
     if (!g_electro_n) { g_n_electro_wait++; return 0; }   /* the colour not measured yet: no colour invented */
     if (g_nq + 2 > MAX_Q) { g_lost++; return 0; }
     const float *eye = (const float *)(const void *)(g_u + 64);   /* U.eye */
     float a[3], b[3], fade = s->fade * (1 - t);
-    for (int k = 0; k < 3; k++) a[k] = s->pos[k] - s->axis[k] * 0.5f * s->len, b[k] = s->pos[k] + s->axis[k] * 0.5f * s->len;
+    g3sh_electro_ends(s->pos, s->axis, s->len, s->wid, a, b);
     fxq_t *r = q_add(s->d), *st = q_add(s->d);
     g3sh_ribbon(a, b, s->wid, eye, g_right, r->p);
     r->corners = 1, r->tex = (uint32_t)g_shot[G3SH_STREEK], r->add = 1;
-    memcpy(r->c, s->pos, sizeof r->c);
-    memcpy(st->c, s->pos, sizeof st->c);
+    for (int k = 0; k < 3; k++) r->c[k] = st->c[k] = 0.5f * (a[k] + b[k]);   /* the star at the ribbon's middle, lifted with it */
     st->w = st->h = ELECTRO_STAR * s->wid, st->tex = (uint32_t)g_shot[G3SH_CORONASTAR], st->add = 1;
     for (int k = 0; k < 3; k++) r->col[k] = st->col[k] = g_electro_rgb[k];
     r->col[3] = ELECTRO_ALPHA * fade, st->col[3] = ELECTRO_STAR_ALPHA * fade;

@@ -76,6 +76,39 @@ static void test_ribbon_axis_at_camera(void)
     CHECK(NEAR(dist3(q[0], q[3]), 0.1f) && NEAR(dist3(q[1], q[2]), 0.1f));
     for (k = 0; k < 3; k++) e[k] = q[3][k] - q[0][k];
     CHECK(NEAR(e[2], 0));                                               /* square to the view (along z here) */
+    /* as g3sh_axis makes them: a horizontal ribbon, the eye at its height on its line */
+    {
+        const float h0[3] = { 2, 3, 1 }, h1[3] = { 2.5f, 3, 1 }, heye[3] = { 10, 3, 1 }, hright[3] = { 0, 1, 0 };
+        g3sh_ribbon(h0, h1, 0.1f, heye, hright, q);
+        CHECK(finite4(q));
+        for (k = 0; k < 3; k++) e[k] = q[1][k] - q[0][k];
+        CHECK(NEAR(e[0], 0) && NEAR(e[1], 0.1f) && NEAR(e[2], 0));      /* across right, width */
+        for (k = 0; k < 3; k++) e[k] = q[3][k] - q[0][k];
+        CHECK(NEAR(e[0], 0) && NEAR(e[1], 0) && NEAR(fabsf(e[2]), 0.1f)); /* square to right and the view: upright */
+        CHECK(NEAR(q[0][0], 2.25f) && NEAR(q[2][0], 2.25f));            /* at the middle */
+    }
+}
+
+/* An electro piece's ribbon is lifted off the street (Ruling S19): from any eye, its lowest corner is at or above
+ * the sprite's z, and its middle (the coronastar's place) is wid/2 + G3SH_LIFT up. */
+static void test_electro_lift(void)
+{
+    const float pos[3] = { 10, 20, 2 }, axis[3] = { 1, 0, 0 }, right[3] = { 1, 0, 0 };
+    const float eyes[4][3] = { { 10, 20, 9 }, { 10, 14, 6 }, { 13, 23, 2.5f }, { 10, 20.5f, 2.01f } };
+    float a[3], b[3], q[4][3];
+    int e, i;
+    g3sh_electro_ends(pos, axis, 0.5f, 0.25f, a, b);
+    CHECK(NEAR(a[0], 9.75f) && NEAR(b[0], 10.25f) && NEAR(a[1], 20) && NEAR(b[1], 20));
+    CHECK(NEAR(a[2], 2 + 0.125f + G3SH_LIFT) && NEAR(b[2], a[2]));
+    for (e = 0; e < 4; e++) {
+        g3sh_ribbon(a, b, 0.25f, eyes[e], right, q);
+        CHECK(finite4(q));
+        for (i = 0; i < 4; i++) CHECK(q[i][2] >= pos[2]);
+    }
+    /* of no length (a degenerate axis): the square, still above */
+    g3sh_electro_ends(pos, axis, 0, 0.25f, a, b);
+    g3sh_ribbon(a, b, 0.25f, eyes[1], right, q);
+    for (i = 0; i < 4; i++) CHECK(q[i][2] >= pos[2]);
 }
 
 static void test_ribbon_zero_length(void)
@@ -167,6 +200,7 @@ int main(void)
     test_ribbon_flat();
     test_ribbon_axis_at_camera();
     test_ribbon_zero_length();
+    test_electro_lift();
     test_mean_rgb();
     test_have_kinds();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }

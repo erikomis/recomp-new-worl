@@ -2,14 +2,14 @@
  * the textures each kind needs. See gta2_shots3d.h. */
 #include "gta2_shots3d.h"
 
+#include <math.h>
+#include <stddef.h>
+
 #include "gta2_fx3d.h"
 
 const char *const g3sh_tex_name[G3SH_TEXS] = {
     "gunflash1", "gunflash2", "gunflash3", "gunflash4", "streek", "white", "coronastar", "bullethitsmoke",
 };
-
-#include <math.h>
-#include <stddef.h>
 
 int g3sh_axis(const float corner[4][3], float axis[3], float *len, float *wid)
 {
@@ -80,6 +80,17 @@ void g3sh_ribbon(const float a[3], const float b[3], float width, const float ey
         out[2][k] = mid[k] + s[k] + t[k];
         out[3][k] = mid[k] - s[k] + t[k];
     }
+}
+
+void g3sh_electro_ends(const float pos[3], const float axis[3], float len, float wid, float a[3], float b[3])
+{
+    float lift = 0.5f * wid + G3SH_LIFT;           /* the ribbon's half width faces the eye at most: above the street */
+    int k;
+    for (k = 0; k < 3; k++) {
+        a[k] = pos[k] - axis[k] * 0.5f * len;
+        b[k] = pos[k] + axis[k] * 0.5f * len;
+    }
+    a[2] += lift, b[2] += lift;
 }
 
 int g3sh_mean_rgb(const uint32_t *argb, const uint8_t *keyed, int stride, int x0, int y0, int w, int h, float rgb[3])
