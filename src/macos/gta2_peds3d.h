@@ -1,0 +1,217 @@
+/* GTA III people for GTA2's 3D view (mode B): the loader of the peds cache
+ * (format v1, written by tools/gta3_xbox_peds.py from the user's own GTA III
+ * Xbox disc; the byte layout is in tools/gta3_xbox/cache.py, the g3peds part),
+ * the table that maps a GTA2 ped to a GTA III model, the animation groups, and
+ * the per-ped maths: the clip choice, the pose (a bone palette) and a fixed
+ * pool of per-ped animation states. Pure C: no game data here, no drawing.
+ *
+ * The reader checks every count and size against the file and never reads past
+ * it; any error frees all it allocated and returns -1 with a reason that names
+ * the file. Nothing allocates after g3p_open: the tables, the groups and the
+ * pool are fixed-size structs, and the pose works on the caller's arrays.
+ *
+ * Matrices are 3 rows x 4, row-major, column vectors (the translation is
+ * m[3], m[7], m[11]), as in the cache and in gta2_cars3d.h.
+ *
+ * The bind pose. GTA III's peds lie in their bind pose: the height runs
+ * along +x of the skeleton's space (bbox_min/max are that box), and every clip's
+ * root rotation (about -y, ~90 degrees) stands the ped up: posed, +Z is up, the
+ * ped faces and walks toward +Y, its right is +x, and its origin is the waist
+ * (the feet near z -1.0 for the 1.8-unit cop). So a = b = NULL (the bind
+ * pose) is for checking, not for drawing.
+ *
+ * Skinning. The skinned body (part bone -1) has its vertices in the
+ * skeleton's space (the bind chain from the root's local); a body vertex goes
+ * to model space as sum_k w[k]/255 * palette[bone[k]] * v, where
+ * palette[i] = boneWorld[i] * inv[i] (the identity at the bind pose).
+ * A rigid part (bone >= 0, a head or a hand) is in part space and NEVER goes
+ * through the inverse bind: its vertices go to model space as
+ * boneWorld[bone] * m * v, built with g3p_rigid_matrix from the bone world
+ * matrices g3p_pose_full gives. */
+#ifndef GTA2_PEDS3D_H
+#define GTA2_PEDS3D_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "gta2_cars3d.h"            /* g3c_texture_t, g3c_sub_t: the same textures.bin and sub-mesh */
+
+#define G3P_MAX_BONES 16
+
+typedef struct {
+    float pos[3], nrm[3], uv[2];
+    uint8_t prelight[4];            /* rgba */
+    uint8_t w[4];                   /* skin weights, sum 255 */
+    uint8_t bone[4];                /* skeleton indices, < nbones */
+} g3p_vertex_t;                     /* 44 bytes, as in the file */
+
+typedef struct {
+    char name[24];                  /* "Swaist", ... */
+    int32_t parent;                 /* -1 for the root (bone 0), else an earlier bone */
+    float local[12];                /* bind-pose local */
+    float inv[12];                  /* inverse bind */
+} g3p_bone_t;
+
+typedef struct {
+    char name[24];
+    int32_t bone;                   /* -1: the skinned body; else the bone a rigid part follows */
+    float m[12];                    /* part to bone; the identity for the body */
+    uint32_t nverts, nidx, nsub;
+    g3p_vertex_t *verts;
+    uint16_t *idx;                  /* triangle list */
+    g3c_sub_t *subs;                /* paint 0, envmap 0 */
+} g3p_part_t;
+
+typedef struct {
+    char name[32];                  /* the index's GTA III name ("cop") */
+    char group[24];                 /* its animation group ("man") */
+    float bbox_min[3], bbox_max[3]; /* bind pose (lying along +x, see above), GTA III's units */
+    uint32_t nbones;                /* 1..G3P_MAX_BONES */
+    g3p_bone_t bones[G3P_MAX_BONES];
+    uint32_t nparts;
+    g3p_part_t *parts;
+} g3p_model_t;
+
+typedef struct {
+    float time;
+    float q[4];                     /* x y z w: the local rotation, applied as is */
+    float t[3];                     /* the local translation when the track has one, else 0 */
+} g3p_key_t;
+
+typedef struct {
+    char bone[24];                  /* matched to the skeleton by name, case-insensitive */
+    uint32_t nkeys;                 /* 0: the bone keeps its bind local */
+    uint32_t has_trans;             /* 0/1 */
+    g3p_key_t *keys;                /* times non-decreasing */
+} g3p_track_t;
+
+typedef struct {
+    char name[24];                  /* "walk_civi" */
+    float duration;                 /* seconds, >= 0 */
+    uint32_t ntracks;
+    g3p_track_t *tracks;
+} g3p_anim_t;
+
+typedef struct {
+    char sha256[65];                /* the disc image's, from index.txt */
+    uint32_t nmodels;               /* in index order */
+    g3p_model_t *models;
+    uint32_t nanims;
+    g3p_anim_t *anims;
+    uint32_t ntextures;
+    g3c_texture_t *textures;
+    uint8_t *tex_blob;              /* textures.bin as read; textures[].data points in */
+} g3p_cache_t;
+
+/* 0 ok, -1 with the reason in why (why may be NULL or n 0). On -1 *c is empty
+ * and nothing is left allocated. */
+int g3p_open(g3p_cache_t *c, const char *dir, char *why, size_t n);
+void g3p_close(g3p_cache_t *c);                     /* frees everything; safe twice */
+const g3p_model_t *g3p_model(const g3p_cache_t *c, const char *name);  /* by index name; NULL if absent */
+const g3p_anim_t *g3p_anim(const g3p_cache_t *c, const char *name);    /* NULL if absent */
+
+/* ---- the peds table -------------------------------------------------------
+ * One line per key: "<key> <model> [<model>...]", '#' starts a comment. key is
+ * a remap number 0..254, "none" (remap 0xFF), "player" or "default"; each key
+ * at most once. No allocation: the struct holds it all. */
+#define G3P_TABLE_KEYS 258          /* remaps 0..255 (255 = none), player, default */
+#define G3P_TABLE_NAMES 1024        /* model names over all lines */
+#define G3P_NAME 32
+
+typedef struct {
+    uint16_t first[G3P_TABLE_KEYS], count[G3P_TABLE_KEYS];
+    uint32_t nnames;
+    char names[G3P_TABLE_NAMES][G3P_NAME];
+} g3p_table_t;
+
+int g3p_table_load(g3p_table_t *t, const char *path, char *why, size_t n);
+/* is_player: the "player" list (else "default"); else the remap's list (255:
+ * "none"; outside 0..255 or unlisted: "default"). The pick from a list is
+ * stable: a hash of ped_ptr modulo its length. NULL when nothing applies. */
+const char *g3p_table_pick(const g3p_table_t *t, int remap, int is_player, uint32_t ped_ptr);
+
+/* ---- the animation groups -------------------------------------------------
+ * config/gta3-ped-animgroups.txt: "<group> walk=<a> run=<a> sprint=<a> idle=<a>",
+ * '#' comments, all four clips on every line, each group once. */
+enum { G3P_IDLE = 0, G3P_WALK = 1, G3P_RUN = 2, G3P_SPRINT = 3, G3P_CLIPS = 4 };
+#define G3P_MAX_GROUPS 32
+
+typedef struct {
+    uint32_t n;
+    char group[G3P_MAX_GROUPS][24];
+    char clip[G3P_MAX_GROUPS][G3P_CLIPS][24];      /* [group][G3P_IDLE..G3P_SPRINT] */
+} g3p_groups_t;
+
+int g3p_groups_load(g3p_groups_t *g, const char *path, char *why, size_t n);
+const char *g3p_group_clip(const g3p_groups_t *g, const char *group, int clip);   /* NULL if unknown */
+
+/* ---- the clip and its pace ------------------------------------------------ */
+
+/* G3P_IDLE below walk_min, G3P_WALK below run_min, else G3P_RUN (the
+ * thresholds are the caller's). */
+int g3p_choose(float speed, float walk_min, float run_min);
+
+/* The forward (+Y) travel per second of the clip's root (its first track with
+ * a translation): (last key's y - first key's y) / (their time apart), in GTA
+ * III units at rate 1. 0 when no track moves (an idle). */
+float g3p_anim_stride(const g3p_anim_t *a);
+
+/* ---- the pose -------------------------------------------------------------
+ * Samples a at time t and b at tb (each looping over its duration, slerp
+ * between keys, the first/last key before/after them), mixes the rotations
+ * by blend (0 = a only, 1 = b only; translations are mixed linearly), and
+ * chains to model space. a or b may be NULL: the bind pose stands in.
+ * Bones without a track (or with no keys) keep their bind local. The root's
+ * track translation replaces the root's local translation; other bones keep
+ * their bind translation. drop_root_xy zeroes the x and y of the root's
+ * translation after the mix (the game moves the ped, not the clip).
+ * out_palette[i] = boneWorld[i] * inv[i]; bones past nbones are the identity. */
+void g3p_pose(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim_t *b, float tb,
+              float blend, int drop_root_xy, float out_palette[G3P_MAX_BONES][12]);
+/* The same, also giving the bone world matrices (either output may be NULL). */
+void g3p_pose_full(const g3p_model_t *m, const g3p_anim_t *a, float t, const g3p_anim_t *b, float tb,
+                   float blend, int drop_root_xy, float out_palette[G3P_MAX_BONES][12],
+                   float out_world[G3P_MAX_BONES][12]);
+/* A rigid part's part-to-model matrix: bone_world * m (no inverse bind). */
+void g3p_rigid_matrix(const float bone_world[12], const float m[12], float out[12]);
+
+/* ---- the pool of per-ped animation states --------------------------------- */
+#define G3P_POOL 256
+
+typedef struct {
+    uint32_t ped;                   /* the GTA2 ped pointer; 0 marks a free slot */
+    char model[G3P_NAME];           /* the model's name when the slot was set */
+    int clip;                       /* the current clip (G3P_IDLE..), -1 before the first step */
+    int prev_clip;                  /* the clip being faded out, -1 none */
+    float t, prev_t;                /* their play times, seconds (not wrapped: g3p_pose loops) */
+    float blend;                    /* the weight of prev_clip: 1 at a change, down to 0 over 0.15 s */
+    float pos[3];                   /* the last position given, GTA2 blocks */
+    uint64_t frame;                 /* the last frame it was seen */
+} g3p_slot_t;
+
+typedef struct {
+    uint32_t frames_per_s;          /* the frame clock's rate (g3p_pool_init) */
+    uint32_t full;                  /* how many g3p_pool_get calls found no slot */
+    g3p_slot_t slots[G3P_POOL];
+} g3p_pool_t;
+
+/* Empties the pool; frame numbers given to g3p_pool_get count at frames_per_s
+ * (0 is taken as 30). */
+void g3p_pool_init(g3p_pool_t *p, uint32_t frames_per_s);
+/* The slot of ped (non-zero), seen now at pos (GTA2 blocks) on frame. A slot
+ * is (re)set (no clip, times 0, no blend) when it is new, when its model is
+ * not model, when pos is more than 1 block from its last, or when it was not
+ * seen for over 2 s (a reused ped pointer). A new ped takes a free slot; when
+ * there is none, the slots unseen for over 2 s are freed first. NULL when the
+ * pool is still full (counted in p->full) or ped is 0. */
+g3p_slot_t *g3p_pool_get(g3p_pool_t *p, uint32_t ped, const char *model, const float pos[3], uint64_t frame);
+
+/* Advances the slot by dt seconds (clamped to 0..0.1) at the rate
+ * speed / (stride * scale), clamped to 0.5..2.0 (1 for G3P_IDLE or no stride);
+ * speed in GTA2 blocks/s, stride from g3p_anim_stride, scale in GTA2 blocks
+ * per GTA III unit. A clip change starts the new clip at 0 and a 0.15 s
+ * cross-fade from the old one (blend 1 -> 0); the first clip starts with none.
+ * Draw with g3p_pose(m, clip's anim, s->t, prev's anim, s->prev_t, s->blend, ...). */
+void g3p_step(g3p_slot_t *s, int clip, float speed, float stride, float scale, float dt);
+
+#endif

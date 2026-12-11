@@ -1,0 +1,9 @@
+# GTA2 ped -> GTA III ped model, for GTA2's 3D view (mode B with the user's own GTA III Xbox peds).
+# Line: <key> <model> [<model>...]; '#' starts a comment. Names only, no game data.
+# key: a GTA2 ped remap number 0..254, "none" (remap 0xFF, the ped's own colours), "player" (the
+# player's ped) or "default" (any remap not listed); each key at most once. <model> is a GTA III ped
+# name as the peds cache's index.txt lists it (tools/gta3_xbox_peds.py convert). With several models,
+# each ped keeps one of them (a stable pick from its pointer). A ped whose key has no line, with no
+# default line either, stays a sprite. The owner may edit this file.
+
+player  player   # the player is GTA III's player

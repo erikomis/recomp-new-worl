@@ -161,6 +161,7 @@ if(APPLE)
             src/macos/gta2_view3d_carfit.c
             src/macos/gta2_view3d_cars.m
             src/macos/gta2_cars3d.c
+            src/macos/gta2_peds3d.c
             src/macos/gta2_saves.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
@@ -203,6 +204,9 @@ if(APPLE)
             PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
         # The GTA2 -> GTA III cars table beside the program (and its ini), where gta2_view3d_cars.m reads it.
         configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-cars.txt" COPYONLY)
+        # The GTA2 -> GTA III peds table and the GTA III animation groups, beside the program likewise.
+        configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-peds.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-peds.txt" COPYONLY)
+        configure_file("${CMAKE_SOURCE_DIR}/config/gta3-ped-animgroups.txt" "${CMAKE_BINARY_DIR}/bin/gta3-ped-animgroups.txt" COPYONLY)
         set_target_properties(gta2 PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
             OUTPUT_NAME gta2)
@@ -290,6 +294,22 @@ if(APPLE)
             set_tests_properties(gta2_cars3d_fixture_write PROPERTIES FIXTURES_SETUP cars3d_fixture)
             set_tests_properties(gta2_cars3d_fixture_v2_write PROPERTIES FIXTURES_SETUP cars3d_fixture)
             set_tests_properties(gta2_cars3d PROPERTIES FIXTURES_REQUIRED cars3d_fixture
+                ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
+            # GTA III people for GTA2's 3D view: the peds cache loader, the tables, the pose and the pool. Pure C, under
+            # ASan/UBSan; the fixture cache is written into the build dir first (a fixture test). The real cache in bin/gta3-peds
+            # is checked too when the user has converted one there (skipped otherwise).
+            add_executable(gta2_peds3d_test tests/gta2_peds3d_test.c src/macos/gta2_peds3d.c)
+            target_include_directories(gta2_peds3d_test PRIVATE src/macos)
+            target_compile_options(gta2_peds3d_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_peds3d_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_peds3d_test PRIVATE m)
+            add_test(NAME gta2_peds3d_fixture_write COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_peds.py" fixture "${CMAKE_BINARY_DIR}/peds3d-fixture")
+            add_test(NAME gta2_peds3d COMMAND gta2_peds3d_test "${CMAKE_BINARY_DIR}/peds3d-fixture"
+                "${CMAKE_SOURCE_DIR}/config/gta2-gta3-peds.txt" "${CMAKE_SOURCE_DIR}/config/gta3-ped-animgroups.txt"
+                "${CMAKE_BINARY_DIR}/bin/gta3-peds")
+            set_tests_properties(gta2_peds3d_fixture_write PROPERTIES FIXTURES_SETUP peds3d_fixture)
+            set_tests_properties(gta2_peds3d PROPERTIES FIXTURES_REQUIRED peds3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # GTA III cars in GTA2's 3D view: the per-car maths and the map's slope and ground helpers. Pure C, under ASan/UBSan.
             add_executable(gta2_view3d_carfit_test tests/gta2_view3d_carfit_test.c src/macos/gta2_view3d_carfit.c
