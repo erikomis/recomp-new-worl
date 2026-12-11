@@ -3497,3 +3497,40 @@ especificação estão lá.
 fica caixa. Não se sabe ainda se um carro queimado troca o modelo para uma
 carcaça (72 a 81): não houve carro queimado nesta execução. Se não trocar,
 ele seria desenhado inteiro: a ver na Tarefa 6.
+
+## Vista 3D com carros do GTA III: medido, sustentado e escrito (10 de dezembro de 2026)
+
+**Medido** (`work/t7/fps.sh`, 24 execuções curtas, `--3d`, sem som, linhas
+`[fps]`): wil (a direção), ste e bil, 1080p e 1440p, `--fps 60` e `120`, com
+`cars3d=gta3` e com `cars3d=boxes`. A 60 quadros, os dois modos ficam em
+57,6-60,2 por segundo (janelas mais baixas 53,8-60,2). A 120, os modelos
+dão 115,1-120,1 e as caixas 109,6-120,1; no 1080p de ste e bil os modelos
+ficam 3-4 quadros abaixo das caixas (janelas mais baixas 107,6 e 108,2
+contra 119,2 e 119,6) e em wil acima delas (115,5 contra 109,6, caixas com
+uma janela de 90,6). São execuções únicas; os ticks ficaram em 30,2-30,4
+sempre. Tabela completa em docs/macos.md.
+
+**Fôlego.** 30 minutos a 1080p e `--fps 120`, 3D ligado e `cars3d=gta3`, sem
+som, jogo por script; wil e, pelo menu (sair, menu principal, Start Play in
+Area), troca para bil aos 1040 s. A troca foi confirmada (`[3d] map:
+rebuilt for data\bil.gmp`; as leituras dos minutos 20 a 30 dizem bil), a
+câmera encaixou na troca e em três renascimentos, e nada travou. `leaks` a
+cada 5 minutos: 418 vazamentos, 19968 bytes nas seis leituras, 17 raízes
+(3 delas o XPC do sistema), nenhuma linha com o jogo ou a vista 3D;
+pegada 836-882 MB, sem crescer.
+
+**Limites, como escritos em docs/macos.md:** sem portas, dano nem vidro
+quebrado; sem faróis (nenhum estado de luzes legível; uma linha no log);
+a largura pode diferir da colisão do GTA 2 (proporção do GTA III, escala
+uniforme pelo comprimento); carros que a tabela dá como `nenhum` ficam
+caixa (a regra e a lista estão em `config/gta2-gta3-cars.txt`);
+não se sabe se um carro queimado troca para a carcaça (nenhum foi visto
+queimado); a inclinação em rampa só tem o teste de unidade, nenhuma rampa
+foi capturada no jogo; o cache é lido na thread de desenho ao ligar a opção
+(um quadro de pausa); um extra por carro, escolhido pelo ponteiro do carro.
+O conversor só funciona com o disco do próprio usuário (a imagem Xbox do
+dono do projeto é a única testada; o SHA-256 da imagem fica em `index.txt`
+e o carregador apenas o lê, sem comparar) e a pasta convertida nunca deve
+ser distribuída. Repetições: 0 ticks diferentes (corrida de 1483 e
+caminhada de 1037 ticks, contra 3D desligado, nos dois modos); `leaks` 419
+nos dois modos.

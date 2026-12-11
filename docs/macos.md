@@ -1137,6 +1137,88 @@ earlier measurements are in the audit:
   With 3D on the live allocations step once by about 32 thousand (between
   10 and 15 minutes) and stay there.
 
+**3D cars from your GTA III.** With your own copy of GTA III for the Xbox,
+the 3D view draws GTA2's cars as GTA III's models instead of the boxes under
+their sprites. Nothing from GTA III is in this repository or its builds.
+- **Convert your disc once**, from the repository:
+  `python3 tools/gta3_xbox_cars.py convert <your GTA III Xbox image.iso> build-macos/bin/gta3-cars`.
+  It reads the image and never changes it, and writes the cars (models,
+  textures, wheels, the env map) into that folder (about 14 MB, 52 cars on
+  the user's image; `index.txt` keeps the image's SHA-256, and the loader
+  only reads it). It was written and tested against one image, the Xbox
+  disc of the project's owner; another image that lacks the files it reads
+  (`data/default.ide`, `models/gta3.img`...) stops with one line and leaves no
+  folder. **Never distribute the converted folder**: it is GTA III's art.
+- **Options.** `[game] cars3d=gta3|boxes` (default `gta3`) and `cars3d_dir`
+  (default: `gta3-cars` beside the binary) in `gta2-macos.ini`; F10's "3D
+  cars" item (GTA2 only) switches "GTA III models" and "Boxes" and saves the
+  choice. With no cache, or one that does not read (a missing folder, a cut
+  `.g3m`), the log has one line and every car is a box. The table
+  `config/gta2-gta3-cars.txt`, copied beside the binary, says which GTA III
+  car stands for each GTA2 model (the key is the byte at car+0x84); you may
+  edit it. A model is fitted by the GTA2 car's length (uniform scale), put
+  on the ground by the wheels, pitched on slopes and turned by the
+  corners' heading; the wheels steer and spin; the colour is the sprite's
+  roof colour on the model's paint, and one of its extras is chosen by the
+  car's pointer.
+- **Replays and leaks.** The game's logic is untouched: with F9 pressed six
+  times and the option toggled twice, the drive (1483 ticks) and the walk
+  (1037) differ in 0 ticks from the 3D-off runs, for both `gta3` and
+  `boxes`. `leaks` counted 419 in both modes at 50, 80 and 115 s: the same
+  19 roots, four of them the system's XPC, none naming the game or the 3D
+  view.
+- **The rate.** 1080p and 1440p, `--fps 60` and `120`, `[fps]` lines
+  (`work/t7/fps.sh`), frames a second, mean (lowest 5 s window), `gta3`
+  against `boxes`; the game's ticks stayed 30.2-30.4:
+
+  | City | Res | 60 gta3 | 60 boxes | 120 gta3 | 120 boxes |
+  |---|---|---|---|---|---|
+  | wil | 1080p | 58.0 (54.4) | 57.9 (54.2) | 115.5 (108.6) | 109.6 (90.6) |
+  | wil | 1440p | 57.9 (54.4) | 57.6 (53.8) | 115.1 (108.0) | 115.4 (108.2) |
+  | ste | 1080p | 60.0 (59.6) | 60.2 (60.0) | 116.2 (107.6) | 119.8 (119.2) |
+  | ste | 1440p | 60.2 (60.0) | 60.2 (60.2) | 120.0 (119.6) | 120.0 (119.8) |
+  | bil | 1080p | 60.2 (60.0) | 60.1 (59.8) | 117.0 (108.2) | 119.8 (119.6) |
+  | bil | 1440p | 60.1 (60.0) | 60.2 (60.2) | 120.1 (120.0) | 120.1 (120.0) |
+
+  The models cost nothing at 60 and 1440p. At 1080p and 120 the models
+  ran 3-4 frames a second under the boxes in ste and bil (lowest windows
+  108 against 119) and above them in wil, whose boxes run had a lowest
+  window of 90.6; the runs are single and the wil drive's noise is of that
+  size. These runs are faster than the 3D table above because the map check
+  was made cheap after it.
+- **Soak.** 30 minutes at 1080p and `--fps 120` with 3D on and `cars3d=gta3`,
+  silent, scripted play (walking and short drives), wil first and the city
+  changed through the menu (quit, main menu, Start Play in Area) to bil at
+  1040 s: the city change was confirmed (`[3d] map: rebuilt for
+  data\bil.gmp`, the readings at minutes 20-30 say bil), the camera
+  snapped on it and on three respawns, and nothing crashed (the game was
+  alive at minute 30). `leaks` every 5 minutes: 418 leaks, 19968 bytes at
+  all six readings, 17 roots (3 of them the system's XPC), no line naming the
+  game or the 3D view (`work/t7/soak-on/`). Footprint 836-882 MB, no
+  growth (the malloc total moves between 115 and 177 MB from reading to
+  reading and comes back, 118 MB at minute 25; not explained here).
+
+**Limits of the cars.**
+- No doors, damage or broken glass: the model is the whole, undamaged car.
+- No car lights: no readable lights state was found (the game's lights are
+  the map's and objects'; which bit of a car's overlay mask is a headlight
+  is the style's convention). The log says so once ("lights not shown").
+- The width can differ from GTA2's collision box, by design: the model keeps
+  GTA III's proportions and is scaled uniformly from the length.
+- A GTA2 model the table gives `none` stays the box with its sprite. The
+  rule: a model with no GTA III car of its shape (trailers, trains, the
+  wrecks 72-81...) is `none`; the table file lists them, with the reason
+  for each line.
+- A burnt car is not known to change its model number to a wreck's (none was
+  seen burnt): if it keeps its number it is drawn whole.
+- The ramp pitch is checked by the unit test (a hand-built 45 degree ramp)
+  only; no model car was caught on a ramp in the game.
+- The cache is read on the drawing thread when the option is turned on (or at
+  the first 3D frame): a one-frame hitch. The shaders compile on the first
+  3D frame.
+- One extra part (spoiler, roof sign...) is chosen by the car's pointer, so
+  it is stable for a car but not tied to its model's paint.
+
 **Known limits.**
 - People stand upright as flat cards showing their top-down art (a walking
   sprite seen from above), facing the camera; there is nothing else to
@@ -1164,9 +1246,9 @@ earlier measurements are in the audit:
   the dark sky and fog are unverified below 1.00.
 - HD tiles in 3D are unit-tested only (`gta2_view3d_tiles_test`); no pack on
   this machine.
-- A mode with GTA3/Vice City models (B) and GTA3's controls (C) are future
-  work, and need the player's own copies of those games (B's cars are
-  designed in
+- GTA3's controls (C), and the rest of mode B beyond the cars, are future
+  work, and need the player's own copies of those games (the cars are
+  described above; design in
   [the GTA3 cars design](superpowers/specs/2026-12-10-gta2-3d-cars-gta3-design.md)).
 
 **Levers.** `GTA2_3D_CHECK=topdown` (`GTA2_3D_TOPDOWN_DUMP=DIR`,
