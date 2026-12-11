@@ -3732,3 +3732,90 @@ cidade). Os modelos apareceram nas duas cidades (de 1 a 26 por quadro).
 - a pasta convertida (`gta3-peds`, 79 modelos, 22 clipes, 77 texturas, 5,1 MB)
   é a arte do GTA III e nunca deve ser distribuída; o conversor foi testado
   só com a imagem Xbox do dono do projeto.
+
+## Vista 3D com fogo do GTA III: medido, sustentado e escrito (2026-12-11)
+
+**O que foi feito.** Com o cache v2 do conversor (`tools/gta3_xbox_cars.py
+convert` de novo, 52 carros, 7 rodas, 220 texturas, 18 MB), a vista 3D
+desenha o que o jogo faz com um carro e as partículas do GTA 2 com arte do
+GTA III, só lendo o estado do jogo (dano em car+0x74, estágio em +0x8C,
+contagem da carcaça em +0xA9) e sem mudar a lógica. A opção é `[game]
+fx3d=gta3|sprites` (padrão `gta3`) e o item "3D effects" do F10.
+- **Amassados:** estágios 3 e 4 e carcaça usam as peças `_dam` do modelo;
+  o estado é lido a cada quadro, nunca guardado.
+- **Carbonizado:** carcaça desde o instante da explosão (dano 0x7D01):
+  pintura quase preta (12/255), texturas e materiais sem textura a 0,22,
+  luz a 0,5, sem mapa de ambiente; as rodas junto. As carcaças que o jogo
+  coloca (chaves 72 a 81, marcadas `burnt` na tabela) são sempre carbonizadas
+  e amassadas, nunca soltam fogo do motor e usam carros civis do GTA III
+  escolhidos pela forma (o limite de no máximo duas vezes não vale para elas).
+- **Fumaça e fogo do motor** saem do ponto do motor (o capô; o ponto do
+  modelo no v2, senão a regra do conversor), na taxa do GTA III, cada
+  partícula nascida na hora devida entre dois quadros. Uma carcaça só queima
+  depois da contagem de 50 ticks do GTA 2 (car+0xA9).
+- **Partículas do GTA 2 com arte do GTA III:** fumaça (0x60..0x6E), fogo
+  (0x93..0xA2), explosões e chamas de pessoa viram quadriláteros virados para
+  a câmera. Uma explosão do GTA III por sprite de anel do GTA 2, mais bolas de
+  fogo do GTA III para os sprites de bola de fogo (sem "quartos": o log de
+  execução mostrou um anel por explosão); os tamanhos seguem os cantos do
+  próprio sprite do jogo (o anel cresce de 1 a 4,7 blocos), não os pixels da
+  imagem. Com mais de cinco quadriláteros de explosão num bloco, o alfa é
+  dividido pela contagem (o GTA 2 mantém cerca de 25 bolas de fogo no mesmo
+  lugar, que somadas davam uma coluna branca).
+- **Cache v1:** sem amassados, partículas como sprites do jogo, e uma linha
+  no log pedindo para rodar o conversor de novo (v2).
+
+**Repetições** (`tools/compare_gta2_replay.py`, 3D desligado contra 3D ligado):
+fogo (wil, do estágio 3 à carcaça, 115 s), caminhada (55 s, 1080p) e direção
+(72 s), com `fx3d=gta3` (F9, "3D effects" e "3D cars" alternados, um F9
+durante a explosão) e com `fx3d=sprites`: 0 ticks diferentes nas seis (1661,
+1037 e 1483 ticks em comum com gta3; 1712, 1037 e 1483 com sprites). Com
+`fx3d=sprites` e carros como caixas, quatro quadros do fogo ficam idênticos,
+pixel a pixel, aos do binário de antes (`identical: true`). `leaks` no
+fogo, a 110 s e 130 s: 419 vazamentos, 20048 bytes, nos dois modos, igual ao
+que vem com a opção desligada.
+
+**Medido.** O mesmo trajeto de fogo (wil, tiro de pistola num carro parado:
+estágio 3, estágio 4, a explosão perto do tick 1330, a carcaça queimando
+depois), `--fps 120`, tabela de 83 chaves e cache v2 desta sessão, carros
+`gta3`, sem som, duas execuções de 115 s para cada combinação, linhas `[fps]`
+(`work/f6/fps.sh`). Quadros por segundo na janela de 5 s que contém a
+explosão, `fx3d=gta3` contra `fx3d=sprites`: a 1080p, 119,6 e 119,2 contra
+119,4 e 119,4 (média da execução 117,0 e 117,5 contra 117,0 e 117,6; janelas
+mais baixas 108,2 e 108,2 contra 108,0 e 108,4, as mesmas nos dois modos,
+entre os ticks 650 e 960, antes do primeiro tiro); a 4K, 70,2 e 63,8 contra
+62,0 e 64,4 (médias 83,3 e 86,9 contra 87,5 e 84,0; mais baixas 50,0 e 52,6
+contra 52,2 e 51,0). Os ticks ficaram em 30,2 a 30,8. A 4K as janelas antes
+da explosão, sem fogo nenhum, já rodavam a 50-53 em ambos os modos, e a
+da explosão ficou acima (62-70): `gta3` e `sprites` ficam dentro da diferença
+entre duas execuções do mesmo modo; a 4K a 120 continua abaixo de 120,
+como antes. Os efeitos não custaram nada medido.
+
+**Fôlego.** 30 minutos a 1080p e `--fps 120`, 3D ligado, `cars3d=gta3` e
+`fx3d=gta3`, cache v2, tabela de 83 chaves, sem som, jogo por script
+(`work/f6/soak.sh`): wil com o trajeto de fogo, depois salvas de foguete por
+tick, e aos 1040 s a troca de cidade pelo menu (sair, tela de resultados,
+menu principal, Play, Start Play in Area) para bil, confirmada por `[3d] map:
+rebuilt for data\bil.gmp` e pelas leituras dos minutos 20 a 30. O jogador foi
+preso duas vezes (a câmera encaixou em cada renascimento) e nada travou.
+`leaks` a cada 5 minutos: 419 vazamentos, 20048 bytes nas seis leituras,
+nenhuma linha com o jogo ou a vista 3D; pegada 846, 848, 680, 875, 856 e
+821 MB, sem crescer. **Ressalva:** o fôlego viu uma só explosão de carro (a do
+trajeto, com a carcaça queimando e o fogo do motor: 11 de 343 janelas de 5 s
+desenharam fogo do GTA III, 6 fumaça, 1 uma explosão com anel). A troca de
+nível não zera o tick do mundo, então o script por tick não se repete
+reiniciando o nível, e as salvas de foguete depois do trajeto não
+explodiram (o jogador ficou sem armas depois da prisão). As explosões
+repetidas ficaram cobertas fora desta execução: o trajeto de fogo em processo
+novo oito vezes para a taxa acima e os `leaks` das repetições anteriores (419
+a 110 s e 130 s, ligado e desligado).
+
+**Limites, como escritos em docs/macos.md:** a chama de uma pessoa
+queimando é uma só chama estreita e alta do GTA III (o sprite de chama do
+jogo é estreito), não várias chamas pequenas no corpo; o carbonizado é
+literal (quase preto, pouco detalhe de textura); nenhuma carcaça colocada
+pelo jogo (chaves 72 a 81) apareceu nas execuções de teste, então essas dez
+estão conferidas pela tabela e pelos testes de unidade, não vistas em jogo;
+os tamanhos, alfas e velocidades da fumaça e do fogo foram ajustados a olho
+contra as capturas (`src/macos/gta2_fx3d.h`), sem referência do GTA III ao
+lado. (`work/f6/`, evidência local, não versionada.)

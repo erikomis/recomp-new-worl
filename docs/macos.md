@@ -1146,8 +1146,11 @@ their sprites. Nothing from GTA III is in this repository or its builds.
   textures, wheels, the env map, and for later features the dents and
   fire effects) into that folder (cache format v2, 18.5 MB measured for 52
   cars, 7 wheels and 220 textures on the user's image; the game reads v1 and
-  v2 caches, and uses v2's dents and fire in a later feature; `index.txt` keeps the image's SHA-256, and the loader
-  only reads it). It was written and tested against one image, the Xbox
+  v2 caches, and uses v2's dents and fire (below); `index.txt` keeps the
+  image's SHA-256, and the loader only reads it). **Run the converter again
+  to get v2**: with a v1 cache the cars are as before, but there are no dents,
+  smoke, fire and explosions stay GTA2's sprites, and the log has one line
+  asking you to convert again. It was written and tested against one image, the Xbox
   disc of the project's owner; another image that lacks the files it reads
   (`data/default.ide`, `models/gta3.img`...) stops with one line and leaves no
   folder. **Never distribute the converted folder**: it is GTA III's art.
@@ -1203,22 +1206,119 @@ their sprites. Nothing from GTA III is in this repository or its builds.
   growth (the malloc total moves between 115 and 177 MB from reading to
   reading and comes back, 118 MB at minute 25; not explained here).
 
+**Dents, charring and GTA III fire (needs the v2 cache).** The same GTA III
+files give the 3D view what the game does to a car, drawn in 3D and read from
+the game's own state (the damage at car+0x74, the stage at +0x8C, the wreck
+countdown at +0xA9) without changing it. F10's "3D effects" (`[game]
+fx3d=gta3|sprites`, default `gta3`, saved) switches it; `sprites` draws
+GTA2's own particle sprites as before, and the cars' dents and charring
+follow "3D cars".
+- **Dents.** A car at stage 3 (smoking) or 4 (burning) or wrecked is drawn
+  with GTA III's damaged parts (the `_dam` ones, e.g. the bonnet and the
+  bumpers, where the model has them) in place of the whole ones. The state is read each frame, so a car
+  that is repaired or replaced is whole again.
+- **Burnt cars.** A wrecked car (damage 0x7D01, from the instant it
+  explodes) is charred: the paint near black (12/255), textures and
+  untextured materials at 0.22, the light at 0.5, no env map. The wheels
+  are charred with it. The wrecks the game places (car keys 72..81 in the
+  table, marked `burnt`) are always charred and dented, never give engine
+  fire, and are GTA III's civilian cars fitted by shape (a model may serve
+  a wreck besides its own cars: the at-most-twice cap does not apply to
+  them).
+- **Fire and smoke from the engine.** A smoking, burning or wrecked car
+  gives GTA III smoke and fire particles at its engine point (the bonnet; the
+  model's own point in v2, else a point 0.75 up the front), at GTA III's
+  rate, a particle born at its due time between frames, seen see-through
+  (smoke) or added (fire). A wrecked car burns only after GTA2's 50-tick
+  wreck countdown (car+0xA9) has run out, as the game's own wreck does.
+- **GTA2's own particles drawn as GTA III's.** The game's smoke (sprite
+  frames 0x60..0x6E), fire (0x93..0xA2), explosions and flames on people
+  become camera-facing quads with GTA III's textures. An explosion is one
+  GTA III explosion for each ring sprite GTA2 draws (there are no
+  "quarters": one ring per blast) plus GTA III fireballs for GTA2's
+  fireball sprites; their sizes are those of the game's own sprite corners
+  (the ring grows 1 to 4.7 blocks), not the image's pixels. GTA2 keeps about
+  25 fireballs at one place, which added up to a white column, so a quad
+  with more than five explosion quads within a block shares its alpha by
+  that count. A particle the table does not know stays GTA2's sprite (counted
+  in the five-second `[3d] fx:` line).
+- **Replays and leaks.** The logic is untouched: the fire route (wil, from
+  stage 3 to the wreck), the walk and the drive, 3D off against 3D on with
+  `fx3d=gta3` (F9, "3D effects" and "3D cars" toggled, once during the
+  explosion) and with `fx3d=sprites`: 0 ticks differ in all six (1661, 1037
+  and 1483 ticks in common for gta3, 1712 for the fire with sprites). With
+  `fx3d=sprites` and cars as boxes the picture is pixel-identical to the
+  build before this feature (four frames of the fire route). `leaks`: 419
+  in both modes, the same as with the option off.
+- **The rate with the fire.** The fire route (wil, shot to stage 3, stage 4
+  and the explosion at about tick 1330, the wreck burning after;
+  `work/fire/README.txt` p3 keys), `--fps 120`, the 83-key table at this
+  commit and the v2 cache (cars `gta3`), `fx3d=gta3` against `fx3d=sprites`,
+  silent, two runs each, 115 s, `[fps]` lines (`work/f6/fps.sh`, local
+  evidence, not committed). Frames a second, the 5 s window that holds the
+  explosion (the whole run's mean, lowest window in brackets); the game's
+  ticks stayed 30.2-30.8:
+
+  | Res | gta3, run 1 / 2 | sprites, run 1 / 2 |
+  |---|---|---|
+  | 1080p | 119.6 / 119.2 (117.0 (108.2) / 117.5 (108.2)) | 119.4 / 119.4 (117.0 (108.0) / 117.6 (108.4)) |
+  | 4K | 70.2 / 63.8 (83.3 (50.0) / 86.9 (52.6)) | 62.0 / 64.4 (87.5 (52.2) / 84.0 (51.0)) |
+
+  At 1080p the explosion costs nothing in either mode (the run's lowest
+  windows, 108, are the same ones in both, at ticks 650-960, before the first shot). At 4K
+  the picture is the 3D view's own cost: the windows before the explosion,
+  with no fire at all, already ran 50-53 frames a second in both modes, and
+  the explosion's window was higher (62-70) in both; gta3 and sprites are
+  within the difference between two runs of the same mode (62.0 and 64.4;
+  70.2 and 63.8). The fire effects add no measured cost here; 4K at 120
+  stays short of 120, as before.
+- **Soak with the fire.** 30 minutes at 1080p and `--fps 120`, 3D on, cars
+  `gta3` and `fx3d=gta3`, the v2 cache and the 83-key table, silent, scripted
+  (`work/f6/soak.sh`, local evidence, not committed): wil with the fire route
+  (the pistol into a parked car: stage 3, stage 4, the explosion at tick
+  about 1330 and the wreck burning after), then rocket volleys by world tick,
+  and at 1040 s the city changed through the menus (quit, results screen,
+  main menu, Play, Start Play in Area) to bil: confirmed by `[3d] map:
+  rebuilt for data\bil.gmp` and the readings at minutes 20-30. The player
+  was busted twice (the camera snapped on each respawn) and nothing crashed.
+  `leaks` every 5 minutes: 419 leaks, 20048 bytes at all six readings, no
+  line naming the game or the 3D view; footprint 846, 848, 680, 875, 856 and
+  821 MB, no growth. What it did not do: **repeat the explosion.** The soak
+  saw one car explosion (the route's, with its burning wreck and the engine
+  fire: 11 of its 343 five-second windows drew GTA III fire, 6 smoke, 1 an
+  explosion and its ring). A level change does not reset the world tick, so
+  the tick script cannot be looped by restarting the level, and the rocket
+  volleys after the route did not explode (the player was unarmed after
+  the arrest). The repeated explosions were covered, not in this run, by the
+  fire route run in a fresh process eight times for the rate above and by
+  the `leaks` readings of the earlier replays (419 at 110 and 130 s, on
+  and off).
 **Limits of the cars.**
-- No doors, damage or broken glass: the model is the whole, undamaged car.
+- Damage is dents only (bonnet, bumpers, doors and boot parts that GTA III
+  has); no doors that open and no broken glass.
 - No car lights: no readable lights state was found (the game's lights are
   the map's and objects'; which bit of a car's overlay mask is a headlight
   is the style's convention). The log says so once ("lights not shown").
 - The width can differ from GTA2's collision box, by design: the model keeps
   GTA III's proportions and is scaled uniformly from the length.
-- A GTA2 model the table gives `none` stays the box with its sprite. In the
-  table at this commit 73 of the 83 keys have a GTA III model (49 distinct
-  models; the trains, trailers and tractor units are given the nearest
-  GTA III vehicle, e.g. securica, coach, barracks, flatbed, so they differ
-  in shape from their sprites) and only the ten wreck sprites, keys 72-81,
-  are `none`, so they stay boxes. The table file lists each line with its
-  reason; edit it to change a match.
-- A burnt car is not known to change its model number to a wreck's (none was
-  seen burnt): if it keeps its number it is drawn whole.
+- A GTA2 model the table gives `none` stays the box with its sprite; no key
+  uses `none` now. All 83 keys have a GTA III model (the trains, trailers and
+  tractor units are given the nearest GTA III vehicle, so they differ in
+  shape from their sprites; the ten wreck keys 72-81 are civilian cars marked
+  `burnt`). The table file lists each line with its reason; edit it to change
+  a match.
+- A burnt car that the game turns into a wreck keeps its model and is charred
+  and dented from the explosion; the wreck sprite's key (72..81) is the
+  game's own placed wreck. No placed wreck was met in any test run (none at
+  the start of wil, ste or bil), so those ten are checked by the table and
+  the unit tests, not seen in play.
+- A burning person's flame is one narrow, tall GTA III flame (the game's
+  flame sprite is a narrow quad), not GTA III's several small flames on the
+  body.
+- Charring is literal (near black): a wreck shows little texture detail.
+- Smoke and fire sizes, alphas and speeds were tuned by eye against the
+  captures (the table is in `src/macos/gta2_fx3d.h`); there is no GTA III
+  reference to compare with.
 - The ramp pitch is checked by the unit test (a hand-built 45 degree ramp)
   only; no model car was caught on a ramp in the game.
 - The cache is read on the drawing thread when the option is turned on (or at
