@@ -276,7 +276,7 @@ static void test_real_table(const char *table, const char *names)
         { 11, "bus" }, { 54, "rhino" }, { 27, "mrwhoop" }, { 41, "bobcat" },
     };
     char why[256], ln[128], known[64][32];
-    int nknown = 0, key, models = 0;
+    int nknown = 0, key, models = 0, mapped = 0, nones = 0, distinct = 0, uses[64] = { 0 };
     g3c_table_t t;
     FILE *f = fopen(names, "r");
     CHECK(f != NULL);
@@ -298,11 +298,32 @@ static void test_real_table(const char *table, const char *names)
         if (key == 9 || key == 15 || key == 20 || key == 43) { CHECK(e == NULL); continue; }
         models++;
         CHECK(e != NULL);
-        if (!e || e->none) continue;
-        for (i = 0; i < nknown; i++) found |= !strcmp(known[i], e->name);
+        if (!e) continue;
+        /* Only the ten wreck sprites (72..81) are drawn as boxes; every drivable car has a model. */
+        if (e->none) {
+            nones++;
+            if (key < 72 || key > 81) printf("FAIL car %d: none, but it is not a wreck\n", key), failures++;
+            continue;
+        }
+        if (key >= 72 && key <= 81) printf("FAIL car %d: a wreck with a model\n", key), failures++;
+        mapped++;
+        for (i = 0; i < nknown; i++)
+            if (!strcmp(known[i], e->name)) { found = 1; uses[i]++; }
         if (!found) printf("FAIL car %d: '%s' is not a GTA III car\n", key, e->name), failures++;
+        /* Road cars only: the dodo is a plane, the rcbandit a toy. */
+        if (!strcmp(e->name, "dodo") || !strcmp(e->name, "rcbandit"))
+            printf("FAIL car %d: '%s' is not a road car\n", key, e->name), failures++;
     }
     CHECK(models == 83 && t.n == 83);
+    CHECK(mapped == 73 && nones == 10);
+    /* Variety: each GTA III car at most twice (the stretch, the only limousine, three times), and
+     * all 50 road cars but the borgnine (a taxi livery, and both GTA2 taxis have theirs) in use. */
+    for (int i = 0; i < nknown; i++) {
+        int most = !strcmp(known[i], "stretch") ? 3 : 2;
+        if (uses[i]) distinct++;
+        if (uses[i] > most) printf("FAIL '%s' is used %d times (at most %d)\n", known[i], uses[i], most), failures++;
+    }
+    CHECK(distinct == 49);
     for (size_t i = 0; i < sizeof spec / sizeof spec[0]; i++) {
         const g3c_entry_t *e = g3c_table_get(&t, spec[i].key);
         CHECK(e && !e->none && !strcmp(e->name, spec[i].name));
