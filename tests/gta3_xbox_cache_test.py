@@ -417,6 +417,7 @@ class Convert(unittest.TestCase):
                                    "env map: Reflection01 from particle.txd\n"
                                    "fx textures: smoke 0, fire 0, explosion 0, flame 0; not in particle.txd: "
                                    + ", ".join(n for _, ns in cars.FX_TEXTURES for n in ns) + "\n"
+                                   "shadows: shad_car, shad_ped from particle.txd\n"
                                    "textures not found (drawn untextured): testcar: missingtex\n")
         self.assertEqual(sorted(p.name for p in out.iterdir()),
                          ["index.txt", "testcar.g3m", "textures.bin", "wheel_test.g3m"])
@@ -525,8 +526,25 @@ class Convert(unittest.TestCase):
             r = run_tool("convert", iso, out)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("\nenv map: %s\n" % why, r.stdout)
+            self.assertIn("\nshadows: none%s; the 3D view keeps the dark rectangle\n"
+                          % (" (no models/particle.txd)" if particle is None else "; not in particle.txd: shad_car, shad_ped"),
+                          r.stdout)
             self.assertIn("converted 1 cars, 1 wheels, 3 textures;", r.stdout)
             self.assertNotIn("Reflection01", [t.name for t in cache.read(out).textures])
+
+    def test_shadows_absent(self):
+        # A disc whose particle.txd lacks one or both blob shadows says so (the game's "convert again"
+        # line then points at this one), and stores what it has.
+        for particle, say, kept in ((("Reflection01",), "none; not in particle.txd: shad_car, shad_ped", []),
+                                    (("Reflection01", "shad_car"), "shad_car from particle.txd; not in particle.txd: shad_ped",
+                                     ["shad_car"])):
+            iso = self.dir / "sh.iso"
+            synthetic_disc(iso, particle=particle)
+            out = self.dir / "cars-shad"
+            r = run_tool("convert", iso, out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("\nshadows: %s; the 3D view keeps the dark rectangle\n" % say, r.stdout)
+            self.assertEqual(sorted(t.name for t in cache.read(out).textures if t.name.startswith("shad_")), kept)
 
     def test_unknown_texture_format_is_a_value_error(self):
         with tempfile.TemporaryDirectory() as t:

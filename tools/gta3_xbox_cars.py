@@ -320,9 +320,10 @@ def env_map(disc, textures):
     (SHADOW_TEXTURES, by name, no index line: the 3D view finds them in
     textures.bin) of the same file.
     Returns (what the summary says of the env map, the index's fx lines,
-    what the summary says of the sprites)."""
+    what the summary says of the sprites, what it says of the shadows)."""
     if not any(p.lower() == "models/particle.txd" for p, _ in disc.list()):
-        return "none (no models/particle.txd)", [], "none (no models/particle.txd)"
+        none = "none (no models/particle.txd)"
+        return none, [], none, none + "; the 3D view keeps the dark rectangle"
     particle = read_dict(disc.read("models/particle.txd"), "particle.txd")
     fx, absent = [], []
     for role, names in FX_TEXTURES:
@@ -334,13 +335,17 @@ def env_map(disc, textures):
                 absent.append(n)
     counts = ", ".join("%s %d" % (role, sum(1 for r, _ in fx if r == role)) for role, _ in FX_TEXTURES)
     fx_say = counts + ("; not in particle.txd: " + ", ".join(absent) if absent else "")
-    for n in SHADOW_TEXTURES:
-        if n in particle:
-            textures.index(n, (particle,), "particle")
+    shad = [n for n in SHADOW_TEXTURES if n in particle]
+    for n in shad:
+        textures.index(n, (particle,), "particle")
+    lost = [n for n in SHADOW_TEXTURES if n not in particle]
+    shad_say = ", ".join(shad) + " from particle.txd" if shad else "none"
+    if lost:
+        shad_say += "; not in particle.txd: %s; the 3D view keeps the dark rectangle" % ", ".join(lost)
     if ENV_MAP not in particle:
-        return "none (no %s in particle.txd)" % ENV_MAP, fx, fx_say
+        return "none (no %s in particle.txd)" % ENV_MAP, fx, fx_say, shad_say
     textures.index(ENV_MAP, (particle,), "env map")
-    return "%s from particle.txd" % particle[ENV_MAP].name, fx, fx_say
+    return "%s from particle.txd" % particle[ENV_MAP].name, fx, fx_say, shad_say
 
 
 def convert_into(iso, folder):
@@ -386,7 +391,7 @@ def convert_into(iso, folder):
                 if wheel not in wheels:
                     wheels.append(wheel)
 
-            env, fx, fx_say = env_map(disc, textures)
+            env, fx, fx_say, shad_say = env_map(disc, textures)
 
             wheel_files = []
             if wheels:
@@ -404,7 +409,8 @@ def convert_into(iso, folder):
     lines = ["converted %d cars, %d wheels, %d textures; skipped: %s"
              % (len(done), len(wheel_files), writer.count, ", ".join(skipped) or "none"),
              "env map: " + env,
-             "fx textures: " + fx_say]
+             "fx textures: " + fx_say,
+             "shadows: " + shad_say]
     if textures.missing:
         by_model = {}
         for model, name in textures.missing:
