@@ -96,6 +96,8 @@ FX_TEXTURES = (("smoke", ("smokeII_1", "smokeII_2", "smokeII_3", "smokeII_4")),
                ("flame", ("flame01", "flame05", "flame09", "flame13", "flame17", "flame21")))
 # GTA III's blob shadows of models/particle.txd (re3's CShadows loads them by name): under cars, under people.
 SHADOW_TEXTURES = ("shad_car", "shad_ped")
+# GTA III's water texture of models/particle.txd: the 3D view of GTA2 draws its water tiles with it.
+WATER_TEXTURES = ("water_old",)
 LIGHT_DUMMIES = ("headlights", "taillights")
 PEOPLE_DUMMIES = cache.PEOPLE_DUMMIES
 WEAPONS_DFF = "models/Generic/weapons.dff"
@@ -352,12 +354,13 @@ def env_map(disc, textures):
     materials), stored in textures.bin under its own name like any texture.
     Also stores the particle sprites (FX_TEXTURES) and the blob shadows
     (SHADOW_TEXTURES, by name, no index line: the 3D view finds them in
-    textures.bin) of the same file.
+    textures.bin) and the water (WATER_TEXTURES, the same way) of the same file.
     Returns (what the summary says of the env map, the index's fx lines,
-    what the summary says of the sprites, what it says of the shadows)."""
+    what the summary says of the sprites, of the shadows, of the water)."""
     if not any(p.lower() == "models/particle.txd" for p, _ in disc.list()):
         none = "none (no models/particle.txd)"
-        return none, [], none, none + "; the 3D view keeps the dark rectangle"
+        return (none, [], none, none + "; the 3D view keeps the dark rectangle",
+                none + "; the 3D view keeps the tiles")
     particle = read_dict(disc.read("models/particle.txd"), "particle.txd")
     fx, absent = [], []
     for role, names in FX_TEXTURES:
@@ -376,10 +379,17 @@ def env_map(disc, textures):
     shad_say = ", ".join(shad) + " from particle.txd" if shad else "none"
     if lost:
         shad_say += "; not in particle.txd: %s; the 3D view keeps the dark rectangle" % ", ".join(lost)
+    wet = [n for n in WATER_TEXTURES if n in particle]
+    for n in wet:
+        textures.index(n, (particle,), "particle")
+    dry = [n for n in WATER_TEXTURES if n not in particle]
+    water_say = ", ".join(wet) + " from particle.txd" if wet else "none"
+    if dry:
+        water_say += "; not in particle.txd: %s; the 3D view keeps the tiles" % ", ".join(dry)
     if ENV_MAP not in particle:
-        return "none (no %s in particle.txd)" % ENV_MAP, fx, fx_say, shad_say
+        return "none (no %s in particle.txd)" % ENV_MAP, fx, fx_say, shad_say, water_say
     textures.index(ENV_MAP, (particle,), "env map")
-    return "%s from particle.txd" % particle[ENV_MAP].name, fx, fx_say, shad_say
+    return "%s from particle.txd" % particle[ENV_MAP].name, fx, fx_say, shad_say, water_say
 
 
 def convert_into(iso, folder):
@@ -428,7 +438,7 @@ def convert_into(iso, folder):
                 if wheel not in wheels:
                     wheels.append(wheel)
 
-            env, fx, fx_say, shad_say = env_map(disc, textures)
+            env, fx, fx_say, shad_say, water_say = env_map(disc, textures)
 
             wheel_files = []
             if wheels:
@@ -460,7 +470,8 @@ def convert_into(iso, folder):
              % (len(done), len(wheel_files), writer.count, ", ".join(skipped) or "none"),
              "env map: " + env,
              "fx textures: " + fx_say,
-             "shadows: " + shad_say]
+             "shadows: " + shad_say,
+             "water: " + water_say]
     lines.append("people points: frontseat %d, backseat %d, doors lf %d rf %d lr %d rr %d"
                  % (have["ped_frontseat"], have["ped_backseat"], have["door_lf_dummy"], have["door_rf_dummy"],
                     have["door_lr_dummy"], have["door_rr_dummy"]))
