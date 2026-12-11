@@ -68,6 +68,7 @@ reader takes both):
 
 import hashlib
 import os
+import shutil
 import struct
 from dataclasses import dataclass, field
 
@@ -1058,3 +1059,45 @@ def props_fixture():
 
 __all__ += ["PropLight", "PropAtomic", "PropModel", "PropsCache", "write_prop", "read_prop", "write_props_index",
             "read_props_index", "props_read_cache", "read_props", "props_write", "props_fixture"]
+
+
+# -- the atomic folder write the three converters share -----------------------
+
+def is_cache_dir(path, file_re):
+    """True for a folder holding only files file_re matches (or an empty one)."""
+    return all(file_re.match(n) and os.path.isfile(os.path.join(path, n)) for n in os.listdir(path))
+
+
+def write_atomically(outdir, fill, file_re, kind):
+    """fill(folder) writes into <outdir>.tmp, renamed to outdir when it
+    returns. On any failure nothing is left: no <outdir>.tmp, and an earlier
+    cache at outdir is kept. A path that is not a folder of this kind's files
+    (file_re) is not replaced; kind names the cache in the message."""
+    outdir = os.path.abspath(outdir)
+    tmp, old = outdir + ".tmp", outdir + ".old"
+    # A run stopped between its two renames left the earlier cache as .old.
+    if not os.path.lexists(outdir) and os.path.isdir(old) and not os.path.islink(old) and is_cache_dir(old, file_re):
+        os.rename(old, outdir)
+    for p in (outdir, tmp, old):
+        if os.path.lexists(p) and not (os.path.isdir(p) and not os.path.islink(p) and is_cache_dir(p, file_re)):
+            raise ValueError("%s exists and is not a GTA III %s cache folder; not replacing it" % (p, kind))
+    for p in (tmp, old):
+        if os.path.exists(p):
+            shutil.rmtree(p)
+    os.makedirs(tmp)
+    try:
+        result = fill(tmp)
+        if os.path.exists(outdir):
+            os.rename(outdir, old)
+        os.rename(tmp, outdir)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if os.path.exists(old) and not os.path.exists(outdir):
+            os.rename(old, outdir)
+        raise
+    if os.path.exists(old):
+        shutil.rmtree(old)
+    return result
+
+
+__all__ += ["is_cache_dir", "write_atomically"]

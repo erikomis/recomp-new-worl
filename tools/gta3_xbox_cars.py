@@ -69,7 +69,6 @@ import hashlib
 import math
 import os
 import re
-import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -408,41 +407,9 @@ def convert_into(iso, folder):
     return lines
 
 
-def _is_cache_dir(path):
-    """True for a folder this tool wrote (or an empty one)."""
-    names = os.listdir(path)
-    return all(CACHE_FILE.match(n) and os.path.isfile(os.path.join(path, n)) for n in names)
-
-
 def write_atomically(outdir, fill):
-    """fill(folder) writes into <outdir>.tmp, renamed to outdir when it
-    returns. On any failure nothing is left: no outdir (an earlier cache
-    there is kept), no <outdir>.tmp."""
-    outdir = os.path.abspath(outdir)
-    tmp, old = outdir + ".tmp", outdir + ".old"
-    # A run stopped between its two renames left the earlier cache as .old.
-    if not os.path.lexists(outdir) and os.path.isdir(old) and not os.path.islink(old) and _is_cache_dir(old):
-        os.rename(old, outdir)
-    for p in (outdir, tmp, old):
-        if os.path.lexists(p) and not (os.path.isdir(p) and not os.path.islink(p) and _is_cache_dir(p)):
-            raise ValueError("%s exists and is not a GTA III cars cache folder; not replacing it" % p)
-    for p in (tmp, old):
-        if os.path.exists(p):
-            shutil.rmtree(p)
-    os.makedirs(tmp)
-    try:
-        result = fill(tmp)
-        if os.path.exists(outdir):
-            os.rename(outdir, old)
-        os.rename(tmp, outdir)
-    except BaseException:
-        shutil.rmtree(tmp, ignore_errors=True)
-        if os.path.exists(old) and not os.path.exists(outdir):
-            os.rename(old, outdir)
-        raise
-    if os.path.exists(old):
-        shutil.rmtree(old)
-    return result
+    """cache.write_atomically for this tool's cache folder."""
+    return cache.write_atomically(outdir, fill, CACHE_FILE, "cars")
 
 
 def main(argv=None):
