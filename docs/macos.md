@@ -1227,10 +1227,115 @@ their sprites. Nothing from GTA III is in this repository or its builds.
 - One extra part (spoiler, roof sign...) is chosen by the car's pointer, so
   it is stable for a car but not tied to its model's paint.
 
+**3D people from your GTA III.** The same disc also gives the people: with
+`peds3d=gta3` the 3D view draws GTA2's walking, running and standing
+pedestrians as GTA III's skinned models with GTA III's walk, run and idle
+clips, instead of the flat cards of their sprites. Nothing from GTA III is in
+this repository or its builds.
+- **Convert your disc once**, from the repository:
+  `python3 tools/gta3_xbox_peds.py convert <your GTA III Xbox image.iso> build-macos/bin/gta3-peds`.
+  It reads the image and never changes it, and writes 79 peds (with the
+  player), 22 clips and 77 textures into that folder (5.1 MB on the project
+  owner's image; `index.txt` keeps the image's SHA-256). The same
+  one-image caveat as the cars. **Never distribute the converted folder**:
+  it is GTA III's art.
+- **Options.** `[game] peds3d=gta3|sprites` (default `gta3`) and `peds3d_dir`
+  (default: `gta3-peds` beside the ini) in `gta2-macos.ini`; F10's "3D
+  people" item (GTA2 only, with the 3D view) switches "GTA III models" and
+  "Sprites" and saves the choice; the audit tool takes `--peds3d` and
+  `--peds3d-dir`. With no cache, or one that does not read, the log has one
+  line and every ped stays a sprite. Two tables, copied beside the binary
+  (you may edit them): `config/gta2-gta3-peds.txt` says which GTA III ped
+  stands for each GTA2 ped, and `config/gta3-ped-animgroups.txt` which clips
+  each GTA III ped group walks, runs and idles with.
+- **What is drawn.** A ped is read from the game once per drawn sprite (its
+  animation state, its clothes' remap, its sprite set, its flags, its place;
+  nothing is written). Its model comes from the table by the key
+  `remap@set` (the remap is the byte at ped+0x244, the set at ped+0x26C: 0
+  civilians, 1 the player and gangs, 2 police); the player is GTA III's
+  player. The model stands on the sprite's own place, turned by the sprite's
+  own angle (both blended by `--fps`, so a ped moves and turns on one clock
+  at 60 and 120; at a world tick the angle is the ped's heading), at GTA
+  III's scale in the city (0.1888 block a unit, the median of the cars' fit).
+  The clip follows the speed over the ground: standing, walking, running,
+  with a cross-fade and a hysteresis so a ped on the threshold does not
+  flicker; the clip's rate follows the speed, up to twice. The light is the
+  sprite's own, and the ped fades out at the widened rectangle's edge like
+  the sprite.
+- **Replays and leaks.** The game's logic is untouched: with F9 pressed six
+  times and "3D people" toggled twice, the walk (1037 ticks) and the drive
+  (1483) differ in 0 ticks from the 3D-off runs, for `gta3` and for
+  `sprites` (checked again after the people took their heading from the
+  sprite). `leaks` counted 419 with the people on and
+  off. Details in
+  [the audit](gta2-remaster-audit.md#vista-3d-com-pessoas-do-gta-iii-medido-sustentado-e-escrito-11-de-dezembro-de-2026).
+- **The rate.** `--fps 120`, 1080p and 4K, frames a second, mean (lowest 5 s
+  window), `peds3d=gta3` against `sprites`, both with `cars3d=gta3`
+  (`work/p7/fps.sh`, local evidence, not committed; wil is `classic-driving`'s
+  drive, "wil walk" a walk by the clock, ste and bil `city-*`'s walk; the
+  game's ticks stayed 30.2-30.4; the first window of a run holds the level's
+  load and can be low at 4K):
+
+  | City | Res | gta3 | sprites | models a frame |
+  |---|---|---|---|---|
+  | wil drive | 1080p | 115.4 (108.4) | 115.3 (108.6) | 13.1 |
+  | wil drive | 4K | 101.0 (74.4) | 107.2 (88.2) | 11.8 |
+  | wil walk | 1080p | 120.1 (120.0) | 120.0 (120.0) | 5.3 |
+  | wil walk | 4K | 119.9 (119.4) | 118.0 (106.8) | 5.4 |
+  | ste | 1080p | 119.8 (119.0) | 120.0 (119.2) | 24.3 |
+  | ste | 4K | 108.4 (76.8) | 103.7 (58.6) | 24.3 |
+  | bil | 1080p | 120.0 (120.0) | 120.0 (120.0) | 25.8 |
+  | bil | 4K | 106.4 (89.2) | 113.6 (100.2) | 25.9 |
+
+  At 1080p the models cost nothing visible (a window or two apart, with 13
+  to 26 models a frame). At 4K the runs are single and their differences go
+  both ways (ste's lowest window is the level's load, 77 against 59; wil's
+  drive and bil are 6 to 7 frames a second under the sprites), so no cost
+  is claimed or ruled out at 4K. The cost is on the CPU: each model's 16
+  skin matrices and 3 rigid parts are posed per ped and frame.
+- **Soak.** 30 minutes at 1080p and `--fps 120` with 3D on, `cars3d=gta3`
+  and `peds3d=gta3`, silent, scripted play (walking and short drives), wil
+  first and the city changed through the menu (quit, main menu, Start Play in
+  Area) to bil at 1040 s (`[3d] map: rebuilt for data\bil.gmp`; the readings
+  at minutes 20-30 say bil); the camera snapped on the first frame and eight
+  more times, and nothing crashed. `leaks` every 5 minutes: 418 leaks, 20016
+  bytes at all six readings, 17 roots (3 of them the system's XPC), no line
+  naming the game or the 3D view (`work/p7/soak-on/`, local evidence, not
+  committed). Footprint 868, 1023, 1010, 854, 873 and 730 MB: no growth (it
+  rises in wil's first quarter hour and falls after the city change).
+
+**Limits of the people (stage 1).**
+- Only the people standing, walking and running are models (animation
+  states 0, 1 and 2). Every other state stays a sprite: aiming and shooting
+  (state 4, so **the player turns into a sprite while he fires**), punching,
+  getting in and out of cars, thrown, lying, dead. A ped in a car
+  and a hidden one are not drawn as models (the car's driver is not drawn).
+- No weapon in hand, and an armed ped walks, runs and stands with the
+  unarmed clips.
+- GTA2's walk speed is 0.47 block a second, 1.9 times what GTA III's walk
+  clip covers: the walk plays at about 1.9 times its rate and looks brisk.
+  The rate stops at 2 times, so a walker faster than about 0.5 block a
+  second slides a little.
+- A ped the table gives no model stays a sprite: SWAT, FBI and the army
+  were never reached in the game (no key), and ste's gang record 4 (remap 0,
+  set 1) is not mapped. The key is the remap with the set; the gangs are
+  keyed by their clothes' colour, and which GTA III gang each looks like was
+  chosen by eye, not known. Edit `config/gta2-gta3-peds.txt` to change it.
+- Looked at by eye: wil (captures at 1280x720 and 1080p: the player, civilians and cops,
+  upright with feet on the ground, at about GTA III's size beside a GTA III
+  car); ste and bil
+  (single shots at 1280x720, a walk by the clock: the player and civilians
+  upright on the pavement, ste's gang in red shirts, bil's civilians walking,
+  25 to 27 models and 2 sprites a frame in ste, dead and lying ones). The
+  walking and running cycles were judged from stills only.
+- The 3D view's night, lights and the rest of mode B are not done for the
+  people.
+
 **Known limits.**
 - People stand upright as flat cards showing their top-down art (a walking
   sprite seen from above), facing the camera; there is nothing else to
-  stand.
+  stand. With `peds3d=gta3` and your own converted cache the standing,
+  walking and running ones are GTA III models (above).
 - A car's height is invented: a box 0.3 block high under its sprite (the game
   keeps none).
 - No dynamic lights in 3D: the lids and sides take the game's light levels,
@@ -1254,8 +1359,9 @@ their sprites. Nothing from GTA III is in this repository or its builds.
   the dark sky and fog are unverified below 1.00.
 - HD tiles in 3D are unit-tested only (`gta2_view3d_tiles_test`); no pack on
   this machine.
-- GTA3's controls (C), and the rest of mode B beyond the cars, are future
-  work, and need the player's own copies of those games (the cars are
+- GTA3's controls (C), and the rest of mode B beyond the cars and the people
+  (objects, effects), are future work, and need the player's own copies of
+  those games (the cars are
   described above; design in
   [the GTA3 cars design](superpowers/specs/2026-12-10-gta2-3d-cars-gta3-design.md)).
 

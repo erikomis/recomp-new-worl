@@ -3655,3 +3655,80 @@ mediana 0,1888 (mafia). É o `V3D_PED_BLOCKS_PER_UNIT`, que ainda não é usado.
 renascimento), 1578 ticks, três vezes: 3D desligado contra 3D ligado, e
 contra 3D ligado com `GTA2_3D_CHECK=peds`: 0 ticks diferentes nos dois
 casos. (`work/peds/`: evidência local, não versionada.)
+
+## Vista 3D com pessoas do GTA III: medido, sustentado e escrito (11 de dezembro de 2026)
+
+**A cabeça.** A pessoa desenhada como modelo toma o rumo do próprio ângulo do
+sprite (o `s->heading` que `sub_004BE060` fixa depois de `gta2_fps_sprite`,
+misturado pelo `--fps` como a posição) e não mais o de `[ped+0x168]+0x40`:
+é o mesmo valor nos ticks (100% de 12133 desenhos na medição da tarefa
+anterior), na mesma convenção (`v3d_heading_of_ang16`), mantém posição e giro
+no mesmo relógio (suave a 120) e tira uma leitura do guest por pessoa. A
+leitura de `+0x40` fica só sob `GTA2_3D_CHECK=peds`, para a linha de rumo.
+Conferido a `--fps 120` (wil, caminhada): o movimento fica a -0,1 grau do
+rumo do tick (média circular; 96% dentro de 30 graus, 7924 movimentos) e o
+ângulo do sprite fica a 1,33 grau em média do rumo do tick, igual em 74% de
+9495 desenhos: a pessoa que gira fica atrás por no máximo um tick, como a
+posição. Repetições depois da mudança: caminhada (1037 ticks) e corrida
+(1483), 3D desligado contra 3D ligado com pessoas `gta3` e com `sprites`,
+F9 seis vezes e "3D people" alternado duas vezes: 0 ticks diferentes nas
+quatro.
+
+**Medido** (`work/p7/fps.sh`, evidência local, não versionada; execuções
+únicas, `--3d`, sem som, `cars3d=gta3`, `--fps 120`, linhas `[fps]`; wil
+é a direção do `classic-driving` e "wil a pé" uma caminhada por relógio;
+ste e bil, a caminhada do `city-*`): quadros por segundo, média (janela de
+5 s mais baixa), `peds3d=gta3` contra `sprites`, e modelos por quadro:
+
+| Cidade | Resolução | gta3 | sprites | Modelos |
+|---|---|---|---|---|
+| wil, direção | 1080p | 115,4 (108,4) | 115,3 (108,6) | 13,1 |
+| wil, direção | 4K | 101,0 (74,4) | 107,2 (88,2) | 11,8 |
+| wil, a pé | 1080p | 120,1 (120,0) | 120,0 (120,0) | 5,3 |
+| wil, a pé | 4K | 119,9 (119,4) | 118,0 (106,8) | 5,4 |
+| ste | 1080p | 119,8 (119,0) | 120,0 (119,2) | 24,3 |
+| ste | 4K | 108,4 (76,8) | 103,7 (58,6) | 24,3 |
+| bil | 1080p | 120,0 (120,0) | 120,0 (120,0) | 25,8 |
+| bil | 4K | 106,4 (89,2) | 113,6 (100,2) | 25,9 |
+
+Os ticks ficaram em 30,2-30,4 sempre. A 1080p os modelos não custam nada
+visível (de 5 a 26 por quadro). A 4K as execuções são únicas e as diferenças
+vão nos dois sentidos (a primeira janela de cada execução carrega o nível e
+em ste fica em 77 contra 59; em wil e bil os modelos ficam 6 a 7 quadros
+abaixo dos sprites): não se afirma custo nem se descarta a 4K. O custo está
+na CPU (16 matrizes de pele e 3 de peças rígidas por pessoa e quadro).
+
+**Fôlego** (`work/p7/soak-on/`: evidência local, não versionada). 30 minutos
+a 1080p e `--fps 120`, 3D ligado, `cars3d=gta3` e `peds3d=gta3`, sem som,
+jogo por script; wil e, pelo menu (sair, menu principal, Start Play in
+Area), troca para bil aos 1040 s. A troca foi confirmada (`[3d] map: rebuilt
+for data\bil.gmp`; as leituras dos minutos 20 a 30 dizem bil), a câmera
+encaixou no primeiro quadro e em oito saltos do jogador (a troca incluída), e nada travou. `leaks` a
+cada 5 minutos: 418 vazamentos, 20016 bytes nas seis leituras (minutos 5,
+10, 15, 20, 25 e 30), 17 raízes (3 delas o XPC do sistema), nenhuma linha com
+o jogo ou a vista 3D; pegada 868, 1023, 1010, 854, 873 e 730 MB, sem
+crescer (sobe no primeiro quarto de hora de wil e desce com a troca de
+cidade). Os modelos apareceram nas duas cidades (de 1 a 26 por quadro).
+
+**Limites do primeiro estágio, como escritos em docs/macos.md:**
+- só os estados 0, 1 e 2 (parado, andando, correndo) são modelos; os outros
+  ficam sprite. O estado 4 (mirando e atirando) também: **o jogador vira
+  sprite enquanto atira**; soco, entrar e sair de carro, arremessado, caído e
+  morto também;
+- sem motoristas (pessoa em carro e pessoa escondida não são desenhadas como
+  modelo);
+- sem arma na mão: o armado anda, corre e fica parado com os clipes sem arma;
+- a caminhada do GTA 2 (0,47 bloco por segundo) é 1,9 vez a do clipe de
+  caminhada do GTA III: toca a cerca de 1,9 vez a taxa, e parece apressada;
+  passado o limite de 2 vezes na taxa há um pequeno deslize;
+- a pessoa sem par na tabela fica sprite: SWAT, FBI e exército nunca foram
+  alcançados (sem chave) e o registro 4 de gangue de ste (remap 0, conjunto
+  1) não tem par; a chave é o remap com o conjunto (`remap@conjunto`) e as
+  gangues são escolhidas pela cor da roupa, com o visual do GTA III
+  escolhido a olho, não sabido (`config/gta2-gta3-peds.txt`);
+- conferido a olho: wil (capturas da tarefa 6: o jogador, civis e policiais
+  em pé, com os pés no chão e do tamanho do GTA III ao lado de um carro do
+  GTA III); ste e bil (capturas únicas a 1280x720, caminhada por relógio: o jogador e civis em pé na calçada, a gangue de ste de camisa vermelha, civis de bil andando; em ste 25 a 27 modelos e 2 sprites por quadro, os caídos e mortos). Os ciclos de andar e correr foram julgados só em imagens paradas;
+- a pasta convertida (`gta3-peds`, 79 modelos, 22 clipes, 77 texturas, 5,1 MB)
+  é a arte do GTA III e nunca deve ser distribuída; o conversor foi testado
+  só com a imagem Xbox do dono do projeto.
