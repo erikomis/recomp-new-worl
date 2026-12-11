@@ -1016,6 +1016,16 @@ static void test_real_props_table(const char *table_file, const char *names_path
             }
     }
     CHECK(lamps > 0);
+    {   /* the canopies (Task 3): each style's one canopy tile is a patch of trees */
+        static const struct { const char *style; int tile; } canopies[] = { { "wil", 856 }, { "ste", 526 }, { "bil", 219 } };
+        for (k = 0; k < (int)(sizeof canopies / sizeof canopies[0]); k++) {
+            const g3o_tile_rule_t *r = g3o_tile_rule(&t, canopies[k].style, canopies[k].tile);
+            if (!r || r->group != G3O_PATCH || r->role != G3O_TRUNK) {
+                printf("FAIL tile %s %d (a canopy) has no patch trunk line\n", canopies[k].style, canopies[k].tile);
+                failures++;
+            }
+        }
+    }
     for (i = 0; i < t.nobjs; i++)
         if (t.objs[i].pose != G3O_OBJ_HIDE && !in_propnames(names_path, t.objs[i].model)) {
             printf("FAIL object %d: model %s is not in %s\n", t.objs[i].gta2model, t.objs[i].model, names_path);

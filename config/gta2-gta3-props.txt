@@ -20,6 +20,12 @@
 # same-tile neighbour at the same level into one lamp; `one` places a lamp per tile. `yaw` turns the model about
 # its light after the fit.
 #
+# Trees: a `patch` is a 4-connected spread of the canopy tile at one level. It gets one tree per 2x2 cell of the
+# map's fixed grid (even x and y) holding at least 2 of its tiles, the trunk on the cell's centre on the ground (no
+# height rule; the foot rule holds). A patch is replaced whole or not at all: if any tree's foot is refused, or no
+# cell holds 2 of its tiles, the whole patch keeps its tiles. A list of models is picked per tree by a hash of its
+# cell.
+#
 # Points, poles and heights: Task 3's findings (texels measured per tile; poles found in the map). Models: chosen
 # by comparing renders of the GTA III candidates with the tile images (work/o5/ in the main checkout). Heights of
 # the candidates' lights over their base, in blocks: lamppost1 1.25, lamppost3 1.42, streetlamp2 1.02,
@@ -46,6 +52,16 @@ tile wil 737 one streetlamp2 lamp at 0.49 0.30 pole 0.49 0.05 yaw 90
 # blocks up: refused by the height rule (accepted by the owner).
 tile wil 750 one doublestreetlght1 lamp at 0.49 0.62 pole 0.49 1.50 below 757
 
+# 856: the canopy, a bare-branched broadleaf crown seen from above, a quarter per tile (its centre on the tile's
+# bottom-right corner): four tiles turned and mirrored round a shared corner draw one GTA2 tree, 1.75 blocks across
+# (branches out to 0.87 block from the centre), one level over field. The GTA III broadleaf trees of that size, mixed
+# per tree: veg_tree1 (crown 1.56 x 1.48 blocks, 2.37 tall), veg_treea3 (1.61 x 1.44, 2.45), veg_treenew08 (1.44 x
+# 1.55, 2.36), veg_treenew16 (1.43 x 1.55, 1.85). Left out: veg_tree3, veg_treeb1, veg_treea1 (2.2 to 4.3 across, they
+# would grow into the next tree a cell away), the small ones (the other veg_treenew*, vegclubtree01, condotree01: 1.3
+# across or less) and the conifers (pinetree_wide 0.9 across, pinetree_narrow 0.35, vegclubtree02, vegpathtree):
+# GTA2's crown is a broadleaf one. Renders and the placement over the real map: work/o8/.
+tile wil 856 patch veg_tree1,veg_treea3,veg_treenew08,veg_treenew16 trunk
+
 # ---- ste ----------------------------------------------------------------------------------------------------------
 
 # 96: two heads on a crossbar, a bracket to the bottom edge. Most hang from a pole column (flat side 97) whose other
@@ -61,6 +77,9 @@ tile ste 96 one doublestreetlght1 lamp at 0.50 0.79 pole 0.50 1.50 below 97
 # lands in the lamp's own cell, over the road for 16 of ste's 17 98s: refused as road (the last by height).
 tile ste 98 one doublestreetlght1 lamp at 0.59 0.49 pole -0.50 0.50 below 97
 
+# 526: the canopy, the same picture as wil 856 (the same trees). ste's parks and fields have the most: 1449 tiles.
+tile ste 526 patch veg_tree1,veg_treea3,veg_treenew08,veg_treenew16 trunk
+
 # ---- bil ----------------------------------------------------------------------------------------------------------
 
 # 576: the same picture as ste 96, the pole's flat side is 577. Most hang 4-5 blocks up: refused by height.
@@ -74,6 +93,9 @@ tile bil 578 one doublestreetlght1 lamp at 0.59 0.49 pole -0.50 0.50 below 577
 # bracket's end). A wall lamp like wil 203: lamppost1, its pole against the wall. The pole point is nudged 0.05
 # along the bracket off the wall. The high ones (3-5 blocks) are refused by height.
 tile bil 895 one lamppost1 lamp at 0.22 0.06 pole 0.04 0.23
+
+# 219: the canopy, the same picture as wil 856 (the same trees).
+tile bil 219 patch veg_tree1,veg_treea3,veg_treenew08,veg_treenew16 trunk
 
 # ---- not tiles --------------------------------------------------------------------------------------------------
 

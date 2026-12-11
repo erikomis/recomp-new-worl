@@ -3941,6 +3941,52 @@ Os pontos de lâmpada e de poste de cada ladrilho, com as imagens, estão
 nas notas da tarefa (`.superpowers/sdd/2026-12-11-gta2-3d-props-gta3/task-3-findings.md`,
 fora do repositório versionado).
 
+## Vista 3D com objetos do GTA III: as árvores, etapa 2 (11 de dezembro de 2026)
+
+**A copa do GTA 2.** wil 856, ste 526 e bil 219 são o mesmo desenho: um
+quarto de uma copa de galhos sem folhas vista de cima, com o centro no canto
+de baixo à direita do ladrilho. Quatro ladrilhos girados e espelhados em
+volta de um canto comum fazem uma árvore do GTA 2, de 1,75 bloco de
+diâmetro (galhos até 0,87 bloco do centro). No mapa, as copas são quase
+todas inteiras: wil 72 árvores de 4 ladrilhos (288 ladrilhos), ste 358 de
+364 (1449 ladrilhos), bil 119 (476 ladrilhos), todas um nível acima do chão.
+
+**As árvores escolhidas.** As linhas `patch` da tabela
+(`config/gta2-gta3-props.txt`) usam, sorteadas por célula, as árvores de
+folha larga do GTA III do mesmo tamanho: `veg_tree1` (copa de 1,56 × 1,48
+bloco, 2,37 de altura), `veg_treea3` (1,61 × 1,44; 2,45), `veg_treenew08`
+(1,44 × 1,55; 2,36) e `veg_treenew16` (1,43 × 1,55; 1,85). Ficaram de fora
+as maiores (`veg_tree3`, `veg_treeb1`, `veg_treea1`, de 2,2 a 4,3 blocos:
+entrariam na árvore vizinha, a uma célula), as pequenas (até 1,3 bloco) e as
+coníferas (`pinetree_wide`, `pinetree_narrow`, `vegclubtree02`,
+`vegpathtree`), porque a copa do GTA 2 é de folha larga. As imagens estão em
+`work/o8/` (evidência local, não versionada).
+
+**A colocação no mapa real** (a pasta de objetos convertida do disco do dono,
+a tabela versionada, o código de colocação de `gta2_props3d.c`, sem rodar o
+jogo):
+
+| cidade | ladrilhos | manchas | árvores | manchas trocadas | recusadas (pé) | sem árvore na grade |
+|---|---|---|---|---|---|---|
+| wil | 288 | 59 | 90 | 49 | 0 | 10 |
+| ste | 1449 | 203 | 443 | 164 | 4 (pé na rua 1, sólido 1, sem chão 2) | 35 |
+| bil | 476 | 82 | 152 | 67 | 1 (sólido 1) | 14 |
+
+Uma mancha recusada ou sem árvore fica inteira como ladrilho (decisão 12).
+
+**A grade fixa não coincide com as árvores do GTA 2.** O centro de uma
+árvore do GTA 2 é um canto de bloco qualquer; só um quarto deles cai no
+centro de uma célula par da grade (wil 21 de 72 árvores, ste 85 de 364, bil
+23 de 119). Nas manchas trocadas, as árvores do GTA III ficam até um bloco
+fora das copas do GTA 2, e a grade põe mais árvores que o GTA 2 (wil 90
+contra 72, ste 443 contra 364, bil 152 contra 119). Uma árvore sozinha cujo
+centro cai num canto par ocupa um ladrilho em cada uma de quatro células, e
+nenhuma célula chega a 2: são as manchas "sem árvore na grade", que ficam
+ladrilho. Uma árvore por centro de copa do GTA 2 (o canto u 1, v 1 de cada
+ladrilho, depois do giro) poria uma árvore em cada copa: wil 72, ste 364,
+bil 119, nenhuma recusada pelo pé. A regra da grade é decisão do dono; a
+troca fica para ele decidir.
+
 ## Vista 3D com as sombras do GTA III: medido e escrito (2026-12-11)
 
 **O que mudou.** Com "3D effects" em `gta3` (`[game] fx3d=gta3`), cada carro
