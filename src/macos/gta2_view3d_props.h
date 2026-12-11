@@ -82,10 +82,13 @@ void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], c
  * cards a frame, the cards by model id. */
 int gta2_view3d_props_objects_begin(const void *u, size_t ulen, const v3d_dmap_t *map);
 /* A loose object drawn with its GTA III model, as the table's `object` line
- * for its model says: 1 drawn, or hidden by the table (the caller leaves its
- * card out); 0 the card stays (no line, the model or its fit refused, the GPU
- * failed). The encoder's pipeline, depth state, cull mode, vertex buffers
- * 0-3, fragment buffers 0-1, texture 0 and sampler 0 are then the props'. */
+ * for its model says: 1 drawn (its blob shadow queued: call it between
+ * gta2_view3d_shadow_frame and gta2_view3d_shadow_flush), or hidden by the
+ * table (the caller leaves its card out); 2 a decal: no model, the caller
+ * lays the card flat on the ground; 0 the card stays (no line, the model or
+ * its fit refused, the GPU failed). On 1 the encoder's pipeline, depth state,
+ * cull mode, vertex buffers 0-3, fragment buffers 0-1, texture 0 and sampler
+ * 0 are then the props'. */
 int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o);
 /* A traffic light's lamp bar (kind V3D_SIGNAL_LAMP_KIND), after its housing
  * (gta2_view3d_props_object, the same frame): 2 drawn as GTA III's lit lamp

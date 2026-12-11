@@ -17,6 +17,12 @@ What is read from the disc:
   models/gta3.img    <model>.dff and <txd>.txd of each prop in
                      tools/gta3_xbox/propnames.txt
   models/generic.txd the shared textures, searched after the prop's own TXD
+  models/Generic/weapons.dff, models/misc.txd
+                     the weapons (default.ide's objs colt45, uzi, rocket ...),
+                     which have no .dff of their own in gta3.img: the atomic
+                     "<name>_l0" of weapons.dff, its textures from generic.txd,
+                     then misc.txd (where the disc keeps colt_all ...), as
+                     tools/gta3_xbox_cars.py takes them for the hands
 
 Each atomic is drawn in its own geometry space (the frame chain is ignored:
 the IDE's light positions are in that space). The damaged atomic is the first
@@ -31,7 +37,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gta3_xbox import cache, ide, img, rw, xdvdfs  # noqa: E402
-from gta3_xbox_cars import Textures, read_dict, sha256_file  # noqa: E402
+from gta3_xbox_cars import MISC_TXD, WEAPONS_DFF, Textures, read_dict, sha256_file  # noqa: E402
 
 PROG = "gta3_xbox_props"
 NAMES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gta3_xbox", "propnames.txt")
@@ -90,6 +96,44 @@ def prop_model(clump, obj, lights, dicts, textures):
                            out)
 
 
+# -- where a name's model is ---------------------------------------------------
+
+def source_of(name, by_name, in_arc, weapon_atoms):
+    """("img", obj): <model>.dff and <txd>.txd in gta3.img; ("weapon", obj): no
+    .dff of its own, but an atomic "<name>_l0" in weapons.dff (weapon_atoms:
+    those atomics' frame names, lower case). Skip, with the reason, when
+    neither: a name the disc lacks is reported by the summary line."""
+    obj = by_name.get(name)
+    if obj is None:
+        raise Skip("not in the loaded IDE files")
+    if (obj.model + ".dff").lower() in in_arc:
+        if (obj.txd + ".txd").lower() not in in_arc:
+            raise Skip("no %s.txd in gta3.img" % obj.txd)
+        return "img", obj
+    if (obj.model + "_l0").lower() in weapon_atoms:
+        return "weapon", obj
+    raise Skip("no %s.dff in gta3.img and no %s_l0 in weapons.dff" % (obj.model, obj.model))
+
+
+def weapon_atomic(clump, name):
+    """The one atomic of weapons.dff named "<name>_l0" (any case)."""
+    want = (name + "_l0").lower()
+    atoms = [a for a in clump.atomics if clump.frames[a.frame].name.lower() == want]
+    if len(atoms) != 1:
+        raise ValueError("weapons.dff: %d atomics named %s_l0" % (len(atoms), name))
+    return atoms[0]
+
+
+def weapon_prop(atomic, obj, dicts, textures):
+    """The cache.PropModel of a weapon: its one atomic, whole, no lights."""
+    g = atomic.geometry
+    if not (g.positions and g.triangles):
+        raise Skip("weapons.dff: %s_l0 has no geometry" % obj.model)
+    lo = tuple(min(p[k] for p in g.positions) for k in range(3))
+    hi = tuple(max(p[k] for p in g.positions) for k in range(3))
+    return cache.PropModel(lo, hi, [], [make_atomic(0, g, dicts, textures, obj.model)])
+
+
 # -- the conversion -----------------------------------------------------------
 
 def convert_into(iso, folder):
@@ -117,6 +161,12 @@ def convert_into(iso, folder):
         generic = {}
         if "models/generic.txd" in on_disc:
             generic = read_dict(disc.read("models/generic.txd"), "generic.txd")
+        wclump, weapon_atoms, misc = None, set(), {}
+        if WEAPONS_DFF.lower() in on_disc:
+            wclump = rw.read_clump(disc.read(on_disc[WEAPONS_DFF.lower()]), "weapons.dff")
+            weapon_atoms = {wclump.frames[a.frame].name.lower() for a in wclump.atomics}
+            if MISC_TXD.lower() in on_disc:
+                misc = read_dict(disc.read(on_disc[MISC_TXD.lower()]), "misc.txd")
 
         def entry(name):
             return img.unpack_xbox(arc.read(name), name)
@@ -127,15 +177,13 @@ def convert_into(iso, folder):
             done, skipped, nlights = [], [], 0
             for n in names:
                 try:
-                    obj = by_name.get(n)
-                    if obj is None:
-                        raise Skip("not in the loaded IDE files")
-                    for f in (obj.model + ".dff", obj.txd + ".txd"):
-                        if f.lower() not in in_arc:
-                            raise Skip("no %s in gta3.img" % f)
-                    own = read_dict(entry(obj.txd + ".txd"), obj.txd + ".txd")
-                    clump = rw.read_clump(entry(obj.model + ".dff"), obj.model + ".dff")
-                    model = prop_model(clump, obj, lights.get(obj.id, []), (own, generic), textures)
+                    where, obj = source_of(n, by_name, in_arc, weapon_atoms)
+                    if where == "weapon":
+                        model = weapon_prop(weapon_atomic(wclump, obj.model), obj, (generic, misc), textures)
+                    else:
+                        own = read_dict(entry(obj.txd + ".txd"), obj.txd + ".txd")
+                        clump = rw.read_clump(entry(obj.model + ".dff"), obj.model + ".dff")
+                        model = prop_model(clump, obj, lights.get(obj.id, []), (own, generic), textures)
                 except Skip as s:
                     skipped.append("%s (%s)" % (n, s))
                     continue

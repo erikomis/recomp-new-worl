@@ -387,7 +387,7 @@ if(APPLE)
             # GTA III street props for GTA2's 3D view: the props cache loader, the table, the placement on the map's floating lids
             # and the loose objects' pose. Pure C, under ASan/UBSan; the fixture cache is written into the build dir first.
             add_executable(gta2_props3d_test tests/gta2_props3d_test.c src/macos/gta2_props3d.c src/macos/gta2_g3tex.c
-                src/macos/gta2_view3d_map.c)
+                src/macos/gta2_view3d_map.c src/macos/gta2_view3d_shadow.c)
             target_include_directories(gta2_props3d_test PRIVATE src/macos)
             target_compile_options(gta2_props3d_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
             target_link_options(gta2_props3d_test PRIVATE -fsanitize=address,undefined)

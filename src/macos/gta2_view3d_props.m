@@ -41,6 +41,16 @@
  * model with no line, or whose model or fit fails, keeps its card; the 5 s
  * line under GTA2_3D_CHECK=props counts the cards by model.
  *
+ * Stage 3's collectables and floor items (the spec's "Coletáveis e chão",
+ * Task 9b): a pickup's `spin` turns about its vertical and bobs by the screen
+ * clock (g3o_spin; drawing only, nothing of the game read for it); a `decal`
+ * draws no model and hands the card back to be laid flat on the ground
+ * (gta2_view3d.m's decal_geom). Every model drawn (not a decal, not hidden)
+ * queues its blob shadow (gta2_view3d_shadow_box with GTA III's shad_ped),
+ * the box it covers seen from above (g3o_object_footprint) over shad_ped's
+ * core; the shadows module draws it only when "3D effects" is gta3 and the
+ * cars' cache has the texture, as the cars' and the people's.
+ *
  * Resources: the cache, the table, the placement's pool (sized once, at the
  * open) and the models' buffers live while the option is on, opened at start
  * (gta2_main.c) or at the first map after the option turns on, and freed when
@@ -65,6 +75,7 @@
 #include "gta2_view3d_cars.h"
 #include "gta2_view3d_peds.h"                  /* V3D_PED_BLOCKS_PER_UNIT */
 #include "gta2_view3d_props.h"
+#include "gta2_view3d_shadow.h"
 #include "gta2_view3d_shaders.metal.h"
 
 int gta_menu_gta2_props3d(void);                                  /* gta_menu.c: 1 GTA III models, 0 tiles */
@@ -158,7 +169,8 @@ static void say_missing(void) {
     uint32_t n = 0;
     list[0] = 0;
     for (uint32_t i = 0; i < g_t.ntiles + g_t.nobjs; i++) {
-        int nm = i < g_t.ntiles ? g_t.tiles[i].nmodels : g_t.objs[i - g_t.ntiles].pose == G3O_OBJ_HIDE ? 0 : 1;
+        int pose = i < g_t.ntiles ? -1 : g_t.objs[i - g_t.ntiles].pose;
+        int nm = i < g_t.ntiles ? g_t.tiles[i].nmodels : pose == G3O_OBJ_HIDE || pose == G3O_OBJ_DECAL ? 0 : 1;
         for (int k = 0; k < nm; k++) {
             const char *name = i < g_t.ntiles ? g_t.tiles[i].models[k] : g_t.objs[i - g_t.ntiles].model;
             if (g3o_model(&g_c, name) || strstr(list, name)) continue;   /* a name said once (a substring match only ever says fewer) */
@@ -566,14 +578,18 @@ static struct { float pos[3], heading, head[3], m[12]; const g3o_model_t *md; } 
  * a few hundred ground lookups each), until the map is placed again (g_map_gen). */
 static struct { uint32_t obj; float pos[3], heading; uint32_t gen; int rc; float m[12], head[3]; uint64_t frame; } g_fit[SIGNALS];
 
+/* shad_ped's alpha is at least half of its peak over 0.7 of the quad (gta2_view3d_shadow.h, V3D_SHADOW_PED): an
+ * object's quad is its box over this, so that the shadow's core covers the box as a person's covers the person. */
+#define SHADOW_CORE 0.7f
 static int g_nsig;
+static double g_spin_t;                              /* this frame's screen clock (objects_begin), seconds: the pickups' turn */
 static const void *g_ou;                             /* this frame's U, its size and map (objects_begin) */
 static size_t g_oulen;
 static const v3d_dmap_t *g_omap;
 static uint64_t g_oframe;
 /* GTA2_3D_CHECK=props: the 5 s line's counts. */
 static uint32_t g_orep_t0;
-static uint64_t g_orep_frames, g_o_model, g_o_hidden, g_o_card, g_o_lamp_lit, g_o_lamp_moved, g_o_lamp_kept;
+static uint64_t g_orep_frames, g_o_model, g_o_hidden, g_o_card, g_o_lamp_lit, g_o_lamp_moved, g_o_lamp_kept, g_o_spin, g_o_decal;
 static uint8_t g_o_lamp_rgb[3][3];                   /* the last colour each lamp (G3O_LAMP_*) was lit in, for the line */
 static uint8_t g_o_lamp_seen[3];
 static uint32_t g_o_cards[KINDS], g_o_refused[G3O_FIT_NREASONS];
@@ -598,11 +614,13 @@ static void objects_report(void) {
         if (g_o_lamp_seen[l])
             at += (size_t)snprintf(lit + at, sizeof lit - at, " %s #%02X%02X%02X", l == G3O_LAMP_TOP ? "top" : l == G3O_LAMP_MIDDLE ? "middle" : "bottom",
                                    g_o_lamp_rgb[l][0], g_o_lamp_rgb[l][1], g_o_lamp_rgb[l][2]);
-    fprintf(stderr, "[3d] props: loose objects a frame over %llu frames: %.1f GTA III models, %.1f hidden, %.1f cards (by model:%s); "
-            "traffic lights refused:%s; signal lamps lit %.1f (%s), cards at a model's heads %.1f, kept %.1f\n", (unsigned long long)g_orep_frames,
-            g_o_model / f, g_o_hidden / f, g_o_card / f, cards[0] ? cards : " none", refused[0] ? refused : " none", g_o_lamp_lit / f,
-            lit[0] ? lit + 1 : "none", g_o_lamp_moved / f, g_o_lamp_kept / f);
+    fprintf(stderr, "[3d] props: loose objects a frame over %llu frames: %.1f GTA III models (%.1f of them spinning pickups), %.1f hidden, "
+            "%.1f decals, %.1f cards (by model:%s); traffic lights refused:%s; signal lamps lit %.1f (%s), cards at a model's heads %.1f, "
+            "kept %.1f\n", (unsigned long long)g_orep_frames, g_o_model / f, g_o_spin / f, g_o_hidden / f, g_o_decal / f, g_o_card / f,
+            cards[0] ? cards : " none", refused[0] ? refused : " none", g_o_lamp_lit / f, lit[0] ? lit + 1 : "none", g_o_lamp_moved / f,
+            g_o_lamp_kept / f);
     g_orep_t0 = t, g_orep_frames = g_o_model = g_o_hidden = g_o_card = g_o_lamp_lit = g_o_lamp_moved = g_o_lamp_kept = 0;
+    g_o_spin = g_o_decal = 0;
     memset(g_o_lamp_seen, 0, sizeof g_o_lamp_seen);
     memset(g_o_cards, 0, sizeof g_o_cards), memset(g_o_refused, 0, sizeof g_o_refused);
 }
@@ -611,6 +629,7 @@ int gta2_view3d_props_objects_begin(const void *u, size_t ulen, const v3d_dmap_t
     g_nsig = 0;
     if (g_exit || !g_open || g_gpu <= 0 || !gta_menu_gta2_props3d()) return 0;
     g_ou = u, g_oulen = ulen, g_omap = map;
+    g_spin_t = now_s();
     g_oframe++, g_orep_frames++;
     objects_report();
     return 1;
@@ -681,15 +700,28 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) 
     int rc = G3O_FIT_OK, light;
     if (!g3o_object_pose(&g_t, &g_c, o->model, 1.0f, &p)) goto card;   /* a fall: its end (no fraction in game) */
     if (p.hide) { g_o_hidden++; return 1; }
+    if (p.decal) { g_o_decal++; return 2; }
     if (p.signal) {
         rc = signal_fit(o, &p, m, head);
         if (rc != G3O_FIT_OK) { g_o_refused[rc]++; goto card; }
         light = floor_light(g_omap, m[3], m[7], m[11] + m[10] * p.model->bbox_min[2]);
+    } else if (p.spin) {                             /* turned and lifted by the screen clock alone (not the sprite's heading) */
+        float lift, at[3] = { o->pos[0], o->pos[1], o->pos[2] };
+        g3o_spin(g_spin_t, &p.yaw, &lift);
+        at[2] += lift;
+        g3o_object_matrix(&p, at, 0.0f, m);
+        light = floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2]);
     } else {
         g3o_object_matrix(&p, o->pos, o->heading, m);
         light = floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2]);
     }
     if (!object_draw(e, p.model, p.atomic, m, light, fade)) goto card;
+    {                                                /* its blob shadow, queued for draw_sprites' flush */
+        float c[2], z, h, half[2];
+        g3o_object_footprint(p.model, m, 1.0f / SHADOW_CORE, c, &z, &h, half);
+        gta2_view3d_shadow_box(c[0], c[1], z, h, half[0], half[1], fade, V3D_SHADOW_TEX_PED);
+    }
+    g_o_spin += p.spin != 0;
     if (p.signal && g_nsig < SIGNALS) {
         memcpy(g_sig[g_nsig].pos, o->pos, sizeof g_sig[0].pos), memcpy(g_sig[g_nsig].head, head, sizeof head);
         memcpy(g_sig[g_nsig].m, m, sizeof m), g_sig[g_nsig].md = p.model;

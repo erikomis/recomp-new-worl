@@ -96,6 +96,33 @@ class Synthetic(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "line 2"):
             ide.parse_ide("2dfx\n1, 0, 0, 0, 1, 2, 3, 200, 0, 1\nend\n")
 
+    def test_sources(self):
+        """The stage 3 names resolve on a fixture IDE: a weapon from weapons.dff, an icon and the mine from gta3.img;
+        a name the IDE lacks, or whose model is in neither place, is a Skip with its reason (the summary says it)."""
+        text = ("objs\n173, colt45, generic, 1, 30, 0\n175, rocket, generic, 1, 50, 0\n"
+                "1362, health, icons, 1, 100, 0\n1324, mine, mine, 1, 100, 0\n1384, bonus, bonus, 1, 100, 0\n"
+                "182, bomb, generic, 1, 50, 0\nend\n")
+        objs, _ = ide.parse_ide(text, "default.ide")
+        by_name = {o.model.lower(): o for o in objs.values()}
+        in_arc = {"health.dff", "icons.txd", "mine.dff", "mine.txd", "bonus.dff"}
+        atoms = {"colt45_l0", "rocket_l0", "uzi_l0"}
+        self.assertEqual(props.source_of("colt45", by_name, in_arc, atoms), ("weapon", objs[173]))
+        self.assertEqual(props.source_of("rocket", by_name, in_arc, atoms), ("weapon", objs[175]))
+        self.assertEqual(props.source_of("health", by_name, in_arc, atoms), ("img", objs[1362]))
+        self.assertEqual(props.source_of("mine", by_name, in_arc, atoms), ("img", objs[1324]))
+        with self.assertRaisesRegex(props.Skip, "not in the loaded IDE files"):
+            props.source_of("rocketla", by_name, in_arc, atoms)
+        with self.assertRaisesRegex(props.Skip, "no bonus.txd"):
+            props.source_of("bonus", by_name, in_arc, atoms)
+        with self.assertRaisesRegex(props.Skip, "no bomb.dff in gta3.img and no bomb_l0 in weapons.dff"):
+            props.source_of("bomb", by_name, in_arc, atoms)
+        names = props.read_names(NAMES.read_text())
+        for n in ("colt45", "uzi", "ak47", "m16", "shotgun", "rocket", "flame", "molotov", "grenade", "sniper", "bat",
+                  "health", "bodyarmour", "adrenaline", "bribe", "bonus", "info", "package1", "killfrenzy", "mine"):
+            self.assertIn(n, names)
+        self.assertNotIn("rocketla", names)
+        self.assertEqual(len(names), len(set(names)))
+
     def test_damaged_rule(self):
         roles = lambda d: tuple(r for _, r in ide.atomic_roles(d))
         self.assertEqual(roles((59, 58)), (0, 1))
@@ -131,6 +158,10 @@ class Real(unittest.TestCase):
         for n in props.read_names(NAMES.read_text()):
             self.assertTrue(n in done or ("%s (" % n) in summary, n)
         c = cache.read_props(str(self.out))
+        for n in ("colt45", "uzi", "rocket", "bat", "health", "bodyarmour", "bribe", "bonus", "package1", "killfrenzy",
+                  "mine"):
+            self.assertIn(n, c, n)                  # stage 3's collectables, from weapons.dff and gta3.img
+            self.assertEqual(len(c[n].atomics), 1, n)
         for n in ("lamppost1", "doublestreetlght1", "trafficlight1"):
             self.assertGreaterEqual(len(c[n].lights), 1, n)
         self.assertEqual(len(c["trafficcone"].atomics), 1)

@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 
 #include "gta2_view3d_peds.h"
+#include "gta2_view3d_shadow.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -297,6 +298,14 @@ static void test_table_parse(void)
     o = g3o_obj_rule(&t, 21);
     CHECK(o && o->pose == G3O_OBJ_LYING && NEAR(o->yaw, -90.5f));
     g3o_table_free(&t);
+    /* stage 3's poses: spin (a pickup, a model) and decal (the GTA2 sprite laid flat: no model, '-') */
+    write_text(path, "object 200 colt45 spin\nobject 9 - decal\nobject 1 - hide\n");
+    CHECK(g3o_table_load(&t, path, why, sizeof why) == 0 && t.nobjs == 3);
+    o = g3o_obj_rule(&t, 200);
+    CHECK(o && o->pose == G3O_OBJ_SPIN && !strcmp(o->model, "colt45") && o->yaw == 0.0f);
+    o = g3o_obj_rule(&t, 9);
+    CHECK(o && o->pose == G3O_OBJ_DECAL && o->yaw == 0.0f);
+    g3o_table_free(&t);
 
     CHECK(g3o_table_load(&t, "/nonexistent/props.txt", why, sizeof why) == -1 && why[0] && t.ntiles == 0 && t.tiles == NULL);
     CHECK(g3o_table_load(&t, "/nonexistent/props.txt", NULL, 0) == -1);
@@ -323,6 +332,12 @@ static void test_table_parse(void)
             { "object 3 cone whole yaw 400\n", "line 1" },
             { "object 170 - hide yaw 90\n", "line 1" },                                 /* hide and signal take no yaw */
             { "object 170 trafficlight1 signal yaw 90\n", "line 1" },
+            { "# c\nobject 9 oil decal\n", "line 2" },                                 /* a decal has no model */
+            { "object 200 - spin\n", "line 1" },                                       /* a spin needs one */
+            { "object 3 - whole\n", "line 1" },                                        /* '-' is no model: decal, hide */
+            { "object 170 - signal\n", "line 1" },
+            { "object 200 colt45 spin yaw 90\n", "line 1" },                           /* spin and decal take no yaw */
+            { "object 9 - decal yaw 90\n", "line 1" },
             { "dance 3\n", "line 1" },
         };
         for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
@@ -1111,6 +1126,84 @@ static void test_object_matrix(void)
     CHECK(NEAR(w[1], 60.5f - S) && NEAR(w[2], 2.0f));
 }
 
+/* An object's ground shadow is its model's box as it stands, seen from above: the box's corners through the matrix,
+ * measured along the model's +Y (its heading) and across; z the box's lowest point. */
+static void test_object_footprint(void)
+{
+    g3o_model_t md = box_model();                    /* x -1..1, y -2..3, z -0.5..1.5 */
+    g3o_pose_t p;
+    const float pos[3] = { 40.25f, 60.5f, 2.0f };
+    float m[12], c[2], z, h, half[2];
+    memset(&p, 0, sizeof p);
+    p.model = &md;
+    g3o_object_matrix(&p, pos, 0.0f, m);             /* upright, facing north: the box's middle 0.5 unit north of pos */
+    g3o_object_footprint(&md, m, 1.0f, c, &z, &h, half);
+    CHECK(NEAR(c[0], 40.25f) && NEAR(c[1], 60.5f - 0.5f * S));
+    CHECK(fabsf(remainderf(h, 2 * PI_F)) < 1e-4f && NEAR(half[0], 2.5f * S) && NEAR(half[1], 1.0f * S));
+    CHECK(NEAR(z, 2.0f + G3O_SHADOW_RISE));          /* its corner reaches 0.51 block: the rise is capped */
+    g3o_object_footprint(&md, m, 2.0f, c, &z, &h, half);   /* spread: the halves grow, the middle stays */
+    CHECK(NEAR(c[1], 60.5f - 0.5f * S) && NEAR(half[0], 5.0f * S) && NEAR(half[1], 2.0f * S));
+    g3o_object_matrix(&p, pos, PI_F / 2, m);         /* facing east */
+    g3o_object_footprint(&md, m, 1.0f, c, &z, &h, half);
+    CHECK(NEAR(c[0], 40.25f + 0.5f * S) && NEAR(c[1], 60.5f) && NEAR(remainderf(h - PI_F / 2, 2 * PI_F), 0));
+    CHECK(NEAR(half[0], 2.5f * S) && NEAR(half[1], 1.0f * S));
+    p.tilt = PI_F / 2;                               /* lying, tipped forward over y 3: 2 units long (its height), 5 up */
+    g3o_object_matrix(&p, pos, 0.0f, m);
+    g3o_object_footprint(&md, m, 1.0f, c, &z, &h, half);
+    CHECK(NEAR(half[0], 1.0f * S) && NEAR(half[1], 1.0f * S));
+    CHECK(NEAR(z, 2.0f + hypotf(S, S)));              /* the lowest point (the floor) and the corner's reach, 0.27 */
+    CHECK(NEAR(c[0], 40.25f) && NEAR(c[1], 60.5f - 4.0f * S));
+    p.tilt = 0, p.yaw = PI_F / 2;                    /* yaw 90: the box's length runs across the heading */
+    g3o_object_matrix(&p, pos, 0.0f, m);
+    g3o_object_footprint(&md, m, 1.0f, c, &z, &h, half);
+    CHECK(NEAR(half[0] > half[1] ? half[0] : half[1], 2.5f * S) && NEAR(half[0] < half[1] ? half[0] : half[1], 1.0f * S));
+}
+
+/* Rows x 10..12: y 9 flat at level 1 (ground 2), y 10 a 45 degree ramp at level 1 (code 41, up: the high edge
+ * north), ground 2 at y 10 falling to 1 at y 11, y 11 flat at level 0 (ground 1). */
+static float ramp_ground(float x, float y)
+{
+    int by = (int)floorf(y);
+    (void)x;
+    return by == 9 ? 2.0f : by == 10 ? 2.0f - (y - 10.0f) : by == 11 ? 1.0f : NAN;
+}
+
+/* The shadows plan's deferred minor (a piece is dropped whole if a point lacks ground): an object's shadow on a ramp,
+ * across its crest and across its foot, lies on the ground everywhere and loses no piece. */
+static void test_object_shadow_ramp(void)
+{
+    static v3d_shadow_vtx_t v[512];
+    g3o_model_t md = box_model();
+    g3o_pose_t p;
+    float m[12], c[2], z, h, half[2];
+    static const float at[][3] = { { 11.5f, 10.5f, 1.5f }, { 11.5f, 10.02f, 1.98f }, { 11.5f, 10.97f, 1.03f } };
+    map_init();
+    {
+        int top = blk(0, 0, 0, 0, 100, 2), ramp = blk(0, 0, 0, 0, 100, 2 | 41 << 2), b2[2] = { top, top }, b3[2] = { top, ramp },
+            b1[1] = { top };
+        for (int x = 10; x <= 12; x++) column(x, 9, 2, b2), column(x, 10, 2, b3), column(x, 11, 1, b1);
+    }
+    memset(&p, 0, sizeof p);
+    p.model = &md;
+    for (size_t k = 0; k < sizeof at / sizeof at[0]; k++) {
+        g3o_object_matrix(&p, at[k], 0.3f, m);
+        g3o_object_footprint(&md, m, 1.0f / 0.7f, c, &z, &h, half);   /* as the view: over shad_ped's core */
+        int n = v3d_shadow_mesh(&map, c[0], c[1], z, h, half[0], half[1], v, 512);
+        float area = 0;
+        CHECK(n > 0);
+        for (int i = 0; i < n; i++) {
+            float g = ramp_ground(v[i].p[0], v[i].p[1]);
+            if (!(fabsf(v[i].p[2] - (g + V3D_SHADOW_LIFT)) < 1e-3f))
+                printf("FAIL ramp shadow %zu: vertex %d at %.3f,%.3f z %.3f, ground %.3f\n", k, i, v[i].p[0], v[i].p[1], v[i].p[2], g),
+                    failures++;
+        }
+        for (int i = 0; i + 2 < n; i += 3)              /* the pieces' area seen from above: the whole rectangle */
+            area += 0.5f * fabsf((v[i + 1].p[0] - v[i].p[0]) * (v[i + 2].p[1] - v[i].p[1]) -
+                                 (v[i + 2].p[0] - v[i].p[0]) * (v[i + 1].p[1] - v[i].p[1]));
+        CHECK(fabsf(area - 4 * half[0] * half[1]) < 1e-3f);
+    }
+}
+
 /* A traffic light in memory, shaped as trafficlight1: a pole at x 3 (its two lowest vertices at z -3), an arm to x -3.7
  * where two heads face +Y and -Y (a light each at y 0.7 and -0.5, z 2.8). */
 static g3o_vertex_t sig_verts[4];
@@ -1261,6 +1354,49 @@ static void test_signal_lamp(void)
     }
 }
 
+/* Stage 3: spin is the whole atomic, upright, flagged (its turn and bob are g3o_spin's); decal draws no model (it
+ * needs none, like hide) and is flagged for the caller to lay the card flat. */
+static void test_object_spin_decal(void)
+{
+    g3o_table_t t;
+    g3o_pose_t o;
+    char why[200], path[1100];
+    const g3o_model_t *cone = g3o_model(&cache, "testcone");
+    snprintf(path, sizeof path, "%s.obj3.txt", fix);
+    write_text(path, "object 200 testcone spin\nobject 9 - decal\nobject 201 missingmodel spin\n");
+    CHECK(g3o_table_load(&t, path, why, sizeof why) == 0);
+    CHECK(g3o_object_pose(&t, &cache, 200, 0.5f, &o) == 1 && o.model == cone && o.atomic == cone->whole && o.spin && !o.decal
+          && o.tilt == 0 && o.yaw == 0 && !o.hide && !o.signal);
+    CHECK(g3o_object_pose(&t, &cache, 9, 0.0f, &o) == 1 && o.decal && !o.spin && !o.hide && o.model == NULL);
+    CHECK(g3o_object_pose(&t, NULL, 9, 0.0f, &o) == 1 && o.decal);                 /* a decal needs no model */
+    CHECK(g3o_object_pose(&t, &cache, 201, 0.0f, &o) == 0);                        /* a spin whose model is missing: the card */
+    CHECK(g3o_object_pose(&table, &cache, 3, 0.0f, &o) == 1 && !o.spin && !o.decal);
+    g3o_table_free(&t);
+}
+
+/* The pickups' turn and bob, from the screen clock alone: a turn and a bob every G3O_SPIN_PERIOD seconds, the bob
+ * G3O_SPIN_BOB high, starting from the floor. */
+static void test_spin_clock(void)
+{
+    float yaw, lift, lo = 1e9f, hi = -1e9f;
+    g3o_spin(0.0, &yaw, &lift);
+    CHECK(NEAR(yaw, 0) && NEAR(lift, 0));
+    g3o_spin(G3O_SPIN_PERIOD / 4.0, &yaw, &lift);
+    CHECK(NEAR(yaw, PI_F / 2) && NEAR(lift, G3O_SPIN_BOB / 2));
+    g3o_spin(G3O_SPIN_PERIOD / 2.0, &yaw, &lift);
+    CHECK(NEAR(yaw, PI_F) && NEAR(lift, G3O_SPIN_BOB));
+    g3o_spin(3.0 * G3O_SPIN_PERIOD, &yaw, &lift);
+    CHECK(fabsf(remainderf(yaw, 2 * PI_F)) < 1e-3f && lift < 1e-4f);
+    for (int k = 0; k < 1000; k++) {                                               /* hours in: still within the turn */
+        g3o_spin(86400.0 * 3 + k * 0.0137, &yaw, &lift);
+        CHECK(yaw >= 0 && yaw < 2 * PI_F + 1e-4f);
+        if (lift < lo) lo = lift;
+        if (lift > hi) hi = lift;
+    }
+    CHECK(lo >= 0 && lo < 1e-3f && hi <= G3O_SPIN_BOB + 1e-6f && hi > G3O_SPIN_BOB - 1e-3f);
+    CHECK(G3O_SPIN_BOB == 0.05f);
+}
+
 static void test_object_pose_unknown(void)
 {
     g3o_pose_t o;
@@ -1334,7 +1470,7 @@ static void test_real_props_table(const char *table_file, const char *names_path
         }
     }
     for (i = 0; i < t.nobjs; i++)
-        if (t.objs[i].pose != G3O_OBJ_HIDE && !in_propnames(names_path, t.objs[i].model)) {
+        if (t.objs[i].pose != G3O_OBJ_HIDE && t.objs[i].pose != G3O_OBJ_DECAL && !in_propnames(names_path, t.objs[i].model)) {
             printf("FAIL object %d: model %s is not in %s\n", t.objs[i].gta2model, t.objs[i].model, names_path);
             failures++;
         }
@@ -1346,6 +1482,30 @@ static void test_real_props_table(const char *table_file, const char *names_path
         CHECK(a && a->pose == G3O_OBJ_WHOLE && b && b->pose == G3O_OBJ_LYING && c && c->pose == G3O_OBJ_LYING);
         CHECK(a && b && c && !strcmp(a->model, "trafficcone") && !strcmp(b->model, "trafficcone") && !strcmp(c->model, "trafficcone"));
         CHECK(d && d->pose == G3O_OBJ_SIGNAL && !strcmp(d->model, "trafficlight1") && g3o_obj_rule(&t, 255) == NULL);
+    }
+    /* stage 3 (Task 9b): every weapon (200-210) and power-up (228-240) collectable spins, X6's hand-table weapons, the
+     * tokens, the skulls, the mine, oil and the flat remains as decals */
+    {
+        static const struct { int kind; const char *model; int pose; } want[] = {
+            { 200, "colt45", G3O_OBJ_SPIN }, { 201, "uzi", G3O_OBJ_SPIN }, { 202, "rocket", G3O_OBJ_SPIN },
+            { 203, "colt45", G3O_OBJ_SPIN }, { 207, "bat", G3O_OBJ_SPIN }, { 209, "uzi", G3O_OBJ_SPIN },
+            { 210, "colt45", G3O_OBJ_SPIN }, { 230, "health", G3O_OBJ_SPIN }, { 231, "bodyarmour", G3O_OBJ_SPIN },
+            { 233, "bribe", G3O_OBJ_SPIN }, { 266, "package1", G3O_OBJ_SPIN }, { 286, "killfrenzy", G3O_OBJ_SPIN },
+            { 10, "mine", G3O_OBJ_WHOLE }, { 8, "-", G3O_OBJ_DECAL }, { 9, "-", G3O_OBJ_DECAL }, { 52, "-", G3O_OBJ_DECAL },
+            { 51, "-", G3O_OBJ_DECAL }, { 44, "-", G3O_OBJ_DECAL }, { 1, "-", G3O_OBJ_DECAL }, { 18, "-", G3O_OBJ_DECAL },
+        };
+        for (k = 0; k < (int)(sizeof want / sizeof want[0]); k++) {
+            const g3o_obj_rule_t *r = g3o_obj_rule(&t, want[k].kind);
+            if (!r || r->pose != want[k].pose || strcmp(r->model, want[k].model)) {
+                printf("FAIL object %d: wanted %s pose %d\n", want[k].kind, want[k].model, want[k].pose);
+                failures++;
+            }
+        }
+        for (k = 200; k <= 240; k++)
+            if ((k <= 210 || (k >= 215 && k <= 218) || k >= 228) && !(g3o_obj_rule(&t, k) && g3o_obj_rule(&t, k)->pose == G3O_OBJ_SPIN)) {
+                printf("FAIL collectable %d does not spin\n", k);
+                failures++;
+            }
     }
     g3o_table_free(&t);
 }
@@ -1381,7 +1541,11 @@ int main(int argc, char **argv)
     test_place_rebuild();
     test_object_pose();
     test_object_pose_unknown();
+    test_object_spin_decal();
+    test_spin_clock();
     test_object_matrix();
+    test_object_footprint();
+    test_object_shadow_ramp();
     test_signal_fit();
     test_signal_lamp_of_frame();
     test_signal_lamp();

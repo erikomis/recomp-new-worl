@@ -523,21 +523,27 @@ static int parse_tile_line(char **tok, int nt, g3o_tile_rule_t *r, char *err, si
 
 static int parse_obj_line(char **tok, int nt, g3o_obj_rule_t *r, char *err, size_t en)
 {
-    static const char *const poses[] = { "whole", "damaged", "falling", "lying", "hide", "signal" };
-    int i;
+    static const char *const poses[] = { "whole", "damaged", "falling", "lying", "hide", "signal", "spin", "decal" };
+    int i, none;
     memset(r, 0, sizeof *r);
     if (nt != 4 && nt != 6) { fail(err, en, "object: wanted '<gta2model> <gta3model> <pose> [yaw <deg>]'"); return -1; }
     if (parse_i(tok[1], 0, 65535, &r->gta2model)) { fail(err, en, "object model '%s' is not 0..65535", tok[1]); return -1; }
     if (!tok[2][0] || strlen(tok[2]) >= G3O_NAME) { fail(err, en, "model name '%s' is too long", tok[2]); return -1; }
     strcpy(r->model, tok[2]);
     r->pose = -1;
-    for (i = 0; i < 6; i++)
+    for (i = 0; i < (int)(sizeof poses / sizeof poses[0]); i++)
         if (!strcmp(tok[3], poses[i])) r->pose = i;
-    if (r->pose < 0) { fail(err, en, "'%s' is not whole, damaged, falling, lying, hide or signal", tok[3]); return -1; }
+    if (r->pose < 0) { fail(err, en, "'%s' is not whole, damaged, falling, lying, hide, signal, spin or decal", tok[3]); return -1; }
+    none = !strcmp(r->model, "-");                      /* no model: what decal and hide draw */
+    if (r->pose == G3O_OBJ_DECAL && !none) { fail(err, en, "a decal is GTA2's own sprite: its model is '-', not '%s'", r->model); return -1; }
+    if (none && r->pose != G3O_OBJ_DECAL && r->pose != G3O_OBJ_HIDE) { fail(err, en, "a %s object needs a model, not '-'", tok[3]); return -1; }
     if (nt == 6) {
         if (strcmp(tok[4], "yaw")) { fail(err, en, "unknown word '%s'", tok[4]); return -1; }
         if (parse_f(tok[5], -360.0f, 360.0f, &r->yaw)) { fail(err, en, "yaw '%s' is not -360..360", tok[5]); return -1; }
-        if (r->pose == G3O_OBJ_HIDE || r->pose == G3O_OBJ_SIGNAL) { fail(err, en, "a %s object takes no yaw", tok[3]); return -1; }
+        if (r->pose == G3O_OBJ_HIDE || r->pose == G3O_OBJ_SIGNAL || r->pose == G3O_OBJ_SPIN || r->pose == G3O_OBJ_DECAL) {
+            fail(err, en, "a %s object takes no yaw", tok[3]);
+            return -1;
+        }
     }
     return 0;
 }
@@ -642,8 +648,9 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
     static const float QUARTER = 1.57079632679f;
     if (!r || !out) return 0;
     memset(out, 0, sizeof *out);
-    if (r->pose == G3O_OBJ_HIDE) {
-        out->hide = 1;
+    if (r->pose == G3O_OBJ_HIDE || r->pose == G3O_OBJ_DECAL) {   /* no model to find */
+        out->hide = r->pose == G3O_OBJ_HIDE;
+        out->decal = r->pose == G3O_OBJ_DECAL;
         return 1;
     }
     m = g3o_model(c, r->model);
@@ -652,6 +659,7 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
     out->atomic = m->whole;
     out->yaw = r->yaw * 3.14159265358979f / 180.0f;
     out->signal = r->pose == G3O_OBJ_SIGNAL;
+    out->spin = r->pose == G3O_OBJ_SPIN;
     switch (r->pose) {
     case G3O_OBJ_DAMAGED:
         if (m->damaged >= 0) out->atomic = m->damaged;
@@ -670,6 +678,47 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
         break;
     }
     return 1;
+}
+
+void g3o_spin(double t, float *yaw, float *lift)
+{
+    double ph = fmod(t / G3O_SPIN_PERIOD, 1.0);     /* the turn's and the bob's phase, 0..1, in double: hours of
+                                                        the clock keep the float's resolution */
+    if (!(ph >= 0.0)) ph = ph < 0.0 ? ph + 1.0 : 0.0;  /* a clock before 0, or a NaN */
+    if (yaw) *yaw = (float)(ph * 6.283185307179586);
+    if (lift) *lift = G3O_SPIN_BOB * 0.5f * (1.0f - cosf((float)(ph * 6.283185307179586)));
+}
+
+void g3o_object_footprint(const g3o_model_t *md, const float m[12], float spread, float c[2], float *z, float *heading,
+                          float half[2])
+{
+    float f[2] = { m[1], m[5] }, r[2], lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f }, zmin = 1e30f, l;
+    int k;
+    if (hypotf(m[1], m[5]) < 0.5f * hypotf(hypotf(m[1], m[5]), m[9]))   /* +Y stands up (a model tipped over): the */
+        f[0] = -m[4], f[1] = m[0];                                    /* length is along +X turned a quarter back */
+    l = hypotf(f[0], f[1]);
+    if (l <= 0) f[0] = 0, f[1] = -1, l = 1;                          /* no horizontal axis: north */
+    f[0] /= l, f[1] /= l;
+    r[0] = -f[1], r[1] = f[0];                                       /* the right of forward (x east, y south) */
+    for (k = 0; k < 8; k++) {
+        float p[3] = { k & 1 ? md->bbox_max[0] : md->bbox_min[0], k & 2 ? md->bbox_max[1] : md->bbox_min[1],
+                       k & 4 ? md->bbox_max[2] : md->bbox_min[2] }, w[3], a, b;
+        int i;
+        for (i = 0; i < 3; i++) w[i] = m[4 * i] * p[0] + m[4 * i + 1] * p[1] + m[4 * i + 2] * p[2] + m[4 * i + 3];
+        a = w[0] * f[0] + w[1] * f[1], b = w[0] * r[0] + w[1] * r[1];
+        if (a < lo[0]) lo[0] = a;
+        if (a > hi[0]) hi[0] = a;
+        if (b < lo[1]) lo[1] = b;
+        if (b > hi[1]) hi[1] = b;
+        if (w[2] < zmin) zmin = w[2];
+    }
+    {
+        float ma = 0.5f * (lo[0] + hi[0]), mb = 0.5f * (lo[1] + hi[1]);
+        c[0] = ma * f[0] + mb * r[0], c[1] = ma * f[1] + mb * r[1];
+    }
+    *heading = atan2f(f[0], -f[1]);                                  /* forward is (sin h, -cos h) */
+    half[0] = 0.5f * (hi[0] - lo[0]) * spread, half[1] = 0.5f * (hi[1] - lo[1]) * spread;
+    *z = zmin + fminf(hypotf(half[0], half[1]), G3O_SHADOW_RISE);   /* the corner's reach */
 }
 
 /* ---- placement ------------------------------------------------------------ */

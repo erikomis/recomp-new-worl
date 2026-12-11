@@ -28,9 +28,10 @@
  *
  * The table. "tile <style> <tile> <one|pair|patch> <model>[,<model>...]
  * <lamp|trunk> [at <u> <v>] [pole <u> <v>] [below <tile>[,<tile>...]]
- * [yaw <deg>]", "object <gta2model> <gta3model> <whole|damaged|falling|
- * lying|hide|signal> [yaw <deg>]", '#' starts a comment (hide and signal
- * take no yaw). at and pole are points of the tile
+ * [yaw <deg>]", "object <gta2model> <gta3model|-> <whole|damaged|falling|
+ * lying|hide|signal|spin|decal> [yaw <deg>]", '#' starts a comment (hide,
+ * signal, spin and decal take no yaw; '-', no model, is the model of decal
+ * and hide only, and decal takes no other). at and pole are points of the tile
  * (u right, v down, 0..1 for at; -1..2 for pole: the real pole stands up to
  * half a block past the lamp tile's edge), before the face's flip and
  * rotation. A lamp tile needs both, a trunk neither. A list of models is
@@ -130,11 +131,11 @@ typedef struct {
     float yaw;                      /* degrees, added to the fit */
 } g3o_tile_rule_t;
 
-enum { G3O_OBJ_WHOLE, G3O_OBJ_DAMAGED, G3O_OBJ_FALLING, G3O_OBJ_LYING, G3O_OBJ_HIDE, G3O_OBJ_SIGNAL };
+enum { G3O_OBJ_WHOLE, G3O_OBJ_DAMAGED, G3O_OBJ_FALLING, G3O_OBJ_LYING, G3O_OBJ_HIDE, G3O_OBJ_SIGNAL, G3O_OBJ_SPIN, G3O_OBJ_DECAL };
 
 typedef struct {
     int gta2model;                  /* the object's GTA2 model id */
-    char model[G3O_NAME];
+    char model[G3O_NAME];           /* "-" for decal and hide: no model */
     int pose;                       /* G3O_OBJ_* */
     float yaw;                      /* degrees about the model's vertical, from its +X toward its +Y; 0 when not given */
 } g3o_obj_rule_t;
@@ -204,13 +205,15 @@ typedef struct {
     float yaw;                      /* radians about the model's vertical (the rule's yaw), before the tilt */
     int hide;                       /* draw nothing, and skip the card too */
     int signal;                     /* a traffic light: placed by g3o_signal_fit, not by g3o_object_matrix */
+    int spin;                       /* a pickup: turned and lifted by g3o_spin (the screen clock) */
+    int decal;                      /* no model: the GTA2 card is laid flat on the ground (the caller draws it) */
 } g3o_pose_t;
 
 /* 1 with *out set; 0 when the table has no rule for gta2model, or its model
- * is not in the cache (hide needs no model): the card stays. whole and signal
- * give the whole atomic, tilt 0. damaged, lying and falling give the damaged
- * atomic (the whole one when the model has none); lying is tilted 90 degrees,
- * falling 90 degrees * fall (clamped to 0..1). */
+ * is not in the cache (hide and decal need no model): the card stays. whole,
+ * signal and spin give the whole atomic, tilt 0. damaged, lying and falling
+ * give the damaged atomic (the whole one when the model has none); lying is
+ * tilted 90 degrees, falling 90 degrees * fall (clamped to 0..1). */
 int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, float fall, g3o_pose_t *out);
 
 /* A loose object's model to the world (3 x 4, as the placement's): the model
@@ -221,6 +224,32 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
  * sprite's heading (radians, the view's: 0 north, then clockwise: forward is
  * (sin h, -cos h) in the world's x east, y south). */
 void g3o_object_matrix(const g3o_pose_t *p, const float pos[3], float heading, float m[12]);
+
+/* A pickup's turn and bob (the spin pose), drawing only: at t seconds of the
+ * screen clock, yaw (radians, 0..2 pi) a whole turn every G3O_SPIN_PERIOD
+ * seconds (chosen: GTA III's pickups turn about once in two) and lift (blocks, 0 to
+ * G3O_SPIN_BOB, from the floor up and back once a period) to add to the
+ * object's place. The pose's yaw is set to it and g3o_object_matrix stands
+ * the model at its place lifted so, heading 0. */
+#define G3O_SPIN_PERIOD 2.048
+#define G3O_SPIN_BOB 0.05f
+void g3o_spin(double t, float *yaw, float *lift);
+
+/* A placed object's ground shadow (the rectangle gta2_view3d_shadow_box
+ * takes): the model's box corners through m, measured along the model's +Y
+ * as it lies on the ground (its +X when +Y stands nearly upright) and across,
+ * times spread. c the middle (blocks, x y), heading the view's (0 north,
+ * clockwise) of that length axis, half[0] along it, half[1] across. z, the
+ * height the ground is looked for near (v3d_ground_z: up to half a block
+ * over it), is the box's lowest point raised by how far the rectangle reaches
+ * from its middle, at most G3O_SHADOW_RISE: GTA2's steepest slopes (codes
+ * 41-44) rise a block in a block, so an object at a ramp's foot whose shadow
+ * reaches up the ramp finds the ramp there, not the ground under it; never
+ * half a block or more, so that a wall beside the object (its top a block
+ * over the object's floor) is not taken for its ground. */
+#define G3O_SHADOW_RISE 0.49f
+void g3o_object_footprint(const g3o_model_t *md, const float m[12], float spread, float c[2], float *z, float *heading,
+                          float half[2]);
 
 /* The reasons a fit is refused (as the placement counts them): 0 ok. */
 enum { G3O_FIT_OK, G3O_FIT_ROAD, G3O_FIT_SOLID, G3O_FIT_OFFMAP, G3O_FIT_NOGROUND, G3O_FIT_HEIGHT, G3O_FIT_NOMODEL, G3O_FIT_REACH,

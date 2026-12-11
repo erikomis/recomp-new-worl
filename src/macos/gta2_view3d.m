@@ -136,6 +136,8 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  uint32_t ped_car154, ped_p15C, ped_w170, ped_w174; int ped_door, ped_hp, ped_w238, ped_w240, ped_pst, ped_psub;
                  int ped_frame, ped_ticks, ped_per, ped_event, ped_sub;   /* a ped's, for people stage 2: see ped_read */
                  uint8_t car_door_frame[4]; uint32_t car_driver;          /* a car's doors and driver: see car_doors_read */
+
+                 uint8_t decal;                            /* the props table lays its card flat (draw_sprites, decal_geom) */
                } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
 /* flags: the image is mirrored on screen (the game's corners map it with the
@@ -1473,8 +1475,23 @@ static int over_geom(v3d_svert_t *o, const v3d_sprite_t *s, float h, float lift,
     return v3d_spr_box(o, c, 0, s->over_uv, rect, s->over_shade, 0, info);
 }
 #define SPR_VERTS (V3D_BOX_VERTS + 6)                 /* the most a sprite takes: a car's box and its second image */
+/* A decal (the props table's `decal` pose: oil, flat remains, gta2_view3d_props.h): the card laid flat where the game
+ * draws it, on its own corners, each on the ground under it (v3d_ground_z near the sprite's z; a ramp's height
+ * there) plus DECAL_LIFT, over the ground's faces and the blob shadows (V3D_SHADOW_LIFT); a corner with no ground
+ * keeps the game's height. */
+#define DECAL_LIFT 0.015f
+static int decal_geom(v3d_svert_t *o, const v3d_sprite_t *s) {
+    float rect[4], c[4][3], g;
+    spr_rect(s, rect);
+    for (int k = 0; k < 4; k++) {
+        c[k][0] = s->corner[k][0], c[k][1] = s->corner[k][1];
+        c[k][2] = (g_map_live && v3d_ground_z(&g_map, c[k][0], c[k][1], s->pos[2], &g) == 0 ? g : s->corner[k][2]) + DECAL_LIFT;
+    }
+    return v3d_spr_box(o, c, 0, s->uv, rect, s->shade, 0, 0);
+}
 static int spr_geom(v3d_svert_t *o, const v3d_sprite_t *s, const float right[2]) {
     float rect[4], c[4][3], uv[4][2];
+    if (s->decal) return decal_geom(o, s);
     spr_rect(s, rect);
     v3d_spr_part(s->corner, s->uv, s->part, c, uv);
     if (s->kind == K_CAR) {
@@ -1619,15 +1636,18 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_PED) model[i] = (uint8_t)ped_model(e, &g_spr[i], i, me);
     }
     /* GTA III's street props for the loose objects (gta2_view3d_props.h): types 4 and 5 only (obj_read), each by its
-     * model's table line; a traffic light's lamp bar then lights its housing model's lamp (its card left out), or,
-     * with no lamp to light, its card moves to the model's heads */
+     * model's table line (a model drawn queues its blob shadow before the flush below; a decal's card is laid flat);
+     * a traffic light's lamp bar then lights its housing model's lamp (its card left out), or, with no lamp to light,
+     * its card moves to the model's heads */
     if (gta2_view3d_props_objects_begin(u, sizeof *u, g_map_live ? &g_map : NULL)) {
         for (int i = 0; i < g_nspr; i++) {
             v3d_sprite_t *s = &g_spr[i];
             if (model[i] || s->kind != K_OBJECT || !s->obj || s->obj_model < 0 || s->obj_model == V3D_SIGNAL_LAMP_KIND || s->flame)
                 continue;                            /* a burning thing's flame (code object 0xC5) is the effects' */
             v3d_obj_t o = { s->obj, s->obj_model, { s->pos[0], s->pos[1], s->pos[2] }, s->heading, g_fade[i] };
-            model[i] = (uint8_t)gta2_view3d_props_object(e, &o);
+            int r = gta2_view3d_props_object(e, &o);
+            if (r == 2) s->decal = 1;                /* the card stays, laid flat (spr_geom) */
+            else model[i] = (uint8_t)r;
         }
         for (int i = 0; i < g_nspr; i++) {
             v3d_sprite_t *s = &g_spr[i];

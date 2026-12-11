@@ -3,7 +3,7 @@
 #
 # tile <style> <tile> <one|pair|patch> <model>[,<model>...] <lamp|trunk> [at <u> <v>] [pole <u> <v>]
 #      [below <tile>[,<tile>...]] [yaw <deg>]
-# object <gta2model> <gta3model> <whole|damaged|falling|lying|hide|signal> [yaw <deg>]
+# object <gta2model> <gta3model|-> <whole|damaged|falling|lying|hide|signal|spin|decal> [yaw <deg>]
 #
 # <style> is the style the game loaded (wil, ste, bil); tile numbers are that style's. A tile line replaces that
 # tile where it is a floating lid (a lid over the column's ground, four empty sides) by the model. <model> is a
@@ -117,13 +117,15 @@ tile bil 219 patch veg_tree1,veg_treea3,veg_treenew08,veg_treenew16 trunk
 # fallen version, upright); lying, tipped 90 degrees over its front bottom edge toward the sprite's heading (the
 # damaged atomic when it has one, else the whole); falling, the same tip by a fall's fraction, which GTA2 does not
 # keep (the countdown that was to give it reads 0 through a cone's whole fall, Task 9): a falling state is drawn
-# lying at once, so the lines below say lying; hide, nothing and no card; signal, the traffic light (below).
+# lying at once, so the lines below say lying; hide, nothing and no card; signal, the traffic light (below); spin, a
+# pickup (below); decal, no model: GTA2's own card laid flat on the ground (its model is '-'). hide, signal, spin and
+# decal take no yaw.
 # yaw turns the model about its vertical first (from its +X toward its +Y): a long object whose GTA III length runs
 # along its Y (the barrier, the bench) is turned 90 so that it lies across the sprite, as GTA2's picture does. The
 # model stands with its box's bottom on the sprite's place, its +Y along the sprite's heading, at GTA III's own size.
 # Models: chosen by looking at renders of the GTA III candidates (work/o9/ in the main checkout) beside GTA2's
 # sprite frames. A state with no GTA III counterpart (squashed boxes, crate splinters, a parcel bursting, the bin
-# lid and the hydrant lid) has no line: its GTA2 card stays, nothing is made up.
+# lid and the hydrant lid) is flat on the ground in GTA2's picture: a decal (the remains, below).
 
 # Cone: 3 standing, 155 falling (GTA2's frames 1-3, a third to a whole second), 53 lying. trafficcone has one
 # atomic: it is tipped.
@@ -198,3 +200,110 @@ object 180 phonebooth1 whole yaw 180
 # its card left out (the owner's rule: nothing stays 2D). With no such lamp (another frame, the frame's texels not
 # at hand, a head without three lights) its card moves to the model's heads; with the housing's card it stays.
 object 170 trafficlight1 signal
+
+# Every model drawn gets GTA III's blob shadow (shad_ped, its box seen from above) when "3D effects" is gta3; a decal
+# has none.
+
+# ---- flat remains and unknown kinds: decals (Task 9b) -----------------------------------------------------------
+
+# What lies flat in GTA2's own picture, with no GTA III model of its kind, is its card laid on the ground, not
+# standing (the owner's rule: nothing stays a standing card in the 3D view). Squashed boxes (52), the crate
+# splintering and its splinters (50, 51), the parcels bursting and burst (43, 44), the rubbish pile scattering and
+# spread (6, 151, 152), the bin lid lying and sliding (1, 158), the hydrant lid spinning and rolling (18, 49).
+object 52 - decal
+object 50 - decal
+object 51 - decal
+object 43 - decal
+object 44 - decal
+object 6 - decal
+object 151 - decal
+object 152 - decal
+object 1 - decal
+object 158 - decal
+object 18 - decal
+object 49 - decal
+
+# 2: a grey concrete slab (map object frame 21, 36 x 12 px: 0.56 x 0.19 block), 9 placed by wil's script at a block's
+# edge, turned 0 or 90 (GTA2's own name for the model is BOLLARD). GTA III has nothing of that shape: bollard is a
+# post 0.08 block across, slab_block a cube 0.57 on a side, the barriers metal fences 1 to 1.9 long. A decal.
+object 2 - decal
+
+# Code objects seen as cards in the recon runs (Task 9's 5 s lines), identified by their frames (code_object group)
+# and their motion in those logs: 254, a bullet (frames 15-17, a dot 2 px across, red, purple or orange; eight fly in
+# a line and turn into 120 when they hit); 120, its hit (frames 524-527, a red streak that fades over 45 ticks and
+# goes); 149, a grey thing 22 x 16 px (frame 0) that moves along the road behind the player in ste, of no GTA III
+# kind; 287-293, the gangs' signs on a red plate (frames 294-300: loonies, scientists, Zaibatsu, rednecks, yakuza,
+# Krishna, Russians), one at a time at a block's middle. Flat on the ground as GTA2 draws them.
+object 254 - decal
+object 120 - decal
+object 149 - decal
+object 287 - decal
+object 288 - decal
+object 289 - decal
+object 290 - decal
+object 291 - decal
+object 292 - decal
+object 293 - decal
+
+# ---- collectables and floor items (stage 3, Task 9b: the spec's "Coletáveis e chão") ---------------------------
+
+# The pickups turn about their vertical and bob by the screen clock (spin: a turn and a bob every 2.048 s, the bob
+# 0.05 block), at GTA III's own size, as GTA III's do. GTA2's collectables are code objects 200-244 (8-frame spins,
+# the frames looked at: weapons 18-105, vehicle weapons 106-141, power-up discs 151-254); 211-214, 219-227 and
+# 241-244 are placeholder letters (L-O, E-M, N-Q) no level places: no line.
+
+# Weapons: the GTA III weapon of the same kind (default.ide's names). One with no GTA III counterpart takes the gun
+# GTA III's people hold for it in their hands (gta2_peds3d_arms.c), so that a pickup and the gun then held agree:
+# the electrogun (203) and the dual pistol (210) colt45, the silenced machine gun (209) uzi, the electro-baton (207)
+# bat.
+object 200 colt45 spin
+object 201 uzi spin
+object 202 rocket spin
+object 203 colt45 spin
+object 204 molotov spin
+object 205 grenade spin
+object 206 shotgun spin
+object 207 bat spin
+object 208 flame spin
+object 209 uzi spin
+object 210 colt45 spin
+
+# Vehicle weapons (215-218). The car bomb takes GTA III's car-bomb weapon, bomb (its remote detonator); the oil
+# slick's green can has no GTA III counterpart: barrel2, the drum, the nearest by look (and GTA2's own oil drum, 16);
+# the car mines GTA III's mine; the vehicle machine gun (an orange gun with a grip and a stock, as compact as the
+# S-Uzi's picture) uzi.
+object 215 bomb spin
+object 216 barrel2 spin
+object 217 mine spin
+object 218 uzi spin
+
+# Power-ups (228-240): GTA III's pickup icons of the same kind, health (230, the heart), bodyarmour (231, the shield),
+# bribe (233, the cop bribe's dollar), adrenaline (234, invulnerability: the same pill); the rest have no GTA III
+# counterpart and take bonus: the multiplier (228), the extra life (229), get out of jail free (232), double damage
+# (235), fast reload (236), electrofingers (237), respect (238), invisibility (239) and instant gang (240).
+object 228 bonus spin
+object 229 bonus spin
+object 230 health spin
+object 231 bodyarmour spin
+object 232 bonus spin
+object 233 bribe spin
+object 234 adrenaline spin
+object 235 bonus spin
+object 236 bonus spin
+object 237 bonus spin
+object 238 bonus spin
+object 239 bonus spin
+object 240 bonus spin
+
+# The GTA2 tokens (266, the "GTA2" coin) take GTA III's hidden package, package1; the kill frenzy skulls (286)
+# killfrenzy; the briefcase (175, a case on a disc) GTA III's briefcase.
+object 266 package1 spin
+object 286 killfrenzy spin
+object 175 briefcase spin
+
+# Mines (10: a blue disc with a cross, dropped by a car's mines; it lies on the road, it does not spin): GTA III's
+# mine (generic.ide 1324). Oil (8, the slick spreading; 9, the slick): GTA III has no oil slick; GTA2's own picture,
+# seen from above, is the slick: a decal.
+object 10 mine whole
+object 8 - decal
+object 9 - decal

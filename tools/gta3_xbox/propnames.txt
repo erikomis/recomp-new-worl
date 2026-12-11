@@ -97,3 +97,29 @@ pinetree_narrow
 vegclubtree03
 vegclubtree02
 vegpathtree
+# Collectables and floor items (stage 3, Task 9b). Weapons: default.ide's objs, drawn from models/Generic/weapons.dff
+# (their "<name>_l0" atomic), named as the disc names them (rocket, not rocketla).
+colt45
+uzi
+ak47
+m16
+shotgun
+rocket
+flame
+molotov
+grenade
+sniper
+bat
+bomb
+# Pickup icons (generic.ide, icons.txd), the GTA III package and the kill frenzy skull, the bonus star.
+health
+bodyarmour
+adrenaline
+bribe
+bonus
+info
+package1
+killfrenzy
+briefcase
+# The mine (generic.ide id 1324).
+mine
