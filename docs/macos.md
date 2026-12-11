@@ -1143,8 +1143,10 @@ their sprites. Nothing from GTA III is in this repository or its builds.
 - **Convert your disc once**, from the repository:
   `python3 tools/gta3_xbox_cars.py convert <your GTA III Xbox image.iso> build-macos/bin/gta3-cars`.
   It reads the image and never changes it, and writes the cars (models,
-  textures, wheels, the env map) into that folder (about 14 MB, 52 cars on
-  the user's image; `index.txt` keeps the image's SHA-256, and the loader
+  textures, wheels, the env map, and for later features the dents and
+  fire effects) into that folder (cache format v2, 18.5 MB measured for 52
+  cars, 7 wheels and 220 textures on the user's image; the game reads v1 and
+  v2 caches, and uses v2's dents and fire in a later feature; `index.txt` keeps the image's SHA-256, and the loader
   only reads it). It was written and tested against one image, the Xbox
   disc of the project's owner; another image that lacks the files it reads
   (`data/default.ide`, `models/gta3.img`...) stops with one line and leaves no

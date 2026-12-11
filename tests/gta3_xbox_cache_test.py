@@ -384,6 +384,20 @@ class Fixture(unittest.TestCase):
 
 
 class Convert(unittest.TestCase):
+    def test_convert_writes_a_version_the_game_reads(self):
+        import re
+        c = (ROOT / "src" / "macos" / "gta2_cars3d.c").read_text()
+        m = re.search(r'^#define G3C_VERSIONS "([0-9 ]+)"', c, re.M)
+        self.assertTrue(m, "the loader's G3C_VERSIONS line is gone")
+        accepted = {int(v) for v in m.group(1).split()}
+        # what the converter writes: the index version and every model's, from its source
+        src = (ROOT / "tools" / "gta3_xbox_cars.py").read_text()
+        written = set(re.findall(r"cache\.write_model\([^\n]*cache\.VERSION(_2)?\)", src))
+        self.assertEqual(written, {"_2"})
+        self.assertIn(cache.VERSION_2, accepted)
+        self.assertIn(cache.VERSION, accepted)
+        self.assertIn("cache.VERSION_2", src.split("cache.write_index(", 1)[1].split("\n", 1)[0])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)

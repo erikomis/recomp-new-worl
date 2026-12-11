@@ -335,7 +335,8 @@ static int model_make(id<MTLDevice> dev, int mi) {
             v[ov + k] = o;
         }
         for (uint32_t k = 0; k < pt->nidx; k++) ix[oi + k] = (uint32_t)ov + pt->idx[k];
-        for (uint32_t s = 0; s < pt->nsub; s++) {
+        /* a dented part (v2 caches) is not drawn: the dents are for a later feature */
+        for (uint32_t s = 0; s < (pt->dam ? 0 : pt->nsub); s++) {
             const g3c_sub_t *sb = &pt->subs[s];
             item_t *it = &g->items[g->nitems++];
             it->first = (uint32_t)oi + sb->first, it->count = sb->count, it->tex = sb->tex, it->part = (int16_t)p;

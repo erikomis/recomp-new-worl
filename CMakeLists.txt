@@ -282,9 +282,13 @@ if(APPLE)
             target_link_libraries(gta2_cars3d_test PRIVATE m)
             add_test(NAME gta2_cars3d_fixture_write COMMAND "${Python3_EXECUTABLE}" -I
                 "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_cars.py" fixture "${CMAKE_BINARY_DIR}/cars3d-fixture")
+            add_test(NAME gta2_cars3d_fixture_v2_write COMMAND "${Python3_EXECUTABLE}" -I
+                "${CMAKE_SOURCE_DIR}/tools/gta3_xbox_cars.py" fixture-v2 "${CMAKE_BINARY_DIR}/cars3d-fixture-v2")
             add_test(NAME gta2_cars3d COMMAND gta2_cars3d_test "${CMAKE_BINARY_DIR}/cars3d-fixture"
-                "${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_SOURCE_DIR}/tools/gta3_xbox/carnames.txt")
+                "${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_SOURCE_DIR}/tools/gta3_xbox/carnames.txt"
+                "${CMAKE_BINARY_DIR}/cars3d-fixture-v2")
             set_tests_properties(gta2_cars3d_fixture_write PROPERTIES FIXTURES_SETUP cars3d_fixture)
+            set_tests_properties(gta2_cars3d_fixture_v2_write PROPERTIES FIXTURES_SETUP cars3d_fixture)
             set_tests_properties(gta2_cars3d PROPERTIES FIXTURES_REQUIRED cars3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             # GTA III cars in GTA2's 3D view: the per-car maths and the map's slope and ground helpers. Pure C, under ASan/UBSan.

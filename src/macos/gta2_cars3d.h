@@ -1,5 +1,5 @@
-/* GTA III car models for GTA2's 3D view: the loader of the cars cache (format
- * v1, written by tools/gta3_xbox_cars.py from the user's own GTA III Xbox
+/* GTA III car models for GTA2's 3D view: the loader of the cars cache (formats
+ * v1 and v2, written by tools/gta3_xbox_cars.py from the user's own GTA III Xbox
  * disc; the byte layout is in tools/gta3_xbox/cache.py), the table that maps a
  * GTA2 car to a GTA III model, and the per-car maths (fit, colour, wheels).
  * Pure C: no game data here, no drawing. The reader checks every count and
@@ -14,6 +14,8 @@
 #define G3C_NO_TEXTURE 0xFFFFFFFFu
 #define G3C_MAX_COLPAIRS 8
 #define G3C_MAX_WHEEL_POINTS 16     /* wheel_* points kept per model */
+#define G3C_FX_ROLES 4              /* smoke, fire, explosion, flame */
+#define G3C_MAX_FX_TEX 8            /* textures kept per role */
 
 typedef struct {
     float pos[3], nrm[3], uv[2];
@@ -31,6 +33,8 @@ typedef struct {
 typedef struct {
     char name[24];                  /* "chassis_hi", "extra1", ...: all kept; the caller chooses */
     float m[12];                    /* part-to-model, 3 rows x 4, row-major */
+    uint8_t dam;                    /* v2: 1 for a dented ("_dam") part; v1: 0 */
+    int32_t pair;                   /* v2: the _ok/_dam part it goes with, -1 none; v1: -1 */
     uint32_t nverts, nidx, nsub;
     g3c_vertex_t *verts;
     uint16_t *idx;                  /* triangle list */
@@ -53,6 +57,8 @@ typedef struct {
     g3c_point_t wheels[G3C_MAX_WHEEL_POINTS];
     int has_headlights, has_taillights;
     float headlights[3], taillights[3]; /* as given: one side; GTA III mirrors them across x */
+    int has_engine, has_exhaust;    /* v2: the "engine" and "exhaust" points */
+    float engine[3], exhaust[3];
     uint32_t nparts;
     g3c_part_t *parts;
 } g3c_model_t;
@@ -72,6 +78,9 @@ typedef struct {
     uint32_t ntextures;
     g3c_texture_t *textures;
     uint8_t *tex_blob;              /* textures.bin as read; textures[].data points in */
+    uint32_t version;               /* 1 or 2: the index's */
+    uint32_t fx_tex[G3C_FX_ROLES][G3C_MAX_FX_TEX];  /* v2: per role (smoke, fire, explosion, flame), texture indices in phase order */
+    uint32_t nfx_tex[G3C_FX_ROLES];
 } g3c_cache_t;
 
 /* 0 ok, -1 with the reason in why (never NULL-checked away: why may be NULL

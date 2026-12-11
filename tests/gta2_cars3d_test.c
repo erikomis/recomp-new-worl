@@ -1,7 +1,8 @@
 /* GTA III cars cache loader, table and per-car maths. argv[1] is a fixture
  * folder written by `python3 -I tools/gta3_xbox_cars.py fixture <dir>`; the
  * damaged copies are made beside it (<dir>.t1, <dir>.t2 ...). argv[2] is the
- * shipped table, argv[3] the GTA III car names it is checked against. Run
+ * shipped table, argv[3] the GTA III car names it is checked against, argv[4] a v2 fixture
+ * (`fixture-v2 <dir>`). Run
  * under ASan and LeakSanitizer by CMake. */
 #include "gta2_cars3d.h"
 
@@ -61,6 +62,7 @@ static void test_open_fixture(void)
     CHECK(c.ntextures == 1 && c.textures[0].w == 2 && c.textures[0].mips == 2 && c.textures[0].bytes == 20);
     if (m) {
         CHECK(m->nparts == 2);
+        CHECK(c.version == 1 && !m->has_engine && !m->has_exhaust && m->parts[1].dam == 0 && m->parts[1].pair == -1);
         CHECK(m->nwheels == 4);
         CHECK(!strcmp(m->wheels[0].name, "wheel_lf_dummy") && NEAR(m->wheels[0].pos[1], 1.5f));
         CHECK(!strcmp(m->parts[0].name, "chassis_hi") && !strcmp(m->parts[1].name, "bonnet_hi_ok"));
@@ -74,6 +76,30 @@ static void test_open_fixture(void)
         CHECK(!strcmp(m->wheel_name, "testwheel") && NEAR(m->wheel_scale, 0.75f));
     }
     g3c_close(&c);
+    g3c_close(&c);
+}
+
+static void test_open_fixture_v2(const char *dir)
+{
+    g3c_cache_t c;
+    char why[256];
+    const g3c_model_t *m;
+    int rc = g3c_open(&c, dir, why, sizeof why);
+    CHECK(rc == 0);
+    if (rc) { printf("  why: %s\n", why); return; }
+    CHECK(c.version == 2);
+    CHECK(c.nfx_tex[1] == 1 && c.nfx_tex[0] == 0 && c.nfx_tex[2] == 0 && c.nfx_tex[3] == 0);
+    CHECK(c.nfx_tex[1] == 1 && c.fx_tex[1][0] < c.ntextures && !strcmp(c.textures[c.fx_tex[1][0]].name, "testfire"));
+    m = g3c_model(&c, "testcar");
+    CHECK(m != NULL);
+    if (m) {
+        CHECK(m->nparts == 3);
+        CHECK(!strcmp(m->parts[1].name, "bonnet_hi_ok") && m->parts[1].dam == 0 && m->parts[1].pair == 2);
+        CHECK(!strcmp(m->parts[2].name, "bonnet_hi_dam") && m->parts[2].dam == 1 && m->parts[2].pair == 1);
+        CHECK(m->parts[0].dam == 0 && m->parts[0].pair == -1);
+        CHECK(m->has_engine && NEAR(m->engine[1], 1.5f) && NEAR(m->engine[2], 0.75f));
+        CHECK(m->has_exhaust && NEAR(m->exhaust[0], -0.5f) && NEAR(m->exhaust[1], -2.0f) && NEAR(m->exhaust[2], 0.25f));
+    }
     g3c_close(&c);
 }
 
@@ -158,11 +184,11 @@ static void test_open_bad_version(void)
     make_copy(dir, NULL, -1);
     snprintf(p, sizeof p, "%s/index.txt", dir);
     f = fopen(p, "w");
-    fprintf(f, "g3cars 2 %064d\ncar testcar testcar.g3m\n", 0);
+    fprintf(f, "g3cars 3 %064d\ncar testcar testcar.g3m\n", 0);
     fclose(f);
     CHECK(g3c_open(&c, dir, why, sizeof why) == -1);
     CHECK(strstr(why, "index.txt") != NULL);
-    /* a model of version 2 */
+    /* a model of version 2 under a v1 index */
     make_copy(dir, NULL, -1);
     copy_file(dir, "testcar.g3m", -1, 4, 2);
     CHECK(g3c_open(&c, dir, why, sizeof why) == -1);
@@ -336,6 +362,7 @@ int main(int argc, char **argv)
     if (argc < 4) { printf("usage: %s <fixture dir> <table> <GTA III car names>\n", argv[0]); return 2; }
     fix = argv[1];
     test_open_fixture();
+    if (argc > 4) test_open_fixture_v2(argv[4]);
     test_light_points();
     test_open_missing_dir();
     test_open_truncated();

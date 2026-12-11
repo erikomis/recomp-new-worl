@@ -12,6 +12,10 @@
 
 #include <stdarg.h>
 
+/* The cache versions this loader reads; tests/gta3_xbox_cache_test.py checks the
+ * converter writes one of them. */
+#define G3C_VERSIONS "1 2"
+
 static void fail(char *why, size_t n, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static void fail(char *why, size_t n, const char *fmt, ...)
 {
@@ -195,7 +199,8 @@ static void free_model(g3c_model_t *m)
     memset(m, 0, sizeof *m);
 }
 
-static int load_model(g3c_model_t *m, const char *dir, const char *file, uint32_t ntex, char *why, size_t wn)
+static int load_model(g3c_model_t *m, const char *dir, const char *file, uint32_t ntex, uint32_t version,
+                      char *why, size_t wn)
 {
     uint8_t *buf = NULL;
     size_t len;
@@ -208,13 +213,17 @@ static int load_model(g3c_model_t *m, const char *dir, const char *file, uint32_
     r.d = buf; r.len = len; r.at = 0; r.name = file;
     if (need(&r, 40, why, wn)) goto out;
     p = r.d;
-    if (memcmp(p, "G3MD", 4) || u32at(p + 4) != 1) {
-        fail(why, wn, "%s: not a v1 model", file);
+    if (memcmp(p, "G3MD", 4) || u32at(p + 4) != version) {
+        fail(why, wn, "%s: not a v%u model (the index is v%u)", file, version, version);
         goto out;
     }
     for (i = 0; i < 3; i++) {
         m->bbox_min[i] = f32at(p + 8 + 4 * i);
         m->bbox_max[i] = f32at(p + 20 + 4 * i);
+        if (!isfinite(m->bbox_min[i]) || !isfinite(m->bbox_max[i]) || m->bbox_min[i] > m->bbox_max[i]) {
+            fail(why, wn, "%s: bounding box axis %u is not finite or has min above max", file, i);
+            goto out;
+        }
     }
     nparts = u32at(p + 32);
     ncol = u32at(p + 36);
@@ -264,8 +273,31 @@ static int load_model(g3c_model_t *m, const char *dir, const char *file, uint32_
         r.at += 36;
     }
 
-    /* every part is at least 84 bytes */
-    if ((uint64_t)nparts * 84 > len - r.at) {
+    if (version == 2) {
+        uint32_t nfx;
+        if (need(&r, 4, why, wn)) goto out;
+        nfx = u32at(r.d + r.at);
+        r.at += 4;
+        if ((uint64_t)nfx * 36 > len - r.at) {
+            fail(why, wn, "%s: truncated: %u effect points cannot fit in the %zu bytes left", file, nfx, len - r.at);
+            goto out;
+        }
+        for (i = 0; i < nfx; i++) {
+            char nm[24];
+            p = r.d + r.at;
+            if (name_at(&r, p, 24, nm, why, wn)) goto out;
+            if (!strcmp(nm, "engine") || !strcmp(nm, "exhaust")) {
+                int ex = nm[1] == 'x';
+                float *dst = ex ? m->exhaust : m->engine;
+                for (k = 0; k < 3; k++) dst[k] = f32at(p + 24 + 4 * k);
+                if (ex) m->has_exhaust = 1; else m->has_engine = 1;
+            }
+            r.at += 36;
+        }
+    }
+
+    /* every part is at least 84 bytes (92 in v2) */
+    if ((uint64_t)nparts * (version == 2 ? 92 : 84) > len - r.at) {
         fail(why, wn, "%s: truncated: %u parts cannot fit in the %zu bytes left", file, nparts, len - r.at);
         goto out;
     }
@@ -285,6 +317,20 @@ static int load_model(g3c_model_t *m, const char *dir, const char *file, uint32_
         for (k = 0; k < 12; k++) pt->m[k] = f32at(p + 24 + 4 * k);
         nv = u32at(p + 72); ni = u32at(p + 76); ns = u32at(p + 80);
         r.at += 84;
+        pt->pair = -1;
+        if (version == 2) {
+            int32_t pair;
+            if (need(&r, 8, why, wn)) goto out;
+            memcpy(&pair, r.d + r.at + 4, 4);
+            if (r.d[r.at] > 1 || pair < -1 || pair >= (int64_t)nparts) {
+                fail(why, wn, "%s: part '%s' at %zu: dam %u, pair %d of %u parts", file, pt->name, at,
+                     r.d[r.at], pair, nparts);
+                goto out;
+            }
+            pt->dam = r.d[r.at];
+            pt->pair = pair;
+            r.at += 8;
+        }
         if (need(&r, (uint64_t)nv * 36 + (uint64_t)ni * 2 + (uint64_t)ns * 20, why, wn)) goto out;
         if (nv > 0x10000u || ni % 3) {
             fail(why, wn, "%s: part '%s' at %zu: %u vertices, %u indices (not whole triangles)", file,
@@ -360,11 +406,16 @@ out:
 
 typedef struct { char kind; char name[64]; char file[256]; } idx_entry_t;
 
-static int parse_index(const char *dir, char sha[65], idx_entry_t **out, uint32_t *n, char *why, size_t wn)
+typedef struct { char role[16]; char tex[32]; } fx_line_t;
+
+static int parse_index(const char *dir, char sha[65], uint32_t *version, idx_entry_t **out, uint32_t *n,
+                       fx_line_t **fxo, uint32_t *nfxo, char *why, size_t wn)
 {
     uint8_t *buf;
     size_t len, pos = 0, cap = 0, cnt = 0;
     idx_entry_t *list = NULL;
+    fx_line_t *fxl = NULL;
+    size_t fcnt = 0, fcap = 0;
     int line = 0;
     char path[4096];
     FILE *probe;
@@ -410,11 +461,33 @@ static int parse_index(const char *dir, char sha[65], idx_entry_t **out, uint32_
             s = q + 1;
         }
         if (line == 1) {
-            if (nf != 3 || strcmp(f[0], "g3cars") || strcmp(f[1], "1") || strlen(f[2]) != 64) {
-                fail(why, wn, "index.txt: first line is not 'g3cars 1 <sha256>' (an old, new or foreign cache?)");
+            if (nf != 3 || strcmp(f[0], "g3cars") || (strcmp(f[1], "1") && strcmp(f[1], "2")) || strlen(f[2]) != 64) {
+                fail(why, wn, "index.txt: first line is not 'g3cars 1 <sha256>' or 'g3cars 2 <sha256>' (an old, new or foreign cache?)");
                 goto bad;
             }
+            *version = (uint32_t)(f[1][0] - '0');
             memcpy(sha, f[2], 65);
+            continue;
+        }
+        if (*version == 2 && nf == 3 && !strcmp(f[0], "fx")) {
+            if (strcmp(f[1], "smoke") && strcmp(f[1], "fire") && strcmp(f[1], "explosion") && strcmp(f[1], "flame")) {
+                fail(why, wn, "index.txt line %d: fx role '%s' is not smoke, fire, explosion or flame", line, f[1]);
+                goto bad;
+            }
+            if (!f[2][0] || strlen(f[2]) >= sizeof fxl->tex) {
+                fail(why, wn, "index.txt line %d: bad fx texture name", line);
+                goto bad;
+            }
+            if (fcnt == fcap) {
+                size_t nc = fcap ? fcap * 2 : 16;
+                fx_line_t *nl = realloc(fxl, nc * sizeof *fxl);
+                if (!nl) { fail(why, wn, "index.txt: out of memory"); goto bad; }
+                fxl = nl;
+                fcap = nc;
+            }
+            strcpy(fxl[fcnt].role, f[1]);
+            strcpy(fxl[fcnt].tex, f[2]);
+            fcnt++;
             continue;
         }
         if (nf != 3 || (strcmp(f[0], "car") && strcmp(f[0], "wheel")) || !f[1][0] || !f[2][0]
@@ -442,10 +515,13 @@ static int parse_index(const char *dir, char sha[65], idx_entry_t **out, uint32_
     /* cars first, then wheels, each in file order (the file already lists them so) */
     *out = list;
     *n = (uint32_t)cnt;
+    *fxo = fxl;
+    *nfxo = (uint32_t)fcnt;
     return 0;
 bad:
     free(buf);
     free(list);
+    free(fxl);
     return -1;
 }
 
@@ -465,11 +541,24 @@ void g3c_close(g3c_cache_t *c)
 int g3c_open(g3c_cache_t *c, const char *dir, char *why, size_t whylen)
 {
     idx_entry_t *list = NULL;
-    uint32_t n = 0, i;
+    fx_line_t *fxl = NULL;
+    uint32_t n = 0, nfx = 0, i;
     memset(c, 0, sizeof *c);
     if (why && whylen) why[0] = 0;
-    if (parse_index(dir, c->sha256, &list, &n, why, whylen)) goto bad;
+    if (parse_index(dir, c->sha256, &c->version, &list, &n, &fxl, &nfx, why, whylen)) goto bad;
     if (load_textures(c, dir, why, whylen)) goto bad;
+    for (i = 0; i < nfx; i++) {
+        static const char *const roles[G3C_FX_ROLES] = { "smoke", "fire", "explosion", "flame" };
+        uint32_t role = 0, t;
+        while (strcmp(fxl[i].role, roles[role])) role++;     /* parse_index vouched for the role */
+        for (t = 0; t < c->ntextures && strcmp(c->textures[t].name, fxl[i].tex); t++) {}
+        if (t == c->ntextures) {
+            fail(why, whylen, "index.txt: fx %s texture '%s' is not in textures.bin", fxl[i].role, fxl[i].tex);
+            goto bad;
+        }
+        if (c->nfx_tex[role] < G3C_MAX_FX_TEX) c->fx_tex[role][c->nfx_tex[role]++] = t;
+    }
+
     c->models = calloc(n ? n : 1, sizeof *c->models);
     if (!c->models) {
         fail(why, whylen, "out of memory");
@@ -478,13 +567,15 @@ int g3c_open(g3c_cache_t *c, const char *dir, char *why, size_t whylen)
     for (i = 0; i < n; i++) {
         g3c_model_t *m = &c->models[i];
         c->nmodels = i + 1;
-        if (load_model(m, dir, list[i].file, c->ntextures, why, whylen)) goto bad;
+        if (load_model(m, dir, list[i].file, c->ntextures, c->version, why, whylen)) goto bad;
         memcpy(m->name, list[i].name, sizeof m->name);
     }
     free(list);
+    free(fxl);
     return 0;
 bad:
     free(list);
+    free(fxl);
     g3c_close(c);
     return -1;
 }

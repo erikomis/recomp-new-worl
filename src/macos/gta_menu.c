@@ -463,7 +463,14 @@ void gta_menu_start(void) {
         }
         if (g_gta2 && ini_get("game", "widescreen", v, sizeof v)) g_wide = !strcmp(v, "1");
         if (g_gta2 && ini_get("game", "mode3d", v, sizeof v)) g_gta2_3d_want = !strcasecmp(v, "on");
-        if (g_gta2 && ini_get("game", "cars3d", v, sizeof v)) g_cars3d = strcasecmp(v, "boxes") != 0;
+        if (g_gta2 && ini_get("game", "cars3d", v, sizeof v)) {
+            if (!strcasecmp(v, "boxes")) g_cars3d = 0;
+            else if (!strcasecmp(v, "gta3")) g_cars3d = 1;
+            else {
+                fprintf(stderr, "[3d] cars: cars3d=%s is not gta3 or boxes; using gta3\n", v);
+                g_cars3d = 1;
+            }
+        }
         if (g_gta2) ini_get("game", "cars3d_dir", g_cars3d_dir, sizeof g_cars3d_dir);
         if (g_gta2 && ini_get("game", "camera", v, sizeof v)) gta_menu_gta2_set_view(atoi(v));
         if (g_gta2 && ini_get("present", "fxaa", v, sizeof v)) g_aa = !strcmp(v, "1");   /* the older key */
