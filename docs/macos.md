@@ -1228,8 +1228,8 @@ follow "3D cars".
   a wreck besides its own cars: the at-most-twice cap does not apply to
   them).
 - **Fire and smoke from the engine.** A smoking, burning or wrecked car
-  gives GTA III smoke and fire particles at its engine point (the bonnet; the
-  a point on the bonnet worked out from the model's bounding box; the
+  gives GTA III smoke and fire particles at its engine point (a point on the
+  bonnet worked out from the model's bounding box; the
   converter found no engine dummies in the models), at a fixed rate tuned by
   eye (smoking 6 a second, burning 10 fire and 4 smoke, wrecked 8 fire), a particle born at its due time between frames, seen see-through
   (smoke) or added (fire). A wrecked car burns only after GTA2's 50-tick
