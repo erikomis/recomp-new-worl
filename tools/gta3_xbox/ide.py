@@ -25,6 +25,14 @@ class Light:
     corona_size: float
     range: float
     flash: int
+    # The rest is read by the sky converter only (keyword-defaulted: the props
+    # converter keeps just the five fields above).
+    corona_tex: str = ""
+    shadow_tex: str = ""
+    corona_far: float = 0.0
+    shadow_size: float = 0.0
+    shadow_intensity: int = 0
+    flags: int = 0                  # wet, lens flare and the last column, one byte each, in file order
 
 
 def parse_ide(text, name="ide"):
@@ -47,7 +55,10 @@ def parse_ide(text, name="ide"):
                     raise ValueError("%d fields" % len(f))
                 lights.setdefault(int(f[0]), []).append(Light(
                     tuple(float(x) for x in f[1:4]), tuple(int(x) for x in f[4:8]),
-                    float(f[13]), float(f[12]), int(f[16])))
+                    float(f[13]), float(f[12]), int(f[16]),
+                    corona_tex=f[9].strip('"'), shadow_tex=f[10].strip('"'), corona_far=float(f[11]),
+                    shadow_size=float(f[14]), shadow_intensity=int(f[15]),
+                    flags=sum((int(x) & 0xFF) << (8 * k) for k, x in enumerate(f[17:20]))))
         except (ValueError, IndexError) as e:
             raise ValueError("%s line %d: %r: %s" % (name, n, raw.strip(), e)) from None
     return objs, lights

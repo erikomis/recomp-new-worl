@@ -1260,3 +1260,209 @@ def marks_fixture():
 
 
 __all__ += ["write_marks_index", "read_marks_index", "read_marks", "marks_write", "marks_fixture"]
+
+
+# -- the sky cache (g3sky 1) --------------------------------------------------
+#
+# GTA III's time cycle, its 2dfx lights and its rain, for GTA2's 3D view
+# (tools/gta3_xbox_sky.py writes it). All files are little-endian:
+#   index.txt     "g3sky 1 <sha256 of the disc image>", then the lines
+#                 "timecyc timecyc.bin", "lights lights.bin", "rain rain.txt"
+#   timecyc.bin   'G3TC', u32 version = 1, u32 weathers = 4, u32 hours = 24,
+#                 u32 cols = 40, then 3840 f32: weather by weather (SUNNY,
+#                 CLOUDY, RAINY, FOGGY), hour by hour (0 to 23), column by
+#                 column, raw as in timecyc.dat (the columns: tools/gta3_xbox/
+#                 timecyc.py; the four unnamed ones are kept)
+#   lights.bin    'G3LT', u32 version = 1, u32 count, then count x 116 bytes:
+#                 char[24] model, f32 pos[3], u8 rgba[4], char[24] corona,
+#                 char[24] shadow, f32 corona_far, range, corona_size,
+#                 shadow_size, u32 shadow_intensity, u32 flash, u32 flags
+#                 (flags is reserved: the 2dfx wet, lens flare and last
+#                 integer columns, one byte each, the first in the low byte).
+#                 Every 2dfx type 0 entry of the IDE files the props converter
+#                 reads; sorted by model name, in IDE order within a model
+#   rain.txt      one line for each of RAINDROP, RAINDROP_SMALL, RAIN_SPLASH,
+#                 RAIN_SPLASH_BIGGROW and RAIN_SPLASHUP:
+#                 "particle <NAME> size <float> life <ms> tex <name>[,<name>...]"
+#   textures.bin  the cars' G3TX v1, found by name (no index lines): the
+#                 coronas, clouds, headlight and shadow pools, rain drops and
+#                 splashes of models/particle.txd that exist
+
+SKY_INDEX_MAGIC = "g3sky"
+SKY_FILES = (("timecyc", "timecyc.bin"), ("lights", "lights.bin"), ("rain", "rain.txt"))
+SKY_RAIN_NAMES = ("RAINDROP", "RAINDROP_SMALL", "RAIN_SPLASH", "RAIN_SPLASH_BIGGROW", "RAIN_SPLASHUP")
+_TC_HEAD = struct.Struct("<4s4I")
+_LT_HEAD = struct.Struct("<4sII")
+_SKY_LIGHT = struct.Struct("<24s3f4B24s24s4f3I")        # 116 bytes
+
+
+@dataclass
+class SkyLight:
+    model: str
+    pos: tuple
+    rgba: tuple
+    corona: str                     # corona texture name
+    shadow: str                     # shadow texture name
+    corona_far: float
+    range: float
+    corona_size: float
+    shadow_size: float
+    shadow_intensity: int
+    flash: int
+    flags: int
+
+
+def write_sky_index(path, sha256):
+    if not sha256 or not sha256.isprintable() or any(c.isspace() for c in sha256):
+        raise ValueError("index.txt: name %r is empty, holds a space or an unprintable byte" % sha256)
+    lines = ["%s %d %s" % (SKY_INDEX_MAGIC, VERSION, sha256)] + ["%s %s" % f for f in SKY_FILES]
+    with open(path, "w", encoding="latin-1", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def read_sky_index(path):
+    """The sha256; the three file lines must be exactly as written."""
+    with open(path, encoding="latin-1", newline="") as f:
+        lines = f.read().split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    head = lines[0].split(" ") if lines else []
+    if len(head) != 3 or head[0] != SKY_INDEX_MAGIC or head[1] != str(VERSION) or len(head[2]) != 64:
+        raise ValueError("index.txt: first line %r is not 'g3sky 1 <sha256>'" % (lines[0] if lines else ""))
+    if lines[1:] != ["%s %s" % f for f in SKY_FILES]:
+        raise ValueError("index.txt: lines %r are not the timecyc, lights and rain files" % (lines[1:],))
+    return head[2]
+
+
+def write_timecyc(path, rows):
+    """rows: [4][24][40] numbers, as timecyc.parse returns."""
+    if len(rows) != 4 or any(len(w) != 24 for w in rows) or any(len(r) != 40 for w in rows for r in w):
+        raise ValueError("timecyc: not 4 weathers of 24 rows of 40 numbers")
+    with open(path, "wb") as f:
+        f.write(_TC_HEAD.pack(b"G3TC", VERSION, 4, 24, 40))
+        f.write(struct.pack("<3840f", *[x for w in rows for r in w for x in r]))
+
+
+def read_timecyc(path):
+    name = os.path.basename(str(path))
+    with open(path, "rb") as f:
+        r = _Bytes(f.read(), name)
+    magic, version, weathers, hours, cols = r.take(_TC_HEAD)
+    if magic != b"G3TC" or version != VERSION or (weathers, hours, cols) != (4, 24, 40):
+        raise ValueError("%s: not a v1 4x24x40 time cycle (%r, version %d, %dx%dx%d)"
+                         % (name, magic, version, weathers, hours, cols))
+    flat = r.take(struct.Struct("<3840f"))
+    r.end()
+    return [[list(flat[(w * 24 + h) * 40:(w * 24 + h + 1) * 40]) for h in range(24)] for w in range(4)]
+
+
+def write_lights(path, lights):
+    with open(path, "wb") as f:
+        f.write(_LT_HEAD.pack(b"G3LT", VERSION, len(lights)))
+        for li in lights:
+            f.write(_SKY_LIGHT.pack(_name(li.model, 24, "light model"), *li.pos, *li.rgba,
+                                    _name(li.corona, 24, "corona texture"), _name(li.shadow, 24, "shadow texture"),
+                                    li.corona_far, li.range, li.corona_size, li.shadow_size,
+                                    li.shadow_intensity, li.flash, li.flags))
+
+
+def read_lights(path):
+    name = os.path.basename(str(path))
+    with open(path, "rb") as f:
+        r = _Bytes(f.read(), name)
+    magic, version, count = r.take(_LT_HEAD)
+    if magic != b"G3LT" or version != VERSION:
+        raise ValueError("%s: not a v1 light file (%r, version %d)" % (name, magic, version))
+    out = []
+    for _ in range(count):
+        v = r.take(_SKY_LIGHT)
+        out.append(SkyLight(r.string(v[0]), tuple(v[1:4]), tuple(v[4:8]), r.string(v[8]), r.string(v[9]),
+                            *v[10:14], *v[14:17]))
+    r.end()
+    return out
+
+
+def write_rain(path, rows):
+    """rows: [(NAME, size, life ms, [texture names])]."""
+    with open(path, "w", encoding="latin-1", newline="\n") as f:
+        for n, size, life, tex in rows:
+            f.write("particle %s size %r life %d tex %s\n" % (n, float(size), life, ",".join(tex)))
+
+
+def read_rain(path):
+    with open(path, encoding="latin-1", newline="") as f:
+        lines = f.read().split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    out = []
+    for k, line in enumerate(lines, 1):
+        f = line.split(" ")
+        if len(f) != 8 or (f[0], f[2], f[4], f[6]) != ("particle", "size", "life", "tex"):
+            raise ValueError("rain.txt line %d: %r" % (k, line))
+        try:
+            out.append((f[1], float(f[3]), int(f[5]), f[7].split(",") if f[7] else []))
+        except ValueError:
+            raise ValueError("rain.txt line %d: %r" % (k, line)) from None
+    if [r[0] for r in out] != list(SKY_RAIN_NAMES):
+        raise ValueError("rain.txt: the particles %r are not %r" % ([r[0] for r in out], list(SKY_RAIN_NAMES)))
+    return out
+
+
+def read_sky(folder):
+    """The sky cache folder, checked: {"sha256", "timecyc" [4][24][40],
+    "lights" [SkyLight], "rain" [(NAME, size, life, [tex])], "textures"}."""
+    sha = read_sky_index(os.path.join(folder, "index.txt"))
+    return {"sha256": sha,
+            "timecyc": read_timecyc(os.path.join(folder, "timecyc.bin")),
+            "lights": read_lights(os.path.join(folder, "lights.bin")),
+            "rain": read_rain(os.path.join(folder, "rain.txt")),
+            "textures": read_textures(os.path.join(folder, "textures.bin"))}
+
+
+def sky_write(folder, c):
+    """A whole sky cache (as read_sky returns it) into an existing, empty folder."""
+    tw = TextureWriter(os.path.join(folder, "textures.bin"))
+    try:
+        for t in c["textures"]:
+            tw.add(t)
+    finally:
+        tw.close()
+    write_timecyc(os.path.join(folder, "timecyc.bin"), c["timecyc"])
+    write_lights(os.path.join(folder, "lights.bin"), c["lights"])
+    write_rain(os.path.join(folder, "rain.txt"), c["rain"])
+    write_sky_index(os.path.join(folder, "index.txt"), c["sha256"])
+
+
+def sky_fixture():
+    """A small synthetic sky cache for the C tests. Every hour of every
+    weather is the sunny midnight row, except hours 12 to 18 of SUNNY (the
+    sunny midday row) and the FOGGY rows (FarClp 200, FogSt -30). One light
+    model "testlamp" with two lights, of flash 0 and 1; one 4x4 BGRA8 texture
+    "corona". SprBght 0.3 is stored as the nearest f32."""
+    def row(amb, dirc, top, bot, core, corona, sun, spr, bright, shdw, lshd, far, fog, ground, clouds):
+        return ([float(x) for x in amb + dirc + top + bot + core + corona]
+                + [sun, spr, bright, shdw, lshd, 0.0, far, fog, ground]
+                + [float(x) for x in clouds])
+
+    night = row((74, 74, 46), (100, 100, 105), (0, 0, 5), (5, 5, 5), (255, 255, 0), (5, 0, 0),
+                1.0, 1.0, 1.0, 200.0, 100.0, 2000.0, 100.0, 1.0,
+                (30, 20, 0, 23, 32, 33, 3, 3, 3, 152, 86, 5, 80))
+    day = row((85, 85, 85), (255, 255, 255), (90, 200, 255), (255, 255, 255), (255, 255, 255), (255, 255, 255),
+              1.0, 1.0, 0.3, 150.0, 0.0, 2000.0, 10.0, 1.0,
+              (210, 210, 210, 200, 200, 200, 180, 180, 180, 32, 86, 205, 80))
+    foggy = list(night)
+    foggy[24], foggy[25] = 200.0, -30.0
+    weathers = [[list(day) if (w == 0 and 12 <= h <= 18) else list(night) for h in range(24)] for w in range(3)]
+    weathers.append([list(foggy) for _ in range(24)])
+    tex = Texture("corona", FORMATS["BGRA8"], 4, 4, [bytes([255, 255, 255, 255]) * 16], True)
+    lights = [SkyLight("testlamp", (0.0, 0.0, 4.0), (255, 200, 100, 255), "corona", "", 100.0, 20.0, 1.0, 0.0, 0, 0, 0),
+              SkyLight("testlamp", (1.0, 0.0, 4.0), (255, 0, 0, 255), "corona", "", 100.0, 20.0, 1.0, 0.0, 0, 1, 0)]
+    rain = [("RAINDROP", 0.5, 1000, ["corona"]), ("RAINDROP_SMALL", 0.25, 1000, ["corona"]),
+            ("RAIN_SPLASH", 0.125, 250, ["corona"]), ("RAIN_SPLASH_BIGGROW", 0.5, 5500, ["corona"]),
+            ("RAIN_SPLASHUP", 0.125, 25, ["corona"])]
+    return {"sha256": hashlib.sha256(b"g3sky fixture").hexdigest(), "textures": [tex],
+            "timecyc": weathers, "lights": lights, "rain": rain}
+
+
+__all__ += ["SkyLight", "write_sky_index", "read_sky_index", "write_timecyc", "read_timecyc", "write_lights",
+            "read_lights", "write_rain", "read_rain", "read_sky", "sky_write", "sky_fixture"]
