@@ -24,7 +24,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_PEDS3D = 967, ID_PROPS3D = 930, ID_MARKS3D = 932, ID_RADAR = 934, ID_WATER3D = 936, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_PEDS3D = 967, ID_PROPS3D = 930, ID_MARKS3D = 932, ID_RADAR = 934, ID_WATER3D = 936, ID_SKY3D = 610, ID_SKY3D_TIME = 612, ID_SKY3D_WEATHER = 616, ID_SKY3D_HOUR = 620, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -162,6 +162,18 @@ static hle_menu_item_t g_radarm[2];
  * mesh is made again); the texture comes from the same converted folder as the cars. */
 static int g_water3d = 1;
 static hle_menu_item_t g_water3dm[2];
+/* GTA2 in 3D: GTA III's sky, fog and light from the user's own disc (gta2_view3d_sky.m), or the classic sky, at once.
+ * The hour's source (GTA2's light, the 3D clock, the Mac's clock or a fixed hour), the fixed hour (also where the 3D
+ * clock starts) and the weather, in G3S_* order (gta2_sky.h). The cache's folder (the sky converter's output),
+ * gta3-sky/ beside the ini unless the ini says. */
+static int g_sky3d = 1, g_sky3d_time, g_sky3d_hour = 12, g_sky3d_weather;
+static char g_sky3d_dir[PATH_MAX];
+static const char *const k_sky_time[4] = { "level", "clock3d", "mac", "fixed" };
+static const char *const k_sky_time_label[4] = { "GTA2's light", "3D clock", "Mac clock", "Fixed hour" };
+static const char *const k_sky_weather[4] = { "sunny", "cloudy", "rain", "fog" };
+static const char *const k_sky_weather_label[4] = { "Sunny", "Cloudy", "Rain", "Fog" };
+static hle_menu_item_t g_sky3dm[2], g_skytimem[4], g_skyhourm[24], g_skyweatherm[4];
+static char g_skyhour_label[24][8];
 static char g_gview_label[4][32];
 int gta_menu_gta2_view(void) { return g_gta2 ? g_gview : 100; }
 void gta_menu_gta2_set_view(int pct) { if (pct >= 100 && pct <= 150) g_gview = pct; }   /* --view too: any step */
@@ -214,6 +226,22 @@ int gta_menu_gta2_water3d(void) { return g_gta2 && g_water3d; }
 void gta_menu_gta2_toggle_water3d(void) {  /* the "3D water" item flipped from a key script (host-water3d), as the menu would */
     g_water3d = !g_water3d;
     save_all();
+}
+int gta_menu_gta2_sky3d(void) { return g_gta2 && g_sky3d; }
+void gta_menu_gta2_toggle_sky3d(void) {    /* the "3D sky" item flipped from a key script (host-sky3d), as the menu would */
+    g_sky3d = !g_sky3d;
+    save_all();
+}
+int gta_menu_gta2_sky3d_time(void) { return g_sky3d_time; }       /* 0 GTA2's light, 1 the 3D clock, 2 the Mac's, 3 fixed */
+int gta_menu_gta2_sky3d_hour(void) { return g_sky3d_hour; }       /* 0..23 */
+int gta_menu_gta2_sky3d_weather(void) { return g_sky3d_weather; } /* 0 sunny, 1 cloudy, 2 rain, 3 fog */
+/* The GTA III sky's folder: [game] sky3d_dir (from the ini's folder when relative), else gta3-sky beside the ini. */
+const char *gta_menu_gta2_sky3d_dir(char *buf, size_t n) {
+    char dir[PATH_MAX];
+    if (g_sky3d_dir[0] == '/') { snprintf(buf, n, "%s", g_sky3d_dir); return buf; }
+    if (!gta_menu_gta2_dir(dir, sizeof dir)) return NULL;
+    snprintf(buf, n, "%s/%s", dir, g_sky3d_dir[0] ? g_sky3d_dir : "gta3-sky");
+    return buf;
 }
 /* The GTA III props' folder: [game] props3d_dir (from the ini's folder when relative), else gta3-props beside the ini. */
 const char *gta_menu_gta2_props3d_dir(char *buf, size_t n) {
@@ -326,6 +354,13 @@ static void save_all(void) {
     if (g_gta2) ini_set("game", "marks3d", g_marks3d ? "gta3" : "simple");
     if (g_gta2) ini_set("game", "radar", g_radar ? "gta3" : "off");
     if (g_gta2) ini_set("game", "water3d", g_water3d ? "gta3" : "tiles");
+    if (g_gta2) {
+        ini_set("game", "sky3d", g_sky3d ? "gta3" : "classic");
+        ini_set("game", "sky3d_time", k_sky_time[g_sky3d_time]);
+        snprintf(v, sizeof v, "%d", g_sky3d_hour);
+        ini_set("game", "sky3d_hour", v);
+        ini_set("game", "sky3d_weather", k_sky_weather[g_sky3d_weather]);
+    }
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_gview); ini_set("game", "camera", v); }
     snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v);
     ini_set("present", "picture", k_pic[g_pic]);
@@ -373,6 +408,10 @@ static void menu_chosen(int id) {
     else if (id == ID_MARKS3D || id == ID_MARKS3D + 1) g_marks3d = id - ID_MARKS3D == 0;
     else if (id == ID_RADAR || id == ID_RADAR + 1) g_radar = id - ID_RADAR == 0;
     else if (id == ID_WATER3D || id == ID_WATER3D + 1) g_water3d = id - ID_WATER3D == 0;
+    else if (id == ID_SKY3D || id == ID_SKY3D + 1) g_sky3d = id - ID_SKY3D == 0;
+    else if (id >= ID_SKY3D_TIME && id < ID_SKY3D_TIME + 4) g_sky3d_time = id - ID_SKY3D_TIME;
+    else if (id >= ID_SKY3D_WEATHER && id < ID_SKY3D_WEATHER + 4) g_sky3d_weather = id - ID_SKY3D_WEATHER;
+    else if (id >= ID_SKY3D_HOUR && id < ID_SKY3D_HOUR + 24) g_sky3d_hour = id - ID_SKY3D_HOUR;
     else if (id >= ID_GVIEW && id < ID_GVIEW + 4) g_gview = k_gview[id - ID_GVIEW];
     else if (id >= ID_FPS && id < ID_FPS + 3) g_fps = k_fps[id - ID_FPS];
     else if (id >= ID_PIC && id < ID_PIC + 3) g_pic = id - ID_PIC;
@@ -510,6 +549,25 @@ static void menu_open(void) {
         g_water3dm[1].label = "Tiles", g_water3dm[1].id = ID_WATER3D + 1, g_water3dm[1].checked = !g_water3d;
         g_main[n].label = "3D water"; g_main[n].hint = "with the 3D view";   /* GTA III's water texture from your own disc, converted */
         g_main[n].sub = g_water3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+        g_sky3dm[0].label = "GTA III", g_sky3dm[0].id = ID_SKY3D, g_sky3dm[0].checked = g_sky3d;
+        g_sky3dm[1].label = "Classic", g_sky3dm[1].id = ID_SKY3D + 1, g_sky3dm[1].checked = !g_sky3d;
+        g_main[n].label = "3D sky"; g_main[n].hint = "with the 3D view";   /* GTA III's sky, fog and light from your own disc, converted */
+        g_main[n].sub = g_sky3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+        for (int k = 0; k < 4; k++)
+            g_skytimem[k].label = k_sky_time_label[k], g_skytimem[k].id = ID_SKY3D_TIME + k, g_skytimem[k].checked = g_sky3d_time == k;
+        g_main[n].label = "3D sky time"; g_main[n].hint = "with the 3D sky";   /* the hour the sky shows */
+        g_main[n].sub = g_skytimem, g_main[n].nsub = 4, g_main[n].id = 0, n++;
+        for (int k = 0; k < 24; k++) {
+            snprintf(g_skyhour_label[k], sizeof g_skyhour_label[k], "%02d:00", k);
+            g_skyhourm[k].label = g_skyhour_label[k], g_skyhourm[k].id = ID_SKY3D_HOUR + k, g_skyhourm[k].checked = g_sky3d_hour == k;
+        }
+        g_main[n].label = "3D sky hour"; g_main[n].hint = "fixed, or the 3D clock's start";
+        g_main[n].sub = g_skyhourm, g_main[n].nsub = 24, g_main[n].id = 0, n++;
+        for (int k = 0; k < 4; k++)
+            g_skyweatherm[k].label = k_sky_weather_label[k], g_skyweatherm[k].id = ID_SKY3D_WEATHER + k,
+            g_skyweatherm[k].checked = g_sky3d_weather == k;
+        g_main[n].label = "3D weather"; g_main[n].hint = "with the 3D sky";
+        g_main[n].sub = g_skyweatherm, g_main[n].nsub = 4, g_main[n].id = 0, n++;
         for (int k = 0; k < 4; k++) {   /* more of the city around the player; like Widescreen, more counts as on screen */
             snprintf(g_gview_label[k], sizeof g_gview_label[k], k ? "%d%%" : "%d%% (original)", k_gview[k]);
             g_gviewm[k].label = g_gview_label[k], g_gviewm[k].id = ID_GVIEW + k, g_gviewm[k].checked = g_gview == k_gview[k];
@@ -639,6 +697,33 @@ void gta_menu_start(void) {
                 fprintf(stderr, "[3d] water: water3d=%s is not gta3 or tiles; using gta3\n", v);
                 g_water3d = 1;
             }
+        }
+        if (g_gta2 && ini_get("game", "sky3d", v, sizeof v)) {
+            if (!strcasecmp(v, "classic")) g_sky3d = 0;
+            else if (!strcasecmp(v, "gta3")) g_sky3d = 1;
+            else {
+                fprintf(stderr, "[3d] sky: sky3d=%s is not gta3 or classic; using gta3\n", v);
+                g_sky3d = 1;
+            }
+        }
+        if (g_gta2) ini_get("game", "sky3d_dir", g_sky3d_dir, sizeof g_sky3d_dir);
+        if (g_gta2 && ini_get("game", "sky3d_time", v, sizeof v)) {
+            int k = 0;
+            while (k < 4 && strcasecmp(v, k_sky_time[k])) k++;
+            if (k == 4) fprintf(stderr, "[3d] sky: sky3d_time=%s is not level, clock3d, mac or fixed; using level\n", v), k = 0;
+            g_sky3d_time = k;
+        }
+        if (g_gta2 && ini_get("game", "sky3d_hour", v, sizeof v)) {
+            char *end;
+            long h = strtol(v, &end, 10);
+            if (end == v || *end || h < 0 || h > 23) fprintf(stderr, "[3d] sky: sky3d_hour=%s is not 0 to 23; using 12\n", v), h = 12;
+            g_sky3d_hour = (int)h;
+        }
+        if (g_gta2 && ini_get("game", "sky3d_weather", v, sizeof v)) {
+            int k = 0;
+            while (k < 4 && strcasecmp(v, k_sky_weather[k])) k++;
+            if (k == 4) fprintf(stderr, "[3d] sky: sky3d_weather=%s is not sunny, cloudy, rain or fog; using sunny\n", v), k = 0;
+            g_sky3d_weather = k;
         }
         if (g_gta2 && ini_get("game", "camera", v, sizeof v)) gta_menu_gta2_set_view(atoi(v));
         if (g_gta2 && ini_get("present", "fxaa", v, sizeof v)) g_aa = !strcmp(v, "1");   /* the older key */

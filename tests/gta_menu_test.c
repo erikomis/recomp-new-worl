@@ -41,6 +41,9 @@ void gta_menu_gta2_toggle_marks3d(void);
 const char *gta_menu_gta2_marks3d_dir(char *buf, size_t n);
 int gta_menu_gta2_radar(void);
 void gta_menu_gta2_toggle_radar(void);
+int gta_menu_gta2_sky3d(void), gta_menu_gta2_sky3d_time(void), gta_menu_gta2_sky3d_hour(void), gta_menu_gta2_sky3d_weather(void);
+void gta_menu_gta2_toggle_sky3d(void);
+const char *gta_menu_gta2_sky3d_dir(char *buf, size_t n);
 
 static const hle_menu_item_t *item(const char *label) {
     for (int i = 0; i < g_n; i++) if (!strcmp(g_items[i].label, label)) return &g_items[i];
@@ -184,6 +187,8 @@ int main(void) {
     CHECK(!item("3D markers"));
     CHECK(!item("Radar"));
     CHECK(gta_menu_gta2_radar() == 0);                 /* not GTA2: no radar */
+    CHECK(!item("3D sky") && !item("3D sky time") && !item("3D sky hour") && !item("3D weather"));
+    CHECK(gta_menu_gta2_sky3d() == 0);                 /* not GTA2: no GTA III sky */
     gta_menu_start_gta2();
     snprintf(g_ini, sizeof g_ini, "%s/gta2-macos.ini", d);
     remove(g_ini);
@@ -277,9 +282,83 @@ int main(void) {
     CHECK(gta_menu_gta2_radar() == 1 && strstr(ini_now(saved, sizeof saved), "radar=gta3\n") != NULL);
     remove(g_ini);
 
+    /* GTA2 in 3D's sky: "3D sky" GTA III / Classic, "3D sky time" GTA2's light / 3D clock / Mac clock / Fixed hour,
+     * "3D sky hour" 00:00 to 23:00 and "3D weather" Sunny / Cloudy / Rain / Fog, in that order right after "3D water";
+     * with no ini GTA III, GTA2's light, 12:00 and Sunny; each saved as [game] sky3d, sky3d_time, sky3d_hour and
+     * sky3d_weather and read back; a bad value is the default, said; the key script's toggle flips "3D sky" and saves;
+     * the folder gta3-sky beside the ini, or [game] sky3d_dir (relative to the ini's folder, or absolute) */
+    gta_menu_start_gta2(), gta_menu_open();
+    CHECK(gta_menu_gta2_sky3d() == 1 && gta_menu_gta2_sky3d_time() == 0 && gta_menu_gta2_sky3d_hour() == 12
+          && gta_menu_gta2_sky3d_weather() == 0);
+    CHECK(item("3D sky") && item("3D sky")->nsub == 2 && ticked("3D sky") == 0);
+    CHECK(item("3D sky") && !strcmp(item("3D sky")->sub[0].label, "GTA III") && !strcmp(item("3D sky")->sub[1].label, "Classic"));
+    CHECK(item("3D water") && item("3D sky") == item("3D water") + 1 && item("3D sky time") == item("3D water") + 2
+          && item("3D sky hour") == item("3D water") + 3 && item("3D weather") == item("3D water") + 4);
+    CHECK(item("3D sky time") && item("3D sky time")->nsub == 4 && ticked("3D sky time") == 0);
+    CHECK(item("3D sky time") && !strcmp(item("3D sky time")->sub[0].label, "GTA2's light")
+          && !strcmp(item("3D sky time")->sub[1].label, "3D clock") && !strcmp(item("3D sky time")->sub[2].label, "Mac clock")
+          && !strcmp(item("3D sky time")->sub[3].label, "Fixed hour"));
+    CHECK(item("3D sky hour") && item("3D sky hour")->nsub == 24 && ticked("3D sky hour") == 12);
+    CHECK(item("3D sky hour") && !strcmp(item("3D sky hour")->sub[0].label, "00:00")
+          && !strcmp(item("3D sky hour")->sub[23].label, "23:00"));
+    CHECK(item("3D weather") && item("3D weather")->nsub == 4 && ticked("3D weather") == 0);
+    CHECK(item("3D weather") && !strcmp(item("3D weather")->sub[0].label, "Sunny") && !strcmp(item("3D weather")->sub[1].label, "Cloudy")
+          && !strcmp(item("3D weather")->sub[2].label, "Rain") && !strcmp(item("3D weather")->sub[3].label, "Fog"));
+    {   /* the ids are K1's: 610..611, 612..615, 620..643, 616..619 (under 1000, which are the scalings) */
+        const hle_menu_item_t *m;
+        CHECK((m = item("3D sky")) && m->sub[0].id == 610 && m->sub[1].id == 611);
+        CHECK((m = item("3D sky time")) && m->sub[0].id == 612 && m->sub[3].id == 615);
+        CHECK((m = item("3D weather")) && m->sub[0].id == 616 && m->sub[3].id == 619);
+        CHECK((m = item("3D sky hour")) && m->sub[0].id == 620 && m->sub[23].id == 643); }
+    choose("3D sky", 1);
+    CHECK(gta_menu_gta2_sky3d() == 0 && ticked("3D sky") == 1);
+    CHECK(strstr(ini_now(saved, sizeof saved), "sky3d=classic\n") != NULL);
+    choose("3D sky", 0);
+    CHECK(gta_menu_gta2_sky3d() == 1 && strstr(ini_now(saved, sizeof saved), "sky3d=gta3\n") != NULL);
+    {   static const char *const tkey[4] = { "level", "clock3d", "mac", "fixed" }, *const wkey[4] = { "sunny", "cloudy", "rain", "fog" };
+        char want[64];
+        for (int k = 3; k >= 0; k--) {
+            choose("3D sky time", k);
+            snprintf(want, sizeof want, "sky3d_time=%s\n", tkey[k]);
+            CHECK(gta_menu_gta2_sky3d_time() == k && ticked("3D sky time") == k && strstr(ini_now(saved, sizeof saved), want));
+            choose("3D weather", k);
+            snprintf(want, sizeof want, "sky3d_weather=%s\n", wkey[k]);
+            CHECK(gta_menu_gta2_sky3d_weather() == k && ticked("3D weather") == k && strstr(ini_now(saved, sizeof saved), want));
+        }
+        choose("3D sky hour", 23);
+        CHECK(gta_menu_gta2_sky3d_hour() == 23 && ticked("3D sky hour") == 23 && strstr(ini_now(saved, sizeof saved), "sky3d_hour=23\n"));
+        choose("3D sky hour", 0);
+        CHECK(gta_menu_gta2_sky3d_hour() == 0 && strstr(ini_now(saved, sizeof saved), "sky3d_hour=0\n")); }
+    ini_is("[game]\nsky3d=classic\nsky3d_time=mac\nsky3d_hour=19\nsky3d_weather=fog\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_sky3d() == 0 && gta_menu_gta2_sky3d_time() == 2 && gta_menu_gta2_sky3d_hour() == 19
+          && gta_menu_gta2_sky3d_weather() == 3);   /* read back */
+    ini_is("[game]\nsky3d=night\nsky3d_time=sundial\nsky3d_hour=24\nsky3d_weather=snow\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_sky3d() == 1 && gta_menu_gta2_sky3d_time() == 0 && gta_menu_gta2_sky3d_hour() == 12
+          && gta_menu_gta2_sky3d_weather() == 0);   /* not theirs: the defaults, said */
+    ini_is("[game]\nsky3d_hour=5\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_sky3d_hour() == 5);
+    ini_is("[game]\nsky3d_hour=7x\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_sky3d_hour() == 12);           /* not a whole hour 0..23: 12, said */
+    gta_menu_gta2_toggle_sky3d();
+    CHECK(gta_menu_gta2_sky3d() == 0 && strstr(ini_now(saved, sizeof saved), "sky3d=classic\n") != NULL);
+    gta_menu_gta2_toggle_sky3d();
+    CHECK(gta_menu_gta2_sky3d() == 1 && strstr(ini_now(saved, sizeof saved), "sky3d=gta3\n") != NULL);
+    {   char want[1200], got[1200];
+        ini_is("[game]\n"), gta_menu_start_gta2();
+        snprintf(want, sizeof want, "%s/gta3-sky", d);
+        CHECK(gta_menu_gta2_sky3d_dir(got, sizeof got) && !strcmp(got, want));
+        ini_is("[game]\nsky3d_dir=cache/s\n"), gta_menu_start_gta2();
+        snprintf(want, sizeof want, "%s/cache/s", d);
+        CHECK(gta_menu_gta2_sky3d_dir(got, sizeof got) && !strcmp(got, want));
+        ini_is("[game]\nsky3d_dir=/tmp/s\n"), gta_menu_start_gta2();
+        CHECK(gta_menu_gta2_sky3d_dir(got, sizeof got) && !strcmp(got, "/tmp/s")); }
+    gta_menu_open();
+    CHECK(g_n <= 24);                                  /* g_main's room */
+    remove(g_ini);
+
     remove(g_ini);
     rmdir(d);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
-    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water, 3D markers and Radar chosen, saved and read back\n");
+    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water, 3D markers, Radar and 3D sky chosen, saved and read back\n");
     return 0;
 }

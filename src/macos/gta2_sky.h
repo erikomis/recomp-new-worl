@@ -17,12 +17,13 @@ enum { G3S_SUNNY, G3S_CLOUDY, G3S_RAINY, G3S_FOGGY, G3S_WEATHERS };
 #define G3S_HOURS 24
 #define G3S_COLS 40
 
-/* the columns of a row (each colour is 3 floats, red first) */
+/* the columns of a row (each colour is 3 floats, red first); the last 4 are the motion blur's R, G, B and A
+ * (re3's CTimeCycle, Task 1's findings), unused */
 enum {
     G3S_AMB = 0, G3S_DIR = 3, G3S_SKY_TOP = 6, G3S_SKY_BOT = 9, G3S_SUN_CORE = 12, G3S_SUN_CORONA = 15,
     G3S_SUN_SZ = 18, G3S_SPR_SZ = 19, G3S_SPR_BGHT = 20, G3S_SHDW = 21, G3S_LIGHT_SHD = 22, G3S_TREE_SHD = 23,
     G3S_FAR_CLP = 24, G3S_FOG_ST = 25, G3S_LIGHT_ON_GROUND = 26, G3S_LOW_CLOUDS = 27, G3S_TOP_CLOUD = 30,
-    G3S_BOTTOM_CLOUD = 33, G3S_WATER = 36
+    G3S_BOTTOM_CLOUD = 33, G3S_BLUR = 36
 };
 
 #define G3S_NAME 24
@@ -89,5 +90,24 @@ float g3s_hour_mac(const struct tm *t);
 int g3s_parse_env(const char *s, float *hour, int *weather);
 /* FogSt and FarClp of a row in GTA2 blocks. */
 void g3s_fog_blocks(const g3s_row_t *r, float out[2]);
+
+/* The scene light (gta2_light_ambient(), d3ddll's [0xE10838] / 255) of every story city, wil, ste and bil, with the
+ * game's lighting on, its default, read at the world's end (Task 1's findings, "the scene light"). */
+#define G3S_DAY_SCENE 0.30f
+/* The game's light a = scene / G3S_DAY_SCENE clamped to [0, 1]; 1 for NaN. 1 means "the game draws its normal day"
+ * (the lighting off gives a scene of 1.00, so 1 too). The hour source h1 and the tone take a, never the raw scene. */
+float g3s_game_light(float scene);
+/* Weather w's weight in a mix of from and to: 1 - mix for from, plus mix for to (both when from == to). */
+float g3s_weight(int from, int to, float mix, int w);
+
+/* The NDC y of the horizon straight ahead: the point 1000 blocks along fwd from eye, its z put back to the eye's,
+ * through vp (column-major, Metal clip space). A camera looking straight down or up (fwd with no x, y), or a point
+ * behind the eye, puts the horizon off the screen: 1e6 looking down (above), -1e6 looking up (below); a NaN is 1e6. */
+float v3d_sky_horizon_ndc(const float vp[16], const float eye[3], const float fwd[3]);
+/* re3's gradient band (CClouds::RenderBackground): from the horizon up half the screen's height, NDC 1.0. */
+#define V3D_SKY_BAND 1.0f
+/* SkyBot (0) to SkyTop (1) at NDC y: saturate((y - horizon) / V3D_SKY_BAND). The horizon above the screen gives 0
+ * everywhere: only SkyBot shows. */
+float v3d_sky_grad(float y, float horizon);
 
 #endif

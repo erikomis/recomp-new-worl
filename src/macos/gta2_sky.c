@@ -394,7 +394,9 @@ static int clamp_weather(int w) { return w < 0 ? 0 : w >= G3S_WEATHERS ? G3S_WEA
 void g3s_mix(const g3s_cache_t *c, float hour, int from, int to, float mix, g3s_row_t *out)
 {
     float h = isfinite(hour) ? wrap_hour(hour) : 0.0f;
-    int h0 = (int)floorf(h), h1 = (h0 + 1) % G3S_HOURS, k;
+    /* wrap_hour checks < 24 in double: a hair under 0 (or under 24) rounds to 24.0f in float. Row 23 then goes to
+     * row 0 by the whole fraction, which is row 0, and rows[w][24] is never read. */
+    int h0 = (int)floorf(h) > G3S_HOURS - 1 ? G3S_HOURS - 1 : (int)floorf(h), h1 = (h0 + 1) % G3S_HOURS, k;
     float f = h - (float)h0;
     int w[2];
     float v[2][G3S_COLS];
@@ -464,4 +466,35 @@ void g3s_fog_blocks(const g3s_row_t *r, float out[2])
 {
     out[0] = r->c[G3S_FOG_ST] * V3D_PED_BLOCKS_PER_UNIT;
     out[1] = r->c[G3S_FAR_CLP] * V3D_PED_BLOCKS_PER_UNIT;
+}
+
+float g3s_game_light(float scene)
+{
+    float a;
+    if (isnan(scene)) return 1.0f;
+    a = scene / G3S_DAY_SCENE;
+    return a < 0.0f ? 0.0f : a > 1.0f ? 1.0f : a;
+}
+
+float g3s_weight(int from, int to, float mix, int w)
+{
+    return (w == from ? 1.0f - mix : 0.0f) + (w == to ? mix : 0.0f);
+}
+
+float v3d_sky_horizon_ndc(const float vp[16], const float eye[3], const float fwd[3])
+{
+    float p[3], y, w;
+    p[0] = eye[0] + 1000.0f * fwd[0], p[1] = eye[1] + 1000.0f * fwd[1], p[2] = eye[2];
+    y = vp[1] * p[0] + vp[5] * p[1] + vp[9] * p[2] + vp[13];
+    w = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15];
+    if (!(w > 1e-6f)) return fwd[2] < 0 ? 1e6f : -1e6f;
+    y /= w;
+    if (isnan(y)) return 1e6f;                          /* not a camera: only SkyBot */
+    return y > 1e6f ? 1e6f : y < -1e6f ? -1e6f : y;
+}
+
+float v3d_sky_grad(float y, float horizon)
+{
+    float t = (y - horizon) / V3D_SKY_BAND;
+    return t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
 }

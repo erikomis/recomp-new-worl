@@ -23,7 +23,7 @@ group in turn; counting them against a real row gives 40:
     27  3  LowCloudsRGB
     30  3  TopCloudRGB
     33  3  BottomCloudRGB
-    36  4  unnamed (the file's last four numbers, e.g. 152 086 005 80; kept raw)
+    36  4  Blur RGBA             the motion blur's colour (re3's CTimeCycle; e.g. 152 086 005 80; kept raw, unused)
 
 RGB columns run 0 to 255; the rest are floats. Nothing is interpreted here.
 """

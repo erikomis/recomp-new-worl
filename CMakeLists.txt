@@ -174,6 +174,8 @@ if(APPLE)
             src/macos/gta2_view3d_fx.m
             src/macos/gta2_view3d_peds.m
             src/macos/gta2_view3d_props.m
+            src/macos/gta2_view3d_sky.m
+            src/macos/gta2_sky.c
             src/macos/gta2_cars3d.c
             src/macos/gta2_marks3d.c
             src/macos/gta2_g3tex.c
@@ -224,7 +226,7 @@ if(APPLE)
         set_source_files_properties(${GTA2_HLE_METAL} src/macos/gta2_metal_present.m
             src/macos/gta2_present_hle.m src/macos/gta2_smaa.m src/macos/gta2_view3d.m src/macos/gta2_view3d_cars.m
             src/macos/gta2_view3d_fx.m src/macos/gta2_view3d_peds.m src/macos/gta2_view3d_shadow.m src/macos/gta2_view3d_props.m src/macos/gta2_view3d_corona.m
-            src/macos/gta2_view3d_water.m src/macos/gta2_view3d_marks.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
+            src/macos/gta2_view3d_water.m src/macos/gta2_view3d_marks.m src/macos/gta2_view3d_sky.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
         # The GTA2 -> GTA III cars table beside the program (and its ini), where gta2_view3d_cars.m reads it.
         configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-cars.txt" COPYONLY)
         # The GTA2 -> GTA III peds table and the GTA III animation groups, beside the program likewise.
@@ -423,9 +425,11 @@ if(APPLE)
             set_tests_properties(gta2_props3d_fixture_write PROPERTIES FIXTURES_SETUP props3d_fixture)
             set_tests_properties(gta2_props3d PROPERTIES FIXTURES_REQUIRED props3d_fixture
                 ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
-            # GTA III sky for GTA2's 3D view: the sky cache loader, the time cycle mix, the clock and the fog. Pure C, under
-            # ASan/UBSan; the fixture cache is written into the build dir first.
-            add_executable(gta2_sky_test tests/gta2_sky_test.c src/macos/gta2_sky.c src/macos/gta2_g3tex.c src/macos/gta2_view3d_map.c)
+            # GTA III sky for GTA2's 3D view: the sky cache loader, the time cycle mix, the clock, the fog, the game's light and
+            # the horizon (through the 3D view's own camera). Pure C, under ASan/UBSan; the fixture cache is written into the
+            # build dir first.
+            add_executable(gta2_sky_test tests/gta2_sky_test.c src/macos/gta2_sky.c src/macos/gta2_g3tex.c src/macos/gta2_view3d_map.c
+                src/macos/gta2_view3d_cam.c)
             target_include_directories(gta2_sky_test PRIVATE src/macos)
             target_compile_options(gta2_sky_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
             target_link_options(gta2_sky_test PRIVATE -fsanitize=address,undefined)

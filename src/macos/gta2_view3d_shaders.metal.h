@@ -2,7 +2,8 @@
  * gta2_view3d_shaders.metal.h - GTA2 in 3D: the city's shaders, as a C
  * string compiled at run time (as gta2_metal_present.m embeds its own).
  * Included by gta2_view3d.m, and for their own libraries below by the cars,
- * the effects, the people and the shadows (gta2_view3d_{cars,fx,peds,shadow}.m).
+ * the effects, the people, the props, the shadows, the coronas and the sky
+ * (gta2_view3d_{cars,fx,peds,props,shadow,corona,sky}.m).
  *
  * A vertex (v3d_vert_t in gta2_view3d.m): its place in blocks, its tile's
  * texel coordinates (0..1 across the tile), and info: the tile (bits 0-9),
@@ -21,8 +22,17 @@
  * the sides' shade by kind, misc: x, y map the 0..1 texel coordinates into
  * the tile as d3ddll does (63 texels of 64, see gta2_view3d.m), and the
  * tint: the game's own colour of its lit tiles (their vertex colour), which
- * the light level and the side's shade scale, and ao: the corners' ambient
- * occlusion, x its strength (0 off) and y its radius in blocks.
+ * the light level and the side's shade scale, ao: the corners' ambient
+ * occlusion, x its strength (0 off) and y its radius in blocks, and the GTA
+ * III sky's (gta2_view3d_sky.h): tone, the city's tone E (rgb; 1 until the
+ * sky's Task 5 puts it in), and fog3, GTA III's fog: x FogSt and y FarClp in
+ * blocks, z on (0: off, so classic, the top-down check and the radar).
+ *
+ * The fog (V3D_MSL_FOG's v3d_fog, every library here): the larger of today's
+ * term (fog: 20 to 40 blocks, the floor) and GTA III's, from FogSt to FarClp,
+ * which can only close it more. Its colour is u.sky: g_sky when classic, SkyBot
+ * with the GTA III sky, so a building fading out meets the sky's own colour at
+ * the horizon.
  *
  * The ambient occlusion is a term of its own, worked out per fragment
  * (ambient_ao, the twin of gta2_view3d_map.c's v3d_ao_factor: the fall-off
@@ -63,14 +73,25 @@
 #define V3D_MSL_STR_(x) #x
 #define V3D_MSL_STR(x) V3D_MSL_STR_(x)
 
-/* The uniforms (U, v3d_uni_t in gta2_view3d.m), one definition for every library here. */
-#define V3D_MSL_U "struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; float4 ao; };\n"
+/* The uniforms (U, v3d_uni_t in gta2_view3d.m), one definition for every library here: a float4x4 and ten float4,
+ * 224 bytes (gta2_view3d.m asserts the C struct's size). */
+#define V3D_MSL_U "struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; float4 ao;\n" \
+                  "           float4 tone; float4 fog3; };\n"
+/* The fog's fraction at distance d (blocks) from the eye: today's term (0 with fog.z off), or GTA III's from FogSt to
+ * FarClp when fog3.z is on, whichever is larger. Needs U. */
+#define V3D_MSL_FOG \
+    "static float v3d_fog(float d, constant U &u) {\n" \
+    "    float f = u.fog.z > 0 ? saturate((d - u.fog.x) / (u.fog.y - u.fog.x)) : 0.0f;\n" \
+    "    if (u.fog3.z > 0) f = max(f, saturate((d - u.fog3.x) / max(u.fog3.y - u.fog3.x, 1e-3f)));\n" \
+    "    return f;\n" \
+    "}\n"
 
 static const char *k_v3d_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 "struct V { packed_float3 p; packed_float2 uv; uint info; };\n"
 V3D_MSL_U
+V3D_MSL_FOG
 "struct VO { float4 pos [[position]]; float2 uv; float dist; uint tile [[flat]]; uint hd [[flat]]; float3 shade [[flat]]; uint id [[flat]];\n"
 "            float2 st; uint ao [[flat]]; float lidl [[flat]]; };\n"
 "static VO v3d_vert(V a, constant U &u, constant ushort *anim, constant ushort *hd) {\n"
@@ -114,7 +135,7 @@ V3D_MSL_U
 "        shade = in.lidl >= 0 ? u.tint.rgb * min(in.lidl, f) : in.shade * f;\n"
 "    }\n"
 "    float3 rgb = c.rgb * shade;\n"
-"    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
+"    rgb = mix(rgb, u.sky.rgb, v3d_fog(in.dist, u));\n"
 "    return float4(rgb, 1);\n"
 "}\n"
 "static float4 tex(VO in, texture2d_array<float> t, texture2d_array<float> h, sampler s) {\n"
@@ -194,7 +215,7 @@ V3D_MSL_U
 "    }\n"
 "    return x;\n"
 "}\n"
-"static float spr_fog(SPO in, constant U &u) { return u.fog.z > 0 ? saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)) : 0.0f; }\n"
+"static float spr_fog(SPO in, constant U &u) { return v3d_fog(in.dist, u); }\n"
 "fragment float4 v3d_spr_fs(SPO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
 "    float4 x = spr_tex(in, t, s);\n"
 "    if (x.a < 0.5f) discard_fragment();\n"
@@ -255,6 +276,7 @@ static const char *k_v3d_cars_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 V3D_MSL_U
+V3D_MSL_FOG
 "struct CV { packed_float3 p; packed_float3 n; packed_float2 uv; uchar4 pre; };\n"
 "struct CD { float4x4 m; float4 col; float4 shade; float4 sun; float4 light; float4 camx; float4 camy; float4 misc; };\n"
 "struct CO { float4 pos [[position]]; float2 uv; float3 n; float3 pre; float3 vd; float dist; };\n"
@@ -289,7 +311,7 @@ V3D_MSL_U
 "        if (d.shade.a * 16.0f <= bayer[q.y * 4u + q.x] + 0.5f) discard_fragment();\n"
 "        a = 1;\n"
 "    }\n"
-"    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
+"    rgb = mix(rgb, u.sky.rgb, v3d_fog(in.dist, u));\n"
 "    return float4(rgb, a);\n"
 "}\n";
 
@@ -310,7 +332,8 @@ V3D_MSL_U
 static const char *k_v3d_props_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
-"struct U { float4x4 vp; float4 eye; float4 fog; float4 sky; float4 lid; float4 side; float4 misc; float4 tint; };\n"
+V3D_MSL_U
+V3D_MSL_FOG
 "struct OV { packed_float3 p; packed_float2 uv; uchar4 pre; };\n"
 "struct OI { float4 r0, r1, r2, misc; };\n"
 "struct OD { float4 col; float4 light; };\n"
@@ -339,7 +362,7 @@ static const char *k_v3d_props_src __attribute__((unused)) =
 "        if (d.light.w * 16.0f <= bayer[q.y * 4u + q.x] + 0.5f) discard_fragment();\n"
 "    }\n"
 "    float3 rgb = d.light.y < 0 ? c.rgb : c.rgb * (in.pre + d.light.x) * in.shade;\n"
-"    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
+"    rgb = mix(rgb, u.sky.rgb, v3d_fog(in.dist, u));\n"
 "    return float4(rgb, c.a);\n"
 "}\n";
 
@@ -354,6 +377,7 @@ static const char *k_v3d_fx_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 V3D_MSL_U
+V3D_MSL_FOG
 "struct FV { packed_float3 p; packed_float2 uv; packed_float4 col; };\n"
 "struct FO { float4 pos [[position]]; float2 uv; float4 col; float dist; };\n"
 "vertex FO v3d_fx_vs(uint vid [[vertex_id]], const device FV *v [[buffer(0)]], constant U &u [[buffer(1)]]) {\n"
@@ -363,7 +387,7 @@ V3D_MSL_U
 "}\n"
 "fragment float4 v3d_fx_fs(FO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
 "    float4 c = t.sample(s, in.uv) * in.col;\n"
-"    if (u.fog.z > 0) c.a *= 1 - saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x));\n"
+"    c.a *= 1 - v3d_fog(in.dist, u);\n"
 "    if (c.a < 0.5f / 255.0f) discard_fragment();\n"
 "    return c;\n"
 "}\n";
@@ -390,6 +414,7 @@ static const char *k_v3d_peds_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 V3D_MSL_U
+V3D_MSL_FOG
 "struct PV { packed_float3 p; packed_float3 n; packed_float2 uv; uchar4 pre; uchar4 w; uchar4 b; };\n"
 "struct PM { float4 r0, r1, r2; };\n"
 "struct PD { float4 col; float4 shade; float4 sun; float4 light; };\n"
@@ -422,7 +447,7 @@ V3D_MSL_U
 "        uint2 g = uint2(in.pos.xy) & 3u;\n"
 "        if (d.shade.a * 16.0f <= bayer[g.y * 4u + g.x] + 0.5f) discard_fragment();\n"
 "    }\n"
-"    if (u.fog.z > 0) rgb = mix(rgb, u.sky.rgb, saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)));\n"
+"    rgb = mix(rgb, u.sky.rgb, v3d_fog(in.dist, u));\n"
 "    return float4(rgb, 1);\n"
 "}\n";
 
@@ -436,6 +461,7 @@ static const char *k_v3d_shadow_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 V3D_MSL_U
+V3D_MSL_FOG
 "struct SHV { packed_float3 p; packed_float2 uv; float a; };\n"
 "struct SHO { float4 pos [[position]]; float2 uv; float a; float dist; };\n"
 "vertex SHO v3d_shad_vs(uint vid [[vertex_id]], constant SHV *v [[buffer(0)]], constant U &u [[buffer(1)]]) {\n"
@@ -443,7 +469,7 @@ V3D_MSL_U
 "    SHO o; o.pos = u.vp * float4(p, 1); o.uv = float2(a.uv); o.a = a.a; o.dist = distance(p, u.eye.xyz); return o;\n"
 "}\n"
 "fragment float4 v3d_shad_fs(SHO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
-"    float fog = u.fog.z > 0 ? saturate((in.dist - u.fog.x) / (u.fog.y - u.fog.x)) : 0.0f;\n"
+"    float fog = v3d_fog(in.dist, u);\n"
 "    return float4(0, 0, 0, t.sample(s, in.uv).a * in.a * (1 - fog));\n"
 "}\n";
 
@@ -456,6 +482,7 @@ static const char *k_v3d_corona_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 V3D_MSL_U
+V3D_MSL_FOG
 "struct CI { packed_float3 pos; float size; packed_float3 rgb; float intensity; };\n"
 "struct CO { float4 pos [[position]]; float2 uv; float3 col; float fog; };\n"
 "vertex CO v3d_corona_vs(uint vid [[vertex_id]], uint iid [[instance_id]], const device CI *ci [[buffer(0)]],\n"
@@ -467,11 +494,29 @@ V3D_MSL_U
 "    float d = length(toeye);\n"
 "    float3 q = p + (d > 1e-4 ? toeye / d : float3(0)) * c.size + (cam[0].xyz * k.x + cam[1].xyz * k.y) * c.size;\n"
 "    CO o; o.pos = u.vp * float4(q, 1); o.uv = float2(k.x * 0.5 + 0.5, 0.5 - k.y * 0.5); o.col = float3(c.rgb) * c.intensity;\n"
-"    o.fog = u.fog.z > 0 ? saturate((d - u.fog.x) / (u.fog.y - u.fog.x)) : 0.0f;\n"
+"    o.fog = v3d_fog(d, u);\n"
 "    return o;\n"
 "}\n"
 "fragment float4 v3d_corona_fs(CO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
 "    return float4(in.col * t.sample(s, in.uv).rgb * (1 - in.fog), 1);\n"
+"}\n";
+
+/* GTA III's sky (gta2_view3d_sky.m), a library of its own: one triangle over the whole screen, drawn first in the
+ * city's pass, depth compared always and not written. Its varying y is the pixel's NDC y. The colour is re3's band
+ * (CClouds::RenderBackground): SkyBot at the horizon to SkyTop half a screen above it (SKY.band.y, V3D_SKY_BAND), plain
+ * SkyTop above the band, SkyBot below the horizon: mix(bot, top, saturate((y - horizon) / band)), the twin of
+ * gta2_sky.c's v3d_sky_grad. SKY (fragment buffer 0): bot and top 0..1, band.x the horizon's NDC y. */
+static const char *k_v3d_sky_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"struct SKY { float4 bot; float4 top; float4 band; };\n"
+"struct SKO { float4 pos [[position]]; float y; };\n"
+"vertex SKO v3d_sky_vs(uint vid [[vertex_id]]) {\n"
+"    float2 p = float2(vid == 1u ? 3.0f : -1.0f, vid == 2u ? 3.0f : -1.0f);\n"
+"    SKO o; o.pos = float4(p, 1, 1); o.y = p.y; return o;\n"
+"}\n"
+"fragment float4 v3d_sky_fs(SKO in [[stage_in]], constant SKY &k [[buffer(0)]]) {\n"
+"    return float4(mix(k.bot.rgb, k.top.rgb, saturate((in.y - k.band.x) / k.band.y)), 1);\n"
 "}\n";
 
 #endif

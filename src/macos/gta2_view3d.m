@@ -103,6 +103,7 @@
 #include "gta2_view3d_props.h"
 #include "gta2_view3d_radar.h"
 #include "gta2_view3d_shaders.metal.h"
+#include "gta2_view3d_sky.h"
 #include "gta2_view3d_spr.h"
 #include "gta2_view3d_tiles.h"
 #include "gta2_view3d_water.h"
@@ -673,7 +674,9 @@ static void atlas_free(void) {
  * y both (0x0046BCD0, 0x0046BD06). sub_0046BBF0 takes x - camx and y - camy
  * (+0x98, +0x9C) for the lights. */
 typedef struct { float p[3]; float uv[2]; uint32_t info; } v3d_vert_t;   /* the shaders' V */
-typedef struct { float vp[16]; float eye[4], fog[4], sky[4], lid[4], side[4], misc[4], tint[4], ao[4]; } v3d_uni_t;   /* ...and U */
+typedef struct { float vp[16]; float eye[4], fog[4], sky[4], lid[4], side[4], misc[4], tint[4], ao[4], tone[4], fog3[4]; } v3d_uni_t;   /* ...and U */
+_Static_assert(sizeof(v3d_uni_t) == 16 * 4 + 10 * 16, "v3d_uni_t is V3D_MSL_U: a float4x4 and ten float4, byte for byte");
+_Static_assert(sizeof(v3d_uni_t) <= 256, "the cars, effects, people and coronas keep a copy of U in 256 bytes");
 #define DMAP_PTR_VA 0x00662C08u
 #define STYLE_VA 0x00670684u
 #define FRONT_VA 0x005EC070u                         /* +0x403: the level's number (sub_0045E550) */
@@ -696,11 +699,15 @@ typedef struct { float vp[16]; float eye[4], fog[4], sky[4], lid[4], side[4], mi
  * readings' middles, held fixed: left 1.0, right 0.7, top 0.6, bottom 0.75. */
 static float g_lid_light[4] = { 1.0f, 0.87f, 0.73f, 0.60f };
 static float g_side_shade[4] = { 1.0f, 0.7f, 0.6f, 0.75f };   /* left, right, top, bottom */
-static const float k_sky[3] = { 0.48f, 0.55f, 0.62f };      /* the fog's colour by day: the level's ambient scales it */
-/* The sky's and the fog's colour now: k_sky times the scene's ambient light
- * (gta2_lighting.c's gta2_light_ambient: d3ddll's [0xE10838] over 255, set
- * from the level's ambient each frame while lighting is on), so a night
- * level's fog is as dark as its unlit streets. */
+static const float k_sky[3] = { 0.48f, 0.55f, 0.62f };      /* the fog's colour by day: the game's light scales it */
+/* The classic sky's and fog's colour now: k_sky times the game's light a = g3s_game_light(scene) (gta2_sky.h), the
+ * scene light being gta2_lighting.c's gta2_light_ambient (d3ddll's [0xE10838] over 255) read at the world's end
+ * (gta2_view3d_draw_end, 0x0045A619). At the frame's start it is always the HUD's 1.0: the HUD's sub_004C6DA0 (called
+ * at 0x004CA450) puts it back every frame while the lighting is on, and the world's draw sets the level's ambient only
+ * later, through sub_0045A5A0 -> sub_00472110 (0x0045A5FA). At the world's end it is the level's: 0.30 in wil, ste and
+ * bil with the lighting on, 1.00 with it off (the sky plan's Task 1), a = 1 in both, so k_sky is today's colour there;
+ * a darker level's fog is darker. gta2_world_drawn, and so city_pass, runs straight after at the same address
+ * (tools/patch_gen_gta2.py). */
 extern float gta2_light_ambient(void);
 /* gta2_hd.c: the HD pack on; a tile's scale in it (0 none); its image, if the
  * pack's indices are the tile's (1; 0 none, -1 refused). */
@@ -708,14 +715,16 @@ extern int gta2_hd_on(void);
 extern int gta2_hd_tile_scale(uint32_t tile);
 extern int gta2_hd_tile_image(uint32_t tile, const uint8_t idx[64 * 64], int *side, const uint8_t **rgba);
 static float g_sky[3] = { 0.48f, 0.55f, 0.62f };
+static float g_scene = 1.0f;                         /* the raw scene light at the world's end, for the GTA III sky */
 static void sky_update(void) {
-    float a = gta2_light_ambient();
+    g_scene = gta2_light_ambient();
+    float a = g3s_game_light(g_scene);
     for (int i = 0; i < 3; i++) g_sky[i] = k_sky[i] * a;
     static float said = -1;
-    if (fabsf(a - said) > 0.02f) {
-        said = a;
-        fprintf(stderr, "[3d] sky: the scene's ambient %.2f (d3ddll's [0xE10838] %.0f of 255): sky and fog %.3f %.3f %.3f\n",
-                a, a * 255.0f, g_sky[0], g_sky[1], g_sky[2]);
+    if (fabsf(g_scene - said) > 0.02f) {
+        said = g_scene;
+        fprintf(stderr, "[3d] sky: the scene light %.2f at the world's end (d3ddll's [0xE10838] %.0f of 255), the game's light %.2f: "
+                        "classic sky and fog %.3f %.3f %.3f\n", g_scene, g_scene * 255.0f, a, g_sky[0], g_sky[1], g_sky[2]);
     }
 }
 
@@ -1456,7 +1465,14 @@ static void uniforms(v3d_uni_t *u, const float vp[16], const float eye[3], int f
     memcpy(u->vp, vp, sizeof u->vp);
     u->eye[0] = eye[0], u->eye[1] = eye[1], u->eye[2] = eye[2];
     u->fog[0] = FOG_START, u->fog[1] = FOG_END, u->fog[2] = fog ? 1.0f : 0.0f;
-    u->sky[0] = g_sky[0], u->sky[1] = g_sky[1], u->sky[2] = g_sky[2], u->sky[3] = 1;
+    /* The sky and the fog: GTA III's (SkyBot, FogSt to FarClp) when "3D sky" is on this frame, else the classic g_sky
+     * with tone 1 and GTA III's fog off, today's picture (v3d_fog's max(today, 0), the tone's x 1). */
+    if (!gta2_view3d_sky_uniforms(u->sky, u->tone, u->fog3))
+        u->sky[0] = g_sky[0], u->sky[1] = g_sky[1], u->sky[2] = g_sky[2], u->sky[3] = 1;
+    if (!lit || !fog) {                              /* the top-down check and the radar: the game's own picture (K3) */
+        u->tone[0] = u->tone[1] = u->tone[2] = u->tone[3] = 1;
+        u->fog3[2] = 0;
+    }
     for (int i = 0; i < 4; i++) u->lid[i] = lit ? g_lid_light[i] : 1, u->side[i] = lit ? g_side_shade[i] : 1;
     for (int i = 0; i < 3; i++) u->tint[i] = lit ? g_tint[i] : 1;
     u->tint[3] = 1;
@@ -2810,10 +2826,13 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     v3d_cam_matrices(&g_cam, (float)color.width / (float)color.height, FOVY, view, proj);
     mat_mul(proj, view, vp);
     g_depth = sized(g_depth, color, MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget);
+    gta2_view3d_sky_update(g_game_t, g_scene);       /* GTA III's sky this frame, from the light read at the world's end */
+    v3d_uni_t u;
+    uniforms(&u, vp, g_cam.eye, 1, 1);
     MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
     pd.colorAttachments[0].texture = color;
     pd.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pd.colorAttachments[0].clearColor = MTLClearColorMake(g_sky[0], g_sky[1], g_sky[2], 1);
+    pd.colorAttachments[0].clearColor = MTLClearColorMake(u.sky[0], u.sky[1], u.sky[2], 1);   /* the sky's bottom colour */
     pd.colorAttachments[0].storeAction = MTLStoreActionStore;
     pd.depthAttachment.texture = g_depth;
     pd.depthAttachment.loadAction = MTLLoadActionClear, pd.depthAttachment.clearDepth = 1.0;
@@ -2824,9 +2843,9 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
         if (!said) said = 1, fprintf(stderr, "[3d] no %lux%lu depth texture; the frame shows the sky without the city\n",
                                      (unsigned long)color.width, (unsigned long)color.height);
     } else {
-        v3d_uni_t u;
-        uniforms(&u, vp, g_cam.eye, 1, 1);
-        gta2_view3d_corona_frame(e, &u, sizeof u, view, v3d_corona_bright_ambient(gta2_light_ambient()));   /* the props below can queue coronas */
+        gta2_view3d_sky_draw(e, vp, view, g_cam.eye);   /* first: the gradient behind everything (nothing when classic) */
+        /* the props below can queue coronas; the brightness from the game's light a (ruling R3), not the raw scene light */
+        gta2_view3d_corona_frame(e, &u, sizeof u, view, v3d_corona_bright_ambient(gta2_view3d_sky_light()));
         draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
         gta2_view3d_props_draw(e, g_cam.eye, &u, sizeof u, FOG_END);   /* the GTA III street props, after the city's faces */
         draw_sprites(e, view, g_cam.eye, &u, g_game_t);
@@ -3014,8 +3033,9 @@ static void radar_map_update(id<MTLCommandBuffer> c) {
         v3d_radar_chunk_matrix(ci, vp);
         v3d_uni_t u;
         uniforms(&u, vp, eye, 0, 1);
-        /* The radar keeps tint 1 (no scene tint); when v3d_uni_t has the sky's tone and fog3, it keeps tone 1 and fog3.z 0. */
+        /* The radar keeps tint 1 (no scene tint), tone 1 and fog3.z 0 (no GTA III night or fog: the map does not darken). */
         u.tint[0] = u.tint[1] = u.tint[2] = 1;
+        u.tone[0] = u.tone[1] = u.tone[2] = 1, u.fog3[2] = 0;
         memset(u.ao, 0, sizeof u.ao);                /* a flat map: no corner shading */
         id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:pd];
         if (!e) break;
@@ -3616,7 +3636,7 @@ void gta2_view3d_draw_begin(void) {
     fx_level_update();                               /* the particles' BASE, once a level */
     marks_level_update();                            /* the arrow targets' classes, once a level (the same key) */
     tiles_update();
-    if (g_tiles) anim_update(), sky_update();
+    if (g_tiles) anim_update();
     tint_take();
     if (!city_ready()) return;                       /* no map or no tiles (said once): the world stays 2D */
     if (getenv("GTA2_3D_CULL")) g_cull = !strcmp(getenv("GTA2_3D_CULL"), "front") ? MTLCullModeFront : MTLCullModeNone;
@@ -3653,6 +3673,7 @@ void gta2_view3d_draw_end(void) {
     hle_metal_tri_hook = g_tr == 1 && g_phase && !td ? tri_hook : NULL;   /* the trace frame: the rest of it too */
     if (!g_phase) return;
     g_phase = 0;
+    sky_update();                                    /* the scene light now is the world's, not the HUD's 1.0 (see k_sky) */
     sprite_done();
     g_state = 0;
     if (fire_on()) fire_frame();

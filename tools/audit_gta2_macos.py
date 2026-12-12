@@ -181,6 +181,19 @@ def main():
     parser.add_argument("--radar", choices=("gta3", "off"),
                         help="the 3D view's radar in the bottom-left corner: GTA III's, with GTA2's city from above as its "
                              "map, or none (into the session's gta2-macos.ini)")
+    parser.add_argument("--sky3d", choices=("gta3", "classic"),
+                        help="the 3D view's sky, fog and light: GTA III's timecyc or the classic sky (into the session's "
+                             "gta2-macos.ini, with the sky's folder)")
+    parser.add_argument("--sky3d-dir", type=Path,
+                        help="the GTA III sky's folder (default: gta3-sky beside --binary, if it is there; "
+                             "given or found, it goes into the session's gta2-macos.ini)")
+    parser.add_argument("--sky3d-time", choices=("level", "clock3d", "mac", "fixed"),
+                        help="the GTA III sky's hour: GTA2's light, the 3D clock, the Mac's clock or the fixed hour "
+                             "(into the session's gta2-macos.ini)")
+    parser.add_argument("--sky3d-hour", type=int, choices=range(24), metavar="0..23",
+                        help="the GTA III sky's fixed hour, and where the 3D clock starts (into the session's gta2-macos.ini)")
+    parser.add_argument("--sky3d-weather", choices=("sunny", "cloudy", "rain", "fog"),
+                        help="the GTA III sky's weather (into the session's gta2-macos.ini)")
     parser.add_argument("--eager-locks", action="store_true",
                         help="read GPU pixels back at every DirectDraw lock (the earlier behaviour), for comparison")
     args = parser.parse_args()
@@ -237,6 +250,7 @@ def main():
     # The people likewise (src/macos/gta2_view3d_peds.h): their table and animation groups beside the binary.
     # The street props likewise (src/macos/gta2_view3d_props.h): their table beside the binary.
     # The markers (src/macos/gta2_view3d_marks.h): the option and the folder, no table.
+    # The sky (src/macos/gta2_view3d_sky.h): the option, the folder, the hour's source, the hour and the weather.
     for name in ("gta2-gta3-cars.txt", "gta2-gta3-peds.txt", "gta3-ped-animgroups.txt", "gta2-gta3-props.txt"):
         if (binary.parent / name).is_file():
             shutil.copy2(binary.parent / name, session_host / name)
@@ -244,6 +258,7 @@ def main():
     peds_dir = args.peds3d_dir.resolve() if args.peds3d_dir else binary.parent / "gta3-peds"
     props_dir = args.props3d_dir.resolve() if args.props3d_dir else binary.parent / "gta3-props"
     marks_dir = args.marks3d_dir.resolve() if args.marks3d_dir else binary.parent / "gta3-marks"
+    sky_dir = args.sky3d_dir.resolve() if args.sky3d_dir else binary.parent / "gta3-sky"
     ini = ""
     if args.cars3d or args.cars3d_dir or args.fx3d or args.water3d or cars_dir.is_dir():
         ini += "cars3d=%s\ncars3d_dir=%s\n%s%s" % (args.cars3d or "gta3", cars_dir, "fx3d=%s\n" % args.fx3d if args.fx3d else "",
@@ -256,6 +271,14 @@ def main():
         ini += "marks3d=%s\nmarks3d_dir=%s\n" % (args.marks3d or "gta3", marks_dir)
     if args.radar:
         ini += "radar=%s\n" % args.radar
+    if args.sky3d or args.sky3d_dir or sky_dir.is_dir():
+        ini += "sky3d=%s\nsky3d_dir=%s\n" % (args.sky3d or "gta3", sky_dir)
+    if args.sky3d_time:
+        ini += "sky3d_time=%s\n" % args.sky3d_time
+    if args.sky3d_hour is not None:
+        ini += "sky3d_hour=%d\n" % args.sky3d_hour
+    if args.sky3d_weather:
+        ini += "sky3d_weather=%s\n" % args.sky3d_weather
     if ini:
         (session_host / "gta2-macos.ini").write_text("[game]\n" + ini)
     binary_hash = hashlib.sha256(session_binary.read_bytes()).hexdigest()

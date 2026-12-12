@@ -1,8 +1,9 @@
 /* GTA III sky for GTA2's 3D view: the sky cache loader, the time cycle mix, the
- * clock and the fog. argv[1] is a fixture folder written by
+ * clock, the fog, the game's light, the weathers' weights and the horizon. argv[1] is a fixture folder written by
  * `python3 -I tools/gta3_xbox_sky.py fixture <dir>`; damaged copies are made
  * beside it (<dir>.t1 ...). Run under ASan/UBSan by CMake. */
 #include "gta2_sky.h"
+#include "gta2_view3d_cam.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -88,7 +89,8 @@ static void test_open_fixture(void)
     CHECK(NEAR(c.rows[G3S_SUNNY][12].c[G3S_SPR_BGHT], 0.3, 1e-6));
     CHECK(c.rows[G3S_SUNNY][12].c[G3S_FAR_CLP] == 2000 && c.rows[G3S_FOGGY][5].c[G3S_FAR_CLP] == 200
           && c.rows[G3S_FOGGY][5].c[G3S_FOG_ST] == -30);
-    CHECK(c.rows[G3S_SUNNY][12].c[G3S_WATER - 1] == 80 || c.rows[G3S_SUNNY][12].c[G3S_BOTTOM_CLOUD + 2] == 180);
+    CHECK(c.rows[G3S_SUNNY][12].c[G3S_BOTTOM_CLOUD + 2] == 180);
+    CHECK(c.rows[G3S_SUNNY][12].c[G3S_BLUR] == 32 && c.rows[G3S_SUNNY][12].c[G3S_BLUR + 3] == 80);   /* the motion blur's R, A */
     g3s_close(&c);
     CHECK(is_empty(&c));
     g3s_close(&c);                                      /* twice is safe */
@@ -221,6 +223,20 @@ static void test_mix_wrap(void)
     CHECK(NEAR(a.c[G3S_FAR_CLP], 200, 1e-3));
 }
 
+/* A hour a hair under 0 is 23.9999999 in double and 24.0f in float: row 23 to row 0 by the whole fraction, never
+ * rows[w][24] (ASan would say). */
+static void test_mix_tiny_negative(void)
+{
+    g3s_cache_t *c = calloc(1, sizeof *c);
+    g3s_row_t a;
+    if (!c) { printf("FAIL no memory\n"); failures++; return; }
+    c->rows[G3S_SUNNY][23].c[G3S_FAR_CLP] = 100;
+    c->rows[G3S_SUNNY][0].c[G3S_FAR_CLP] = 300;
+    g3s_mix(c, -1e-7f, G3S_SUNNY, G3S_SUNNY, 0.0f, &a);
+    CHECK(NEAR(a.c[G3S_FAR_CLP], 300, 1e-3));
+    free(c);
+}
+
 static void test_mix_weather(void)
 {
     g3s_row_t r;
@@ -238,6 +254,80 @@ static void test_hour_level(void)
     CHECK(NEAR(h, 18.0 + 49.0 / 60.0, 1.0 / 60.0));
     if (!NEAR(h, 18.0 + 49.0 / 60.0, 1.0 / 60.0)) printf("  got %f\n", h);
     CHECK(g3s_hour_level(&cache, 0.1f) == 0.0f);
+}
+
+/* ---- the game's light, the weights, the horizon --------------------------- */
+
+static void test_game_light(void)
+{
+    CHECK(g3s_game_light(0.30f) == 1.0f && g3s_game_light(1.0f) == 1.0f);
+    CHECK(NEAR(g3s_game_light(0.15f), 0.5, 1e-6));
+    CHECK(NEAR(g3s_game_light(0.10f), 0.3333, 1e-4));
+    CHECK(g3s_game_light(0.0f) == 0.0f && g3s_game_light(-0.2f) == 0.0f);
+    CHECK(g3s_game_light(NAN) == 1.0f);
+    CHECK(G3S_DAY_SCENE == 0.30f);
+}
+
+/* h1 in a story city: the scene light at the world's end through the game's light */
+static void test_hour_city(void)
+{
+    float h;
+    CHECK(g3s_hour_level(&cache, g3s_game_light(0.30f)) == 12.0f);
+    h = g3s_hour_level(&cache, g3s_game_light(0.18f));
+    CHECK(NEAR(h, 18.0 + 49.0 / 60.0, 1.0 / 60.0));
+    if (!NEAR(h, 18.0 + 49.0 / 60.0, 1.0 / 60.0)) printf("  got %f\n", h);
+    CHECK(g3s_hour_level(&cache, g3s_game_light(0.10f)) == 0.0f);
+}
+
+static void test_weight(void)
+{
+    CHECK(NEAR(g3s_weight(G3S_SUNNY, G3S_RAINY, 0.25f, G3S_RAINY), 0.25, 1e-6));
+    CHECK(NEAR(g3s_weight(G3S_SUNNY, G3S_RAINY, 0.25f, G3S_SUNNY), 0.75, 1e-6));
+    CHECK(NEAR(g3s_weight(G3S_RAINY, G3S_RAINY, 0.3f, G3S_RAINY), 1.0, 1e-6));
+    CHECK(g3s_weight(G3S_SUNNY, G3S_FOGGY, 0.25f, G3S_CLOUDY) == 0.0f);
+}
+
+static void mat_mul(const float a[16], const float b[16], float o[16])
+{
+    int c, r, k;
+    for (c = 0; c < 4; c++)
+        for (r = 0; r < 4; r++) {
+            float s = 0;
+            for (k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+            o[c * 4 + r] = s;
+        }
+}
+
+/* the 3D view's own camera (v3d_cam_matrices) looking north, pitched down by deg, fovy 60, square */
+static float horizon_at(float deg)
+{
+    v3d_cam_t cam;
+    float view[16], proj[16], vp[16], fwd[3], r = deg * 3.14159265f / 180.0f;
+    memset(&cam, 0, sizeof cam);
+    cam.eye[0] = 100, cam.eye[1] = 100, cam.eye[2] = 10;
+    fwd[0] = 0, fwd[1] = -cosf(r), fwd[2] = -sinf(r);
+    cam.look[0] = cam.eye[0] + 5 * fwd[0], cam.look[1] = cam.eye[1] + 5 * fwd[1], cam.look[2] = cam.eye[2] + 5 * fwd[2];
+    v3d_cam_matrices(&cam, 1.0f, 60.0f, view, proj);
+    mat_mul(proj, view, vp);
+    return v3d_sky_horizon_ndc(vp, cam.eye, fwd);
+}
+
+static void test_horizon(void)
+{
+    float h0 = horizon_at(0.0f), h20 = horizon_at(20.0f);
+    CHECK(NEAR(h0, 0.0, 1e-4));
+    CHECK(NEAR(h20, tan(20.0 * M_PI / 180.0) / tan(30.0 * M_PI / 180.0), 1e-3) && NEAR(h20, 0.630, 1e-3));
+    if (!NEAR(h20, 0.630, 1e-3)) printf("  got %f\n", h20);
+}
+
+static void test_sky_grad(void)
+{
+    CHECK(NEAR(v3d_sky_grad(1.0f, 0.630f), 0.370, 1e-5));
+    CHECK(NEAR(v3d_sky_grad(0.5f, 0.0f), 0.5, 1e-6));
+    CHECK(v3d_sky_grad(-0.2f, 0.0f) == 0.0f);
+    CHECK(v3d_sky_grad(1.0f, -0.5f) == 1.0f);
+    CHECK(v3d_sky_grad(1.0f, 1.2f) == 0.0f);
+    CHECK(V3D_SKY_BAND == 1.0f);
 }
 
 /* ---- the clock, the environment, the fog -------------------------------- */
@@ -303,9 +393,15 @@ int main(int argc, char **argv)
     test_mix_noon();
     test_mix_half_hour();
     test_mix_wrap();
+    test_mix_tiny_negative();
     test_mix_weather();
     test_hour_level();
+    test_hour_city();
     g3s_close(&cache);
+    test_game_light();
+    test_weight();
+    test_horizon();
+    test_sky_grad();
     test_hour_run();
     test_env_parse();
     test_fog_blocks();
