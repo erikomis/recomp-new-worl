@@ -264,9 +264,33 @@ int g3sh_flash_pick(uint32_t addr, uint32_t tick0)
     return (int)((x >> 8) * 4u >> 24);                  /* the top two of its 24 bits' range: 0..3 */
 }
 
-int g3sh_flash_first(int phase, uint32_t tick, uint32_t tick0)
+void g3sh_seen_init(g3sh_seen_t *s)
 {
-    return phase == 0 && tick == tick0;
+    memset(s, 0, sizeof *s);
+}
+
+void g3sh_seen_note(g3sh_seen_t *s, uint32_t tick)
+{
+    if (s->n && s->t[(s->n - 1) % G3SH_SEEN] == tick) return;
+    s->t[s->n % G3SH_SEEN] = tick;
+    s->n++;
+}
+
+int g3sh_seen_has(const g3sh_seen_t *s, uint32_t tick)
+{
+    uint32_t i, n = s->n < G3SH_SEEN ? s->n : G3SH_SEEN;
+    for (i = 0; i < n; i++)
+        if (s->t[i] == tick) return 1;
+    return 0;
+}
+
+int g3sh_flash_first(int phase, uint32_t tick, uint32_t tick0, const g3sh_seen_t *seen)
+{
+    int k;
+    if (tick != tick0) return 0;
+    for (k = 1; k <= phase; k++)
+        if (g3sh_seen_has(seen, tick - (uint32_t)k)) return 0;
+    return 1;
 }
 
 int g3sh_flash_owner(const g3sh_ped_t *p, int n, const float flash[3], const float axis[3])

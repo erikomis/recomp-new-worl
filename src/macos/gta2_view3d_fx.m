@@ -64,9 +64,11 @@
  *    fading over G3SH_PUFF_LIFE; without the texture, no puff.
  *  - GTA2's muzzle flash (0xC6..0xC8, 3 ticks): followed by address like the
  *    shots; GTA III's gunflash1..4 (g3sh_flash_pick of the address and the
- *    life's first tick) is drawn only on that first tick and its first frame
- *    (g3sh_flash_first: a slot the full table took is reborn later, at
- *    0xC7 or 0xC8, and draws none), camera-facing, G3SH_FLASH_SIZE a side,
+ *    life's first tick) is drawn only on the life's first tick seen
+ *    (g3sh_flash_first: a slot the full table took from a live flash is
+ *    reborn later, after a drawn tick of the life, and draws none; a life
+ *    whose 0xC6 tick the draw missed draws on its first tick seen, late, so
+ *    never no flash), camera-facing, G3SH_FLASH_SIZE a side,
  *    added, and GTA2's own flash is hidden on all three ticks, so that never
  *    both show (Ruling S11). Its place: its shooter is the person drawn as a
  *    GTA III model this frame (gta2_view3d_fx_peds) nearest the point
@@ -169,6 +171,8 @@ static float g_electro_rgb[3];                       /* the electro gun's colour
 static int g_electro_n;                              /* ...over this many texels; 0 not measured */
 static uint32_t g_electro_seq, g_electro_said;       /* said once a measure */
 static g3sh_track_t g_track;                         /* the bullets and sparks followed by address (emptied with the pool) */
+static g3sh_seen_t g_seen;                           /* the world ticks drawn (noted at a tick's first sprite), for a flash's
+                                                        first tick (g3sh_flash_first); emptied with the pool */
 static uint32_t g_track_tick;                        /* the world tick the table was last aged at... */
 static int g_track_have;                             /* ...if it was since it was emptied */
 static g3sh_puffs_t g_puffs;                         /* the impact puffs (emptied with the pool) */
@@ -302,7 +306,7 @@ int gta2_view3d_fx_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t 
     if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
     if (reset || !g_have_t || level_t < g_now) {
         g3fx_init(&g_pool), g_now = g_prev = level_t, g_have_t = 1, g_replaced0 = 0;
-        g3sh_track_init(&g_track), g_track_have = 0, g_track_replaced0 = 0;
+        g3sh_track_init(&g_track), g_track_have = 0, g_track_replaced0 = 0, g3sh_seen_init(&g_seen);
         g3sh_puffs_init(&g_puffs), g_puffs_replaced0 = 0;
     }
     else g_prev = g_now, g_now = level_t;
@@ -434,7 +438,7 @@ static int spark(const v3d_fx_sprite_t *s, const g3sh_slot_t *tr, float side) {
 }
 
 /* GTA2's muzzle flash (phase: its frame in 0xC6..0xC8): followed by address (one particle for its 3 ticks), taken on
- * every tick so GTA2's own never shows; GTA III's gunflash drawn on the life's first tick and frame only
+ * every tick so GTA2's own never shows; GTA III's gunflash drawn on the life's first tick seen only
  * (g3sh_flash_first), centred at its owner's GTA III muzzle as drawn this frame (g3sh_flash_owner,
  * gta2_view3d_peds_muzzle), else standing on the particle's place of this frame (half its side up, as the game's card).
  * 1 taken; 0 the game's sprite (no gunflash textures). */
@@ -443,8 +447,8 @@ static int flash(const v3d_fx_sprite_t *s, int phase) {
     int born;
     const g3sh_slot_t *tr = g3sh_track_note(&g_track, s->addr, G3FX_FLASH, s->rel, s->pos, s->tick, &born);
     g_n_flash_lives += (uint64_t)born;
-    if (!g3sh_flash_first(phase, s->tick, tr->tick0)) return 1;   /* the 2nd and 3rd ticks (or a slot reborn there):
-                                                                     GTA2's flash hidden, none drawn */
+    if (!g3sh_flash_first(phase, s->tick, tr->tick0, &g_seen)) return 1;   /* the life's later ticks (or a slot reborn
+                                                                     there): GTA2's flash hidden, none drawn */
     fxq_t *q = q_add(s->d);
     if (!q) return 0;
     float dir[3];
@@ -465,8 +469,8 @@ static int flash(const v3d_fx_sprite_t *s, int phase) {
 
 int gta2_view3d_fx_sprite(const v3d_fx_sprite_t *s) {
     if (!g_on || g_built) return 0;
-    if (!g_track_have || s->tick != g_track_tick)    /* the first sprite of a new world tick: the table aged */
-        g3sh_track_age(&g_track, s->tick), g_track_tick = s->tick, g_track_have = 1;
+    if (!g_track_have || s->tick != g_track_tick)    /* the first sprite of a new world tick: the table aged, the tick noted */
+        g3sh_track_age(&g_track, s->tick), g_track_tick = s->tick, g_track_have = 1, g3sh_seen_note(&g_seen, s->tick);
     int phase = 0, len = 0, kind = s->bullet ? G3FX_BULLET : s->flame ? G3FX_PED_FLAME : g3fx_classify(s->rel, &phase, &len);
     if (kind == G3FX_NONE) { g_n_unknown += s->rel >= 0; return 0; }
     float t = len ? ((float)phase + 0.5f) / (float)len : 0, grow = 1, w = s->w, h = s->h;
@@ -710,7 +714,7 @@ void gta2_view3d_fx_end(id<MTLRenderCommandEncoder> e) {
                  (unsigned long long)g_n_peds_lost, V3D_FX_PEDS);
     fprintf(stderr, "[3d] fx: a frame over %llu frames: %.1f sprites drawn as GTA III's (smoke %.1f, fire %.1f, explosion %.1f, "
             "ring %.1f, flames %.1f, jets %.1f, electro pieces %.1f, bullets %.1f, sparks %.1f, flashes %.1f of %.1f flash lives: "
-            "%llu at a GTA III muzzle, %llu at the particle's place, of them %llu whose shooter held no GTA III weapon), %.1f "
+            "over the 5 s %llu at a GTA III muzzle, %llu at the particle's place, of them %llu whose shooter held no GTA III weapon), %.1f "
             "particles not recognized (the "
             "game's sprites), engine particles %.1f live (most %u), %u replaced (the pool full), %u shots followed replaced (the "
             "table full), impact puffs %.1f live (most %u), %u replaced (the pool full), %llu spark groups with no bullet%s%s%s%s\n",

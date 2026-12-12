@@ -59,9 +59,11 @@ the index's weapon lines. Without that file there are none. Each carries
 one fx point, "muzzle", where GTA2's 3D view puts the GTA III muzzle flash:
 data/weapon.dat's fire offset (columns L, M, N) of the line whose model id
 (column V) is the weapon's objs id, when the disc has the file and that
-offset is not (0, 0, 0) (re3 takes it in the right hand's frame, which the
-weapon's own frame is, at the identity); else the middle of the model box's
-face at the far end (from the origin, the hand) of its longest side.
+offset is not (0, 0, 0) (re3 takes it in the right hand's frame, the frame
+it attaches the weapon's atomic to: so it is a point of the weapon's model
+space, and the 3D view takes it through the weapon's drawn matrix); else
+the middle of the model box's face at the far end (from the origin, the
+hand) of its longest side.
 
 The derived models (tools/gta3_xbox/derived.txt, or --derived PATH; grammar
 in gta3_xbox/derive.py): a list of "<name> <source> <op> ..." lines applied in

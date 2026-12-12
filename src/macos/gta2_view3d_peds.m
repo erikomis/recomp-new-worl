@@ -84,7 +84,8 @@ const char *gta_menu_gta2_dir(char *buf, size_t n);               /* ...the ini'
 #define V3D_PED_YAW 0.0f
 /* The weapon in a hand: a fixed rotation after the hand matrix (W_ped * hand * V3D_WEAPON_FIX, 3 rows of 4). The
  * identity: re3 attaches a weapon at the hand's frame as it is (its RpAtomic's frame parented to the hand), until Task 5's
- * captures say otherwise. */
+ * captures say otherwise. The weapon's muzzle (weapon.dat's fire offset, in the weapon's model space = re3's hand frame)
+ * is taken through this same matrix (muzzle_note), so it follows any change here: apply no inverse to it. */
 #define V3D_WEAPON_FIX { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }
 #define FOOT_MIN 0.3f                                /* GTA III units: a foot offset outside these is not a standing ped */
 #define FOOT_MAX 2.0f
@@ -741,7 +742,7 @@ static void muzzle_note(uint32_t ped, const char *name, const float mw[12]) {
         g_n_nomuzzle++;
         if (!said++)
             fprintf(stderr, "[3d] peds: the weapon %s has no muzzle point (a cars cache converted before it; convert again): "
-                    "its flash stays at GTA2's place\n", name);
+                    "no GTA III flash at its muzzle\n", name);
         return;
     }
     if (g3sh_muzzle(mw, wm->muzzle, wm->bbox_min, wm->bbox_max, mz.pos, mz.dir) != 0) return;   /* a flat matrix: none */

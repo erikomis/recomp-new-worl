@@ -509,29 +509,67 @@ static void test_flash_dual_pistol(void)
     CHECK(flashes == 1 && bullets == 2);
 }
 
-/* A replaced live flash slot (the table full) is reborn on the life's 2nd tick with tick0 that tick: only the life's
- * first frame (phase 0) on its first tick draws the flash. */
+/* Which sighting draws GTA III's flash: a life's first tick (tick0), unless a tick of this life before it was drawn
+ * (tick - phase .. tick - 1 among the ticks the effects drew): a slot the full table took from a live flash is reborn
+ * later and draws no second flash, but a life whose 0xC6 tick the draw missed (a gap, Ruling S20) still draws once. */
 static void test_flash_first_guard(void)
 {
     static g3sh_track_t track;
+    static g3sh_seen_t seen;
     const float p[3] = { 3, 4, 1 };
     const g3sh_slot_t *s;
-    int born, i, ok = 1;
-    CHECK(g3sh_flash_first(0, 10, 10) == 1);
-    CHECK(g3sh_flash_first(0, 11, 10) == 0);        /* the life's later tick */
-    CHECK(g3sh_flash_first(1, 11, 11) == 0);        /* a slot reborn at 0xC7 */
-    CHECK(g3sh_flash_first(2, 12, 12) == 0);
+    int born, i, ok = 1, draws;
+    g3sh_seen_init(&seen);
+    CHECK(!g3sh_seen_has(&seen, 0) && !g3sh_seen_has(&seen, 10));
+    /* the rule alone */
+    CHECK(g3sh_flash_first(0, 10, 10, &seen) == 1);
+    CHECK(g3sh_flash_first(0, 11, 10, &seen) == 0);  /* the life's later tick */
+    CHECK(g3sh_flash_first(1, 11, 11, &seen) == 1);  /* first seen at 0xC7, tick 10 never drawn: drawn late */
+    CHECK(g3sh_flash_first(2, 12, 12, &seen) == 1);  /* ...or at 0xC8 */
+    g3sh_seen_note(&seen, 10);
+    CHECK(g3sh_seen_has(&seen, 10));
+    CHECK(g3sh_flash_first(1, 11, 11, &seen) == 0);  /* tick 10 drawn: the life was there and handled then */
+    CHECK(g3sh_flash_first(2, 12, 12, &seen) == 0);
+    g3sh_seen_init(&seen), g3sh_seen_note(&seen, 11);
+    CHECK(g3sh_flash_first(2, 12, 12, &seen) == 0);  /* drawn at 11 (0xC7), the slot reborn at 12: none again */
+    /* the ring keeps the last G3SH_SEEN ticks, a tick once */
+    g3sh_seen_init(&seen);
+    g3sh_seen_note(&seen, 20), g3sh_seen_note(&seen, 20), g3sh_seen_note(&seen, 21), g3sh_seen_note(&seen, 22);
+    CHECK(g3sh_seen_has(&seen, 20) && g3sh_seen_has(&seen, 21) && g3sh_seen_has(&seen, 22));
+    g3sh_seen_note(&seen, 23);
+    CHECK(!g3sh_seen_has(&seen, 20) && g3sh_seen_has(&seen, 23));
+
+    /* a replaced live slot, through the table: born at 0xC6 on tick 10 (drawn), pushed out by tick 11's others,
+     * reborn at 0xC7 with tick0 11: no second flash */
+    g3sh_seen_init(&seen);
     g3sh_track_init(&track);
+    g3sh_seen_note(&seen, 10);
     s = g3sh_track_note(&track, 0x2000, G3FX_FLASH, 0xC6, p, 10, &born);
-    CHECK(born && g3sh_flash_first(0, 10, s->tick0));
-    for (i = 0; i < G3SH_TRACK; i++) {               /* every slot taken by tick 11's others: the flash's goes */
+    CHECK(born && g3sh_flash_first(0, 10, s->tick0, &seen));
+    g3sh_seen_note(&seen, 11);
+    for (i = 0; i < G3SH_TRACK; i++) {
         s = g3sh_track_note(&track, 0x10000 + 0x40u * (uint32_t)i, G3FX_BULLET, -1, p, 11, &born);
         if (!born) ok = 0;
     }
     CHECK(ok && track.replaced >= 1);
     s = g3sh_track_note(&track, 0x2000, G3FX_FLASH, 0xC7, p, 11, &born);
     CHECK(born && s->tick0 == 11);                   /* reborn: its tick0 is now */
-    CHECK(g3sh_flash_first(1, 11, s->tick0) == 0);   /* ...but not its first frame: no second flash */
+    CHECK(g3sh_flash_first(1, 11, s->tick0, &seen) == 0);
+
+    /* a life first seen at 0xC7 after a gap (tick 10 not drawn): drawn on that tick (both its frames), not after */
+    g3sh_seen_init(&seen);
+    g3sh_track_init(&track);
+    g3sh_seen_note(&seen, 9);
+    draws = 0;
+    g3sh_seen_note(&seen, 11);
+    s = g3sh_track_note(&track, 0x3000, G3FX_FLASH, 0xC7, p, 11, &born);
+    draws += g3sh_flash_first(1, 11, s->tick0, &seen);
+    s = g3sh_track_note(&track, 0x3000, G3FX_FLASH, 0xC7, p, 11, &born);   /* the tick's second frame */
+    draws += g3sh_flash_first(1, 11, s->tick0, &seen);
+    g3sh_seen_note(&seen, 12);
+    s = g3sh_track_note(&track, 0x3000, G3FX_FLASH, 0xC8, p, 12, &born);
+    CHECK(!born && s->tick0 == 11 && g3sh_flash_first(2, 12, s->tick0, &seen) == 0);
+    CHECK(draws == 2);                               /* one life, one tick: every frame of it, as at 0xC6 */
 }
 
 /* The flash's owner: the ped nearest in xy to the point G3SH_FLASH_AHEAD behind the flash along its axis. */

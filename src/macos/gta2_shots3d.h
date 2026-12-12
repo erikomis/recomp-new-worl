@@ -164,10 +164,17 @@ void g3sh_puffs_step(g3sh_puffs_t *q, float now);
 int g3sh_flash_pick(uint32_t addr, uint32_t tick0);
 #define G3SH_FLASH_SIZE 0.25f       /* block: the side of its camera-facing quad, by eye */
 
-/* 1 when a flash sighting draws GTA III's flash: the life's first frame (phase 0, rel 0xC6) on its first tick (the
- * slot's tick0). A slot the full table took from a live flash is reborn at its 2nd or 3rd tick with tick0 that tick:
- * its phase, not tick0, tells it is no new life, so no second flash is drawn. */
-int g3sh_flash_first(int phase, uint32_t tick, uint32_t tick0);
+/* The world ticks the effects drew (a sprite of theirs seen on it): a ring of the last G3SH_SEEN, a tick noted once. */
+#define G3SH_SEEN 3
+typedef struct { uint32_t t[G3SH_SEEN]; uint32_t n; } g3sh_seen_t;   /* t[(n - 1) % G3SH_SEEN] the last; n noted since init */
+void g3sh_seen_init(g3sh_seen_t *s);                /* none; also the effects' reset */
+void g3sh_seen_note(g3sh_seen_t *s, uint32_t tick); /* the same tick as the last again changes nothing */
+int g3sh_seen_has(const g3sh_seen_t *s, uint32_t tick);
+/* 1 when a flash sighting draws GTA III's flash: on its life's first tick seen (tick == the slot's tick0), unless one of
+ * the life's earlier ticks (tick - phase .. tick - 1; phase its frame in 0xC6..0xC8, 0..2) was drawn: the life was
+ * there and handled then, and this is a slot the full table took from it, reborn. So a replaced live flash draws no
+ * second flash, and a life whose 0xC6 tick the draw missed (a gap of ticks, Ruling S20) still draws once, late. */
+int g3sh_flash_first(int phase, uint32_t tick, uint32_t tick0, const g3sh_seen_t *seen);
 
 /* The flash's owner (shots-findings 1: the flash stands G3SH_FLASH_AHEAD in front of its shooter along the sprite's
  * axis, 177 of 177 lives): the people drawn as GTA III models this frame, by their ped and place (blocks). */
@@ -182,7 +189,9 @@ int g3sh_flash_owner(const g3sh_ped_t *p, int n, const float flash[3], const flo
  * W_ped * hand * V3D_WEAPON_FIX), muzzle its "muzzle" point (model space), lo..hi its box. pos = m * muzzle; dir the
  * box's longest side (the first on a tie) toward its far end (the end farther from the origin, the hand; the positive
  * one on a tie: the converter's rule) through m's rotation, unit. 0, or -1 when that axis has no length in the world
- * (pos is still set, dir left as it was). */
+ * (pos is still set, dir left as it was). The muzzle is taken through the drawn m, so it follows the drawn barrel
+ * whatever V3D_WEAPON_FIX is (no inverse). dir is the box's, not the fire offset's: they differ for the rocket launcher
+ * (box long in z, offset along x); nothing draws with it yet. */
 int g3sh_muzzle(const float m[12], const float muzzle[3], const float lo[3], const float hi[3], float pos[3], float dir[3]);
 
 /* ---- the textures ------------------------------------------------------- */
