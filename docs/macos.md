@@ -1639,6 +1639,25 @@ phones, the traffic light, the pickups) GTA III models.
     its 2dfx light lands on the head (the night work's). The tile stays only
     when the model is missing or has no head, or the head alone would go
     through a drawn face (none on the three maps).
+  - *Lamps on solid blocks (the owner's "Embaixo da viga", 2026-12-12).* A
+    lamp tile painted on a block that is not a floating lid (it has drawn
+    sides, a slope or a ground type: bil's beams over the street, ste's sign
+    panels, the top block of GTA2's own pole column) always hangs its head,
+    never standing, one per tile or the `heads` line's two, turned and
+    placed in xy as above. The head's top goes at the block's underside:
+    under the beam or block (its bottom) when the level under it is air or a
+    lidless block of no ground type and the head crosses no drawn face
+    there, lighting the street like GTA III's gantry lights; under its lid
+    for an open lid (no side), for GTA2's pole column's own top block and
+    under an open slope's lowest point over the head (ste 96's sign panels);
+    and under its own top when nothing can be under it and GTA2 draws the
+    block see-through (no ground type, every side a flat picture or its
+    reverse). Every one of these lamp tiles is a flat picture on transparent
+    texels, and the blocks under them have no lid of their own, so the
+    painted lamp is hidden and the block's plain top draws nothing; its
+    sides stay. Its light is the road's under the head (the ground's lid
+    level, as the hung traffic heads), not the tile's. It is a hung head as
+    above in every other way, its 2dfx light included.
   - *Trees (stage 2).* One GTA III broadleaf tree (`veg_tree1`, `veg_treea3`,
     `veg_treenew08`, `veg_treenew16`) per GTA2 crown, its trunk on the
     crown's centre; the crown's canopy lids and the spire GTA2 builds over
@@ -1725,10 +1744,8 @@ phones, the traffic light, the pickups) GTA III models.
 
     The reasons a lamp does not stand are unchanged (the table above); no
     floating lamp tile is left on any map. The lamp tiles that are not
-    floating lids (painted on a block that has side faces, a slope or a
-    ground type: bil's beams over the street, slopes, kerbs) were never
-    placed, before or now, and stay GTA2's: wil 58, ste 25, bil 368, listed
-    in `work/o11/nonfloat-*.txt`. Heads: `lamppost1` 39 of its 132 indices,
+    floating lids (wil 58, ste 25, bil 368, listed in
+    `work/o11/nonfloat-*.txt`) are Task 12's, below. Heads: `lamppost1` 39 of its 132 indices,
     the top 0.036 block over its light; `doublestreetlght1` 84 of 195, 0.022;
     `streetlamp2` 174 of 246, 0.053 (its post below 4.8 units left out, a
     stub at the crossbar kept). A head reaches 0.08 block from its light
@@ -1757,6 +1774,58 @@ phones, the traffic light, the pickups) GTA III models.
     cost of the hung heads is shown (GPU means 1.52 against 1.70 ms).
     `leaks` at 75 s of a bil run: 418 leaks / 19968 bytes, none in the game
     or the 3D view (earlier readings 418-419).
+  - *Lamps on solid blocks* (Task 12, `work/o12/`): the placement line adds
+    `lamp tiles not floating %u: hung under their block %u, under their top
+    %u (%u heads); kept: no room %u, opaque lid %u, no model %u, pool full
+    %u; heads too high for a light pool %u`. The census on the three maps:
+
+    | City | lamp tiles | under the block | under the top | heads | kept | heads too high for a pool (all hung) |
+    |---|---|---|---|---|---|---|
+    | wil | 58 | 11 | 47 | 58 | 0 | 197 (13 of Task 12's) |
+    | ste | 25 | 0 | 25 | 47 | 0 | 446 (36) |
+    | bil | 368 | 274 | 94 | 682 | 0 | 504 (32) |
+
+    By tile: wil 203 9 under the block (opaque-sided blocks and four field
+    blocks with air under them), 13 under an open lid, 8 under their top;
+    wil 737 2, 3 and 8; wil 750 9 on GTA2's pole column's top block, 2 under
+    an open slope, 4 under their top; ste 96 22 sign panels (two heads under
+    each, the head's top 0.145 over the panel's block); ste 98 3 pole tops;
+    bil 576 274 under the 591 beams (548 heads, two a cell), 8 pole tops, 32
+    under their top; bil 578 16 open lids, 37 pole tops; bil 895 1 under its
+    top. 53 lamps (wil 20, bil 33) have no room under their block (it stands
+    on the ground, or on a block with a lid) and hang under its own top
+    inside the see-through block; `work/o12/noroom53.txt` lists them by
+    place. Task 11's counts are unchanged; no lamp tile is left on any map
+    (floating or not). The lights are the road's: level 0 for all but 18
+    (ste 2, bil 16 at level 1). Placement 3.8-4.9 ms offline, 7.1-13.3 ms in
+    the game with the scan of every block for these tiles.
+    In the game (`work/o12/`, with `INDEX.txt`) bil's placement line matches
+    the census (`lamp tiles not floating 368: hung under their block 274,
+    under their top 94 (682 heads)`, `heads too high for a light pool 504`),
+    and so does wil's (58: 11, 47, 58 heads; 197). On Task 11's girder route
+    under bil's 591 beams at (49-54, 117-122, 3) a frame drew 134-149 hung
+    heads against 43 before; before/after on the same tick: the flat cards
+    seen edge-on over the beam are gone and a row of GTA III cobra heads
+    hangs under it, two a cell, the beam's sides kept
+    (`png/beam-00500-street-x3.png`, `beam-00560-x2.png`). The same route with
+    `props3d=tiles` is pixel-identical before and after (6 ticks). At night
+    (the sky at gta3, a fixed 23:00) each head on the beam has its corona and
+    its pool of light on the road (`png/beam-00500-day-night-x2.png`); the
+    5 s line hands 134-149 hung heads a frame to the night's lamps. The other
+    places (the beam at (23-25, 32, 4), bil 576 under its top at (125, 3,
+    2), ste 96's sign panels at (59, 23, 5), wil 750's pole top at (56, 18,
+    5), and Task 11's ste 96 on a pole column and wil 750 on a median) are
+    out of the scripted routes' reach (the wil route is blocked in a yard,
+    as Task 11's was) and are shown in the offline views (`work/o12/ortho/`,
+    before/after, over the same placement code): every yellow lamp tile
+    replaced by its heads under the beam, the panel, the lid or the top,
+    GTA2's pole columns kept. `--fps 120`, bil at 1080p, gta3 against tiles,
+    two alternating runs: means 120.1 and 120.0 against 119.9 and 120.0, no
+    window under 119.8; GPU 1.60 and 1.81 ms a flip against 1.43 and 1.65:
+    the gap between the modes' means (0.17 ms) is within each mode's own
+    spread between runs (0.21, 0.22; Task 11 measured up to 1 ms). No cost
+    is shown. `leaks` at 75 s of a bil run: 419 / 20048 bytes, none in the
+    game or the 3D view (Task 11's readings 418-419).
   - *Two defects found in the captures and fixed.* (1) Bil's three
     `doublestreetlght1` at (75.66, 121.5-123.5) stood on the lower deck of
     the railway's lattice girder, inside it, their arms out through the
@@ -1898,9 +1967,14 @@ phones, the traffic light, the pickups) GTA III models.
     arm, no pole and no shadow at GTA2's place, GTA2's flat pole kept: a
     head hangs from nothing of GTA III's. Their light at night is the night
     work's.
-  - The lamp tiles painted on a block with side faces, a slope or a ground
-    type (not floating lids: wil 58, ste 25, bil 368, most of them bil 576
-    on beams over the street) are not placed and stay GTA2 tiles.
+  - The lamp tiles on beams and solid blocks hang under the beam or under
+    the block's top: 53 of them hang inside a see-through block standing on
+    the ground (`work/o12/noroom53.txt`), the owner's to look at.
+  - The night's (the sky's) limit: a hung head whose light is more than two
+    levels over the ground at its point gets a corona and no pool of light
+    (`v3d_shadow_mesh` looks two levels down): wil 197, ste 446, bil 504 of
+    the hung heads, Task 11's and Task 12's (the log's "heads too high for a
+    light pool").
   - The traffic light: in bil 6 of the 10 met have no pole within reach and
     are GTA III's heads hung with no pole, seen from a distance only; a
     fitted one's blob shadow is the box of pole and arm, a strip under the

@@ -27,6 +27,14 @@
 # counts both: why a lamp does not stand, and how many heads hang. Its tile stays only when the model is missing, has
 # no head, or its head alone would go through a wall.
 #
+# A lamp tile on a solid block (a beam, a gantry, a pole column's top: a block with drawn sides, a slope or a ground
+# type, which is no floating lid) always hangs (the owner's "Embaixo da viga", 2026-12-12): its head (or its `heads`
+# two) under the block, the head's top at the block's bottom, lighting the street; under its top instead when nothing
+# can be under it (an open lid or slope, GTA2's pole column's own top block, or a see-through block standing on the
+# ground). Its flat lamp tile is hidden: the block's plain top draws nothing, its sides stay. Its light is the road's
+# under the head. The log counts them apart ("lamp tiles not floating"); a tile stays only for no room and an opaque
+# block, a lamp tile that is not flat, a missing model, or a full pool (none on the three maps).
+#
 # Trees: a `patch` is a 4-connected spread of the canopy tile at one level. The canopy picture is a quarter crown
 # centred on the tile's bottom-right corner (u 1, v 1); the face's flip and rotation take it to a corner of the block.
 # Every block corner that 2 or more of the patch's tiles have as their crown's centre is one GTA2 tree, and gets one
@@ -48,19 +56,24 @@
 # GTA2's does. lamppost3's longer arm (0.48) would put its pole inside the wall; doublestreetlght1 (0.55) is refused
 # as no ground (its base lands in the building). The pole point is nudged 0.05 off the wall into the lamp's own
 # cell. No GTA2 pole to hide. The 4 pairs that cannot stand (3 too high, 1 over the road) hang lamppost1's head.
+# The 30 on solid blocks (Task 12) hang one head each: 9 under their block (opaque-sided blocks and 4 field blocks with
+# air under them), 13 under an open lid (slope code 63), 8 under their own top (see-through, on the ground).
 tile wil 203 pair lamppost1 lamp at 0.82 0.30 pole 0.90 0.05
 
 # 737: a wide fixture with four bulbs in a row, hanging from a bar along a building wall (0.30 off the wall, 1-2
 # blocks up). streetlamp2, two globes on a crossbar, turned a quarter so its globes run along the wall like the
 # bulbs; its post stands under the fixture on the pavement. No GTA2 pole to hide. The 7 tall ones (4 blocks up, too
 # high to stand) hang streetlamp2's crossbar and two globes, the four-bulb bar matched here (Ruling AG): the one lamp
-# that hangs neither doublestreetlght1's nor lamppost1's head.
+# that hangs neither doublestreetlght1's nor lamppost1's head. The 13 on solid blocks (Task 12) hang the crossbar under
+# their block (2), under an open lid (3) or under their own top (8: 7 on the ground, 1 on a block with a lid).
 tile wil 737 one streetlamp2 lamp at 0.49 0.30 pole 0.49 0.05 yaw 90
 
 # 750: a cobra head on a straight arm from a pole column (flat side 757, on a median) half a block past the bottom
 # edge. doublestreetlght1, a straight arm to a cobra head, its pole in GTA2's pole column. None stands (most are 4
 # blocks up): all 199 hang the cobra head alone at their place, GTA2's pole column kept (173 too high, 21 with no
-# ground at the foot, 3 through a wall, 1 road, 1 solid).
+# ground at the foot, 3 through a wall, 1 road, 1 solid). The 15 on solid blocks (Task 12) hang the cobra head under
+# their lid: 9 on GTA2's pole column's own top block (its sides 757), 2 under an open slope (code 2), 4 under their own
+# top (see-through, on the ground).
 tile wil 750 one doublestreetlght1 lamp at 0.49 0.62 pole 0.49 1.50 below 757
 
 # 856: the canopy, a bare-branched broadleaf crown seen from above, a quarter per tile (its centre on the tile's
@@ -83,13 +96,15 @@ tile wil 856 patch veg_tree1,veg_treea3,veg_treenew08,veg_treenew16 trunk
 # (lamppost2, the GTA III double lamp, has its pole under the heads: on the road there). One head for two when it
 # stands. Most cannot stand: from gantries over the road (road) or 3 blocks up (height, light 1.91). All 417 of those
 # hang two cobra heads each, on the crossbar's two heads (`heads`), GTA2's pole kept (208 road, 192 height, 9 no
-# ground, 4 solid, 4 through a wall).
+# ground, 4 solid, 4 through a wall). The 22 on sign panels (Task 12: open slopes, codes 41-43, rising away from
+# their crossbar) hang their two heads under the panel, the head's top at the panel's lowest height over it: 44 heads.
 tile ste 96 one doublestreetlght1 lamp at 0.50 0.79 pole 0.50 1.50 below 97 heads 0.30 0.79 0.70 0.79
 
 # 98: a cobra head on a long straight arm from a pole column (flat side 97) half a block past the left edge.
 # doublestreetlght1, the straight arm and cobra head; its arm is shorter than GTA2's (0.55 of 1.09), so its pole
 # lands in the lamp's own cell, over the road for 16 of ste's 17 98s: refused as road (the last by height). All 17
-# hang the cobra head alone, pointing from GTA2's pole column over the road.
+# hang the cobra head alone, pointing from GTA2's pole column over the road. The 3 on GTA2's pole column's own top block
+# (Task 12, its sides 97) hang the cobra head under their lid.
 tile ste 98 one doublestreetlght1 lamp at 0.59 0.49 pole -0.50 0.50 below 97
 
 # 526: the canopy, the same picture as wil 856 (the same trees). ste's parks and fields have the most: 1449 tiles.
@@ -98,16 +113,21 @@ tile ste 526 patch veg_tree1,veg_treea3,veg_treenew08,veg_treenew16 trunk
 # ---- bil ----------------------------------------------------------------------------------------------------------
 
 # 576: the same picture as ste 96, the pole's flat side is 577. Most hang 4-5 blocks up, too high to stand: all 208
-# that cannot stand hang two heads each, as ste 96 (176 height, 20 no ground, 11 through a wall, 1 solid).
+# that cannot stand hang two heads each, as ste 96 (176 height, 20 no ground, 11 through a wall, 1 solid). The 314 on
+# beams and blocks (Task 12) hang two heads each, 628: 274 under the beam (the beams of side 591 over the road, every
+# cell a lamp), at the crossbar's two points of every cell; 8 under their lid on GTA2's pole column's own top block (its
+# sides 577); 32 under their own top (see-through blocks of side 21 or 843, on the ground).
 tile bil 576 one doublestreetlght1 lamp at 0.50 0.79 pole 0.50 1.50 below 577 heads 0.30 0.79 0.70 0.79
 
 # 578: the same picture as ste 98, pole 577. As there, the base lands in the lamp's own cell, over the road for 54
-# of the 64: refused as road. The 55 that cannot stand (54 road, 1 height) hang the cobra head alone.
+# of the 64: refused as road. The 55 that cannot stand (54 road, 1 height) hang the cobra head alone. The 53 on solid
+# blocks (Task 12) hang it under their lid: 16 open lids (slope code 63), 37 on GTA2's pole column's own top block.
 tile bil 578 one doublestreetlght1 lamp at 0.59 0.49 pole -0.50 0.50 below 577
 
 # 895: a lamp head on a diagonal bracket from a building wall at the left edge (head at the top left, 0.30 from the
 # bracket's end). A wall lamp like wil 203: lamppost1, its pole against the wall. The pole point is nudged 0.05
-# along the bracket off the wall. The 71 high ones (3-5 blocks) are too high to stand and hang lamppost1's head.
+# along the bracket off the wall. The 71 high ones (3-5 blocks) are too high to stand and hang lamppost1's head. The
+# one on a solid block (Task 12, at (57, 68, 5)) hangs it under its own top (see-through, on the ground).
 tile bil 895 one lamppost1 lamp at 0.22 0.06 pole 0.04 0.23
 
 # 219: the canopy, the same picture as wil 856 (the same trees).

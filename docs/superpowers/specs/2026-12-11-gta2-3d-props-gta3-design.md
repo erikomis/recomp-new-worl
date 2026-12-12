@@ -13,6 +13,8 @@ Em 11 de dezembro de 2026 o dono acrescentou à etapa 3 as armas, os power-ups, 
 
 Em 12 de dezembro de 2026, depois da revisão final, o dono escolheu "3D pendurado" para os postes que ainda ficavam como ladrilhos 2D (os altos e os pendurados que o encaixe recusa): a cabeça do poste do GTA III (`lamppost1`, `doublestreetlght1` ou, nos 7 postes altos de wil 737, `streetlamp2`) fica pendurada no lugar exato do poste do GTA 2, sem poste novo, e o poste do próprio GTA 2 continua como está. Em ste 96 e bil 576 penduram-se duas cabeças, como no ladrilho. Plano: tarefa 11.
 
+Em 12 de dezembro de 2026, depois da revisão da tarefa 11, o dono escolheu "Embaixo da viga" para os 451 ladrilhos de poste que ainda ficavam 2D por estarem pintados num bloco sólido ou numa viga (wil 58, ste 25, bil 368; 314 deles são bil 576 nas vigas sobre a rua): a cabeça do GTA III fica pendurada embaixo da viga ou do bloco e ilumina a rua, como as luzes de pórtico do GTA III, e o poste pintado no alto do bloco vira o alto liso do bloco, sem tampa, de modo que nenhum poste 2D fica. Onde não cabe nada embaixo (uma tampa ou rampa aberta, o alto da própria coluna do poste do GTA 2, um bloco transparente sobre o chão) a cabeça fica embaixo do alto do bloco. Plano: tarefa 12.
+
 ## Intenção
 
 No 3D do GTA 2, carros e pessoas já são desenhados com os modelos do GTA III de Xbox do dono:

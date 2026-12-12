@@ -51,6 +51,22 @@
  * no head triangle (keep_nohead), its head alone would go through a drawn
  * face by more than G3O_THROUGH (keep_wall), or the pool is full (full).
  *
+ * Lamps on solid blocks (the owner's "Embaixo da viga", 2026-12-12, Task 12). A
+ * lamp rule's lid on a block that is not a floating lid (it has drawn sides, a
+ * slope or a ground type: GTA2's beams, gantries and pole tops) hangs its heads
+ * too, never standing, one per tile or a `heads` line's two, turned and put in
+ * xy as a Task 11 head. The head's top goes at the block's underside: under
+ * the block (z) when the level under it is air or a lidless block of ground
+ * type 0 and the head crosses no drawn face there; under its lid (z + 1) for an
+ * open lid (no side, ground type 0) and for GTA2's pole column's top block
+ * (every drawn side a `below` tile); under an open slope's lowest height over
+ * the head; and under its own top (z + 1) for a block with no room under it
+ * that GTA2 draws see-through (ground type 0, every drawn side flat or the
+ * reverse of a flat one). Its lid, flat and transparent outside the lamp, is
+ * hidden: the block's plain top is no lid. Its light is the road's under the
+ * head. Kept as a tile, counted: no room and not see-through, a lamp lid that
+ * is not flat, no model or head, or a full pool.
+ *
  * Trees (decision of the owner, 2026-12-11, replacing the fixed 2x2 grid).
  * A patch is the 4-connected tiles of one patch rule at one level. The
  * canopy picture is a quarter crown centred on the tile's bottom-right
@@ -177,8 +193,9 @@ typedef struct {
     int atomic;                     /* the whole atomic's index */
     float m[12];                    /* model to world, 3 x 4 row-major */
     uint16_t chunk, chunk2;         /* the 16x16 chunks (cy * 16 + cx) of the first and the second tile of the group; equal when alone */
-    uint8_t hung;                   /* 1: a hung lamp's head, its head triangles alone drawn (g3o_head_tris) */
-    uint8_t light;                  /* a hung head's light level (0..3): its lamp tile's, bits 10-11 of the hidden lid word */
+    uint8_t hung;                   /* 1: a hung lamp's head (Task 11's or Task 12's), its head triangles alone drawn (g3o_head_tris) */
+    uint8_t light;                  /* a hung head's light level (0..3): Task 11's, its lamp tile's (bits 10-11 of the hidden lid
+                                     * word); Task 12's, the road's under it (the ground's lid word under its head point) */
 } g3o_inst_t;
 
 typedef struct {
@@ -202,6 +219,15 @@ typedef struct {
      * standing, hung, nomodel, keep_nohead, keep_wall or full. */
     uint32_t placed, road, solid, offmap, noground, height, nomodel, reach, wall, patch_partial, patch_stray, full, pole_kept;
     uint32_t hung, hung_heads, hung_nocol, keep_nohead, keep_wall;
+    /* Task 12, the lamp tiles on solid blocks (a lamp rule's lid that floating_word refuses), none of them in the counts
+     * above: nf such tiles; nf_under hung under their block, nf_top under their top (an open lid, an open slope, a pole
+     * column's top block, or a see-through block with no room under it), nf_heads their instances; kept as tiles:
+     * nf_noroom (no room under the block and not see-through, or the head would go through a drawn face there),
+     * nf_opaque (the lamp lid has no flat bit), nf_nomodel (no model, no lights or no head triangle), nf_full (the pool).
+     * nf = nf_under + nf_top + nf_noroom + nf_opaque + nf_nomodel + nf_full; n = placed + hung_heads + nf_heads.
+     * nf_deep: the hung heads, Task 11's and Task 12's, whose light finds no ground within v3d_ground_z's reach (two
+     * levels) under it, where the night's light pool (v3d_shadow_mesh) is not laid: a corona and no pool. */
+    uint32_t nf, nf_under, nf_top, nf_heads, nf_noroom, nf_opaque, nf_nomodel, nf_full, nf_deep;
     uint8_t *skip;                  /* [256*256*8]: bit V3D_* kind of the block (x, y, z) is hidden */
     uint8_t *state;                 /* scratch of g3o_place_map */
     uint32_t *queue;                /* scratch of g3o_place_map */
@@ -223,7 +249,9 @@ void g3o_place_free(g3o_place_t *p);                /* safe twice */
  * centre); a lamp whose model would go through a drawn face is refused
  * (wall, G3O_THROUGH). A lamp that does not stand, and a lamp lid whose
  * column has no ground, hangs its head (hung, above) unless its model has no
- * head, its head would go through a drawn face or the pool is full. */
+ * head, its head would go through a drawn face or the pool is full. Then a
+ * lamp rule's lid on a block that is not a floating lid hangs its heads
+ * (Task 12, nf above, the header's "Lamps on solid blocks"). */
 int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, const char *style, const g3o_cache_t *c);
 /* The callback of v3d_chunk_faces_skip: p is the g3o_place_t. */
 int g3o_skip(void *p, int x, int y, int z, int kind);

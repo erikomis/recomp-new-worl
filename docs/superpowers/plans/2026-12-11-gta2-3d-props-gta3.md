@@ -104,7 +104,7 @@ The file is `config/gta2-gta3-props.txt`, with `#` comments.
   - `<style>` is `wil`, `ste` or `bil`.
   - `at` and `pole` are the lamp point and the pole point, in the tile's own space (0..1, before the face's flip and rotation). They are required for `lamp`.
   - A list of models is picked stably by a hash of the group's first cell.
-  - `heads` (Task 11, added 2026-12-12) gives the one or two points, in the same tile space, where a lamp the fit refuses hangs its GTA III head with no pole (ste 96 and bil 576 hang two). Without it the head hangs at `at`, or for a `pair`/`patch` at the mean of the group's tiles. It is for `lamp` lines only, and two points only on a `one` line.
+  - `heads` (Task 11, added 2026-12-12) gives the one or two points, in the same tile space, where a lamp the fit refuses hangs its GTA III head with no pole (ste 96 and bil 576 hang two). Without it the head hangs at `at`, or for a `pair` at the mean of the group's tiles. It is for `lamp` lines only, and two points only on a `one` line.
 - **Object lines:** `object <gta2model> <gta3model> <whole|damaged|falling|lying|hide|signal> [yaw <deg>]` (Ruling AB, added in Task 9)
   - `yaw` turns the model about its vertical before the pose's tilt, from its +X toward its +Y, -360..360. `hide` and `signal` take no yaw. A line has 4 tokens, or 6 with `yaw <deg>`.
   - `signal` is the traffic light's housing (kind 170). It is placed by `g3o_signal_fit` on the live map, not by `g3o_object_matrix`. Its lamp bar (kind 255) has no line: its frame lights the model's matching lamp (Ruling AA).

@@ -1787,7 +1787,12 @@ static const char *const HANG_TABLE =
     "tile wil 740 one headlamp lamp at 0.80 0.30 pole 0.40 0.90 heads 0.30 0.79 0.70 0.79\n"
     "tile wil 741 one testlamp lamp at 0.80 0.30 pole 0.40 0.90\n"                        /* no head */
     "tile wil 742 one widehead lamp at 0.00 0.50 pole 1.00 0.50\n"                        /* its head on the west edge */
-    "tile wil 743 one nonesuch lamp at 0.80 0.30 pole 0.40 0.90\n";
+    "tile wil 743 one nonesuch lamp at 0.80 0.30 pole 0.40 0.90\n"
+    "tile wil 744 one widehead lamp at 0.05 0.50 pole -0.50 0.50\n"                       /* its origin across x 12 from its head */
+    "tile wil 600 one headlamp lamp at 0.5 0.79 pole 0.5 1.5 below 601\n"                 /* Task 12: the lamps on solid blocks */
+    "tile wil 610 one headlamp lamp at 0.5 0.79 pole 0.5 1.5 below 601 heads 0.30 0.79 0.70 0.79\n"
+    "tile wil 620 one testlamp lamp at 0.5 0.79 pole 0.5 1.5 below 601\n"
+    "tile wil 621 one nonesuch lamp at 0.5 0.79 pole 0.5 1.5 below 601\n";
 
 static void hang_init(void)
 {
@@ -1842,65 +1847,64 @@ static void check_hung_one(const g3o_place_t *p, int n, uint32_t reason, int x, 
     }
 }
 
+/* The maps of test_place_hang_reasons, one a refusal of the fit (k 0..HANG_REASONS - 1): the lamp's place (x, y, z),
+ * its lid word and its at point. */
+#define HANG_REASONS 7
+static void reason_map(int k, int *x, int *y, int *z, unsigned *word, float at[2])
+{
+    int col[4];
+    const unsigned W750 = 750u | LIGHT2;
+    plate_init();
+    *x = 10, *y = 10, *z = 1, *word = W750, at[0] = 0.50f, at[1] = 0.80f;
+    switch (k) {
+    case 0:                                                 /* road under the foot (750's pole is in the column south of the lamp) */
+        col[0] = ROAD, column(10, 11, 1, col);
+        break;
+    case 1:                                                 /* a solid block between the ground and the lid at the foot */
+        *z = 2;
+        col[0] = FIELD, col[1] = 0, col[2] = FIELD, column(10, 11, 3, col);
+        break;
+    case 2:                                                 /* off the map */
+        *y = 255;
+        break;
+    case 3:                                                 /* no ground at the foot */
+        column(10, 11, 0, col);
+        break;
+    case 4:                                                 /* height: three levels up */
+        *z = 3, *word = 737u | LIGHT2, at[0] = 0.80f, at[1] = 0.30f;
+        break;
+    case 5:                                                 /* reach: Q 1.12 blocks from P */
+        *word = 761u | LIGHT2, at[0] = 0.50f, at[1] = 0.50f;
+        break;
+    default:                                                /* a wall the standing model's arm goes through (the pole */
+        *z = 2;                                             /* column's top side, on y 11, at the arm's level 2) while its */
+        col[0] = FIELD, col[1] = 0, col[2] = blk(0, 0, 5, 0, 0, 0), column(10, 11, 3, col);   /* head, 0.16 block short of y 11, stays clear */
+        break;
+    }
+    float_at(*x, *y, *z, *word);
+}
+
 /* Every refusal of the fit hangs the head: its counter 1, nothing standing, the lamp's lid alone hidden, the instance's
  * light the lid's own (level 2 here). */
 static void test_place_hang_reasons(void)
 {
-    g3o_place_t p;
-    int n, col[4];
-    const unsigned W750 = 750u | LIGHT2;
-    /* road under the foot (750's pole is in the column south of the lamp) */
-    plate_init();
-    float_at(10, 10, 1, W750);
-    col[0] = ROAD, column(10, 11, 1, col);
-    n = hang_place(&p, 16);
-    check_hung_one(&p, n, p.road, 10, 10, 1, W750, 0.50f, 0.80f);
-    g3o_place_free(&p);
-    /* a solid block between the ground and the lid at the foot */
-    plate_init();
-    float_at(10, 10, 2, W750);
-    col[0] = FIELD, col[1] = 0, col[2] = FIELD, column(10, 11, 3, col);
-    n = hang_place(&p, 16);
-    check_hung_one(&p, n, p.solid, 10, 10, 2, W750, 0.50f, 0.80f);
-    g3o_place_free(&p);
-    /* off the map */
-    plate_init();
-    float_at(10, 255, 1, W750);
-    n = hang_place(&p, 16);
-    check_hung_one(&p, n, p.offmap, 10, 255, 1, W750, 0.50f, 0.80f);
-    g3o_place_free(&p);
-    /* no ground at the foot */
-    plate_init();
-    float_at(10, 10, 1, W750);
-    column(10, 11, 0, col);
-    n = hang_place(&p, 16);
-    check_hung_one(&p, n, p.noground, 10, 10, 1, W750, 0.50f, 0.80f);
-    g3o_place_free(&p);
-    /* height: three levels up; the light 0.05664 under the lid's surface, 4 */
-    plate_init();
-    float_at(10, 10, 3, 737u | LIGHT2);
-    n = hang_place(&p, 16);
-    check_hung_one(&p, n, p.height, 10, 10, 3, 737u | LIGHT2, 0.80f, 0.30f);
-    if (p.n == 1) {
-        float l[3], t[3];
-        hung_points(&p.inst[0], l, t);
-        CHECK(NEAR(l[2], 3.94336f) && NEAR(t[2], 4.0f));
+    for (int k = 0; k < HANG_REASONS; k++) {
+        g3o_place_t p;
+        int n, x, y, z;
+        unsigned word;
+        float at[2];
+        reason_map(k, &x, &y, &z, &word, at);
+        n = hang_place(&p, 16);
+        uint32_t reason = k == 0 ? p.road : k == 1 ? p.solid : k == 2 ? p.offmap : k == 3 ? p.noground : k == 4 ? p.height
+                        : k == 5 ? p.reach : p.wall;
+        check_hung_one(&p, n, reason, x, y, z, word, at[0], at[1]);
+        if (k == 4 && p.n == 1) {                           /* the light 0.05664 under the lid's surface, 4 */
+            float l[3], t[3];
+            hung_points(&p.inst[0], l, t);
+            CHECK(NEAR(l[2], 3.94336f) && NEAR(t[2], 4.0f));
+        }
+        g3o_place_free(&p);
     }
-    g3o_place_free(&p);
-    /* reach: Q 1.12 blocks from P */
-    plate_init();
-    float_at(10, 10, 1, 761u | LIGHT2);
-    n = hang_place(&p, 16);
-    check_hung_one(&p, n, p.reach, 10, 10, 1, 761u | LIGHT2, 0.50f, 0.50f);
-    g3o_place_free(&p);
-    /* a wall the standing model's arm goes through (the pole column's top side, on y 11, at the arm's level 2) while
-     * its head, 0.16 block short of y 11, stays clear */
-    plate_init();
-    float_at(10, 10, 2, W750);
-    col[0] = FIELD, col[1] = 0, col[2] = blk(0, 0, 5, 0, 0, 0), column(10, 11, 3, col);
-    n = hang_place(&p, 16);
-    check_hung_one(&p, n, p.wall, 10, 10, 2, W750, 0.50f, 0.80f);
-    g3o_place_free(&p);
 }
 
 /* The hung head turns as the standing lamp does: the same turn at level 3 (height) as at level 1 (standing), for every
@@ -2100,6 +2104,267 @@ static void test_place_hang_standing_same(void)
           && a.keep_wall == 1 && a.full == 1);
     CHECK(6 == a.placed + a.hung + a.nomodel + a.keep_nohead + a.keep_wall + a.full && a.n == a.placed + a.hung_heads);
     g3o_place_free(&a);
+}
+
+/* Minor 3 of Task 11's review: a hung head's "past" side of a face is its light's, not its model's origin. widehead
+ * (a head 0.2 block long) on wil 744 three up: its light at x 12.05, its origin 0.3776 west of it across the wall at
+ * x 12 (the right side of (11, 12, 3)); the head crosses back over the wall by 0.05 only, less than G3O_THROUGH. */
+static void test_through_head_side(void)
+{
+    g3o_place_t p;
+    int n, col[4] = { 0, 0, 0, 0 };
+    plate_init();
+    float_at(12, 12, 3, 744);
+    col[0] = FIELD, col[3] = blk(0, 5, 0, 0, 0, 0), column(11, 12, 4, col);
+    n = hang_place(&p, 8);
+    CHECK(n == 1 && p.height == 1 && p.hung == 1 && p.keep_wall == 0 && g3o_skip(&p, 12, 12, 3, V3D_LID));
+    if (n == 1) {
+        float l[3], o[3], t[3];
+        hung_points(&p.inst[0], l, t);
+        apply(p.inst[0].m, (float[3]){ 0, 0, 0 }, o);
+        CHECK(NEAR(l[0], 12.05f) && o[0] < 12.0f);
+    }
+    g3o_place_free(&p);
+}
+
+/* ---- Task 12: the lamps on solid blocks, hung under the beams ---------------------------------------------------- */
+
+#define FLAT (1u << 12)                                     /* a face word's flat bit */
+#define LIGHT1 (1u << 10)
+
+static int PAVE2;                                           /* pavement whose lid has light level 2 */
+
+static void nf_init(void)
+{
+    plate_init();
+    PAVE2 = blk(0, 0, 0, 0, 102u | LIGHT2, 2);
+}
+
+/* a beam's block: a flat top side and its reverse on the bottom, the lamp lid (flat, light 1) of tile t */
+static int beam_blk(int t, unsigned side_flat, unsigned lid_flat)
+{
+    return blk(0, 0, 21u | side_flat, 21, (unsigned)t | lid_flat | LIGHT1, 0);
+}
+
+/* nf = nf_under + nf_top + nf_noroom + nf_opaque + nf_nomodel + nf_full; n = placed + hung_heads + nf_heads */
+static void nf_identities(const g3o_place_t *p)
+{
+    CHECK(p->nf == p->nf_under + p->nf_top + p->nf_noroom + p->nf_opaque + p->nf_nomodel + p->nf_full);
+    CHECK(p->n == p->placed + p->hung_heads + p->nf_heads);
+}
+
+/* the Task 11 counts are all 0 (a map of Task 12 lamps only) */
+static int t11_zero(const g3o_place_t *p)
+{
+    return p->placed + p->road + p->solid + p->offmap + p->noground + p->height + p->nomodel + p->reach + p->wall + p->full
+           + p->hung + p->hung_heads + p->hung_nocol + p->keep_nohead + p->keep_wall + p->pole_kept == 0;
+}
+
+/* One head of a Task 12 lamp at (x, y, z): hung, light lev, its light on the tile's point (u, v), its head's top at top. */
+static void check_nf_head(const g3o_inst_t *in, int x, int y, int z, float u, float v, float top, int lev)
+{
+    float A[2], l[3], t[3];
+    CHECK(in->hung == 1 && in->light == lev && in->model == g3o_model(&hl_cache, "headlamp") && in->atomic == 0);
+    CHECK(tile_point_world(x, y, z, u, v, A));
+    hung_points(in, l, t);
+    CHECK(NEAR(l[0], A[0]) && NEAR(l[1], A[1]));
+    CHECK(NEAR(t[2], top) && NEAR(l[2], top - 0.3f * S));
+}
+
+/* A beam over air: the head hangs under the block (its top at z), lit by the pavement two levels down; the lid alone is
+ * hidden, the beam's sides drawn. */
+static void test_nf_beam(void)
+{
+    g3o_place_t p;
+    int n, col[4];
+    nf_init();
+    col[0] = FIELD, col[1] = PAVE2, col[2] = 0, col[3] = beam_blk(600, FLAT, FLAT), column(12, 12, 4, col);
+    n = hang_place(&p, 8);
+    CHECK(n == 1 && p.nf == 1 && p.nf_under == 1 && p.nf_top == 0 && p.nf_heads == 1 && p.placed == 0 && p.hung == 0 && p.n == 1);
+    CHECK(t11_zero(&p) && p.nf_deep == 0);
+    nf_identities(&p);
+    CHECK(count_skips(&p) == 1 && g3o_skip(&p, 12, 12, 3, V3D_LID));
+    if (n == 1) {
+        float l[3], t[3];
+        check_nf_head(&p.inst[0], 12, 12, 3, 0.5f, 0.79f, 3.0f, 2);
+        hung_points(&p.inst[0], l, t);
+        CHECK(NEAR(t[2], 3.0f) && NEAR(l[2], 2.94336f));
+    }
+    g3o_place_free(&p);
+}
+
+/* The same beam on a `heads` line: two heads, each light on its point, one lid hidden. */
+static void test_nf_beam_two_heads(void)
+{
+    g3o_place_t p;
+    int n, col[4];
+    nf_init();
+    col[0] = FIELD, col[1] = PAVE2, col[2] = 0, col[3] = beam_blk(610, FLAT, FLAT), column(12, 12, 4, col);
+    n = hang_place(&p, 8);
+    CHECK(n == 2 && p.nf == 1 && p.nf_under == 1 && p.nf_heads == 2 && p.n == 2 && t11_zero(&p));
+    nf_identities(&p);
+    CHECK(count_skips(&p) == 1 && g3o_skip(&p, 12, 12, 3, V3D_LID));
+    for (int k = 0; k < 2 && n == 2; k++) check_nf_head(&p.inst[k], 12, 12, 3, k ? 0.70f : 0.30f, 0.79f, 3.0f, 2);
+    g3o_place_free(&p);
+}
+
+/* An open lid (code 63, no side) over pavement one level down: hung under its lid (z + 1); the standing fit, which
+ * would accept this place, is not tried. */
+static void test_nf_open(void)
+{
+    g3o_place_t p;
+    int n, col[4];
+    nf_init();
+    col[0] = FIELD, col[1] = 0, col[2] = PAVE2, col[3] = blk(0, 0, 0, 0, 600u | FLAT | LIGHT1, 63u << 2), column(12, 12, 4, col);
+    n = hang_place(&p, 8);
+    CHECK(n == 1 && p.nf == 1 && p.nf_top == 1 && p.nf_under == 0 && p.nf_heads == 1 && p.placed == 0 && t11_zero(&p));
+    nf_identities(&p);
+    CHECK(count_skips(&p) == 1 && g3o_skip(&p, 12, 12, 3, V3D_LID));
+    if (n == 1) check_nf_head(&p.inst[0], 12, 12, 3, 0.5f, 0.79f, 4.0f, 2);
+    g3o_place_free(&p);
+}
+
+/* An open slope (code 41: up, lo 0, hi 1, its lid 1 - fy over the block's floor) at z 4 over three empty levels: the
+ * head's top at the slope's lowest height over the head's footprint (y 0.79 + 0.03776 in the cell: 0.17224), so the
+ * whole head stays under the panel. Its light finds no ground two levels down: no light pool (nf_deep). */
+static void test_nf_slope(void)
+{
+    g3o_place_t p;
+    int n, col[5] = { 0, 0, 0, 0, 0 };
+    nf_init();
+    col[0] = FIELD, col[4] = blk(0, 0, 0, 0, 600u | FLAT | LIGHT1, 41u << 2), column(12, 12, 5, col);
+    n = hang_place(&p, 8);
+    CHECK(n == 1 && p.nf == 1 && p.nf_top == 1 && p.nf_heads == 1 && t11_zero(&p) && p.nf_deep == 1);
+    nf_identities(&p);
+    CHECK(count_skips(&p) == 1 && g3o_skip(&p, 12, 12, 4, V3D_LID));
+    if (n == 1) {
+        const g3o_inst_t *in = &p.inst[0];
+        float l[3], t[3];
+        CHECK(in->hung == 1 && in->light == 0);             /* the field's light, level 0 */
+        hung_points(in, l, t);
+        CHECK(NEAR(l[0], 12.5f) && NEAR(l[1], 12.79f) && NEAR(t[2], 4.17224f) && NEAR(l[2], 4.11560f));
+        for (int i = 0; i < 3; i++) {                       /* the head triangle's three vertices */
+            float w[3];
+            apply(in->m, hl_verts[0][i].pos, w);
+            CHECK(w[2] <= 4.0f + (1.0f - (w[1] - 12.0f)) + 1e-4f);
+        }
+    }
+    g3o_place_free(&p);
+}
+
+/* GTA2's pole column's own top block (both drawn sides are the rule's `below` tile, more pole under it): hung under its
+ * lid (z + 1); every pole side drawn, and the pole point's column keeps GTA2's pole (Ruling L). */
+static void test_nf_poletop(void)
+{
+    g3o_place_t p;
+    int n, col[4], pole;
+    nf_init();
+    pole = blk(601u | FLAT, 601, 0, 0, 0, 0);
+    col[0] = FIELD, col[1] = pole, col[2] = pole, col[3] = blk(601u | FLAT, 601, 0, 0, 600u | FLAT | LIGHT1, 0);
+    column(12, 12, 4, col);
+    n = hang_place(&p, 8);
+    CHECK(n == 1 && p.nf == 1 && p.nf_top == 1 && p.nf_under == 0 && p.nf_heads == 1 && t11_zero(&p));
+    nf_identities(&p);
+    CHECK(count_skips(&p) == 1 && g3o_skip(&p, 12, 12, 3, V3D_LID));
+    CHECK(p.pole_left[13 * 256 + 12] == 1);                 /* the pole point (0.5, 1.5) of the tile */
+    if (n == 1) check_nf_head(&p.inst[0], 12, 12, 3, 0.5f, 0.79f, 4.0f, 0);
+    g3o_place_free(&p);
+}
+
+/* The beam standing on pavement (no room under it): see-through (flat sides), so its head hangs under its own top. */
+static void test_nf_fallback(void)
+{
+    g3o_place_t p;
+    int n, col[4];
+    nf_init();
+    col[0] = FIELD, col[1] = 0, col[2] = PAVE2, col[3] = beam_blk(600, FLAT, FLAT), column(12, 12, 4, col);
+    n = hang_place(&p, 8);
+    CHECK(n == 1 && p.nf == 1 && p.nf_under == 0 && p.nf_top == 1 && p.nf_heads == 1 && t11_zero(&p));
+    nf_identities(&p);
+    CHECK(count_skips(&p) == 1 && g3o_skip(&p, 12, 12, 3, V3D_LID));
+    if (n == 1) check_nf_head(&p.inst[0], 12, 12, 3, 0.5f, 0.79f, 4.0f, 2);
+    g3o_place_free(&p);
+}
+
+/* The same block with opaque sides on pavement: no underside and no inside to hang a head in; kept. */
+static void test_nf_noroom(void)
+{
+    g3o_place_t p;
+    int n, col[4];
+    nf_init();
+    col[0] = FIELD, col[1] = 0, col[2] = PAVE2, col[3] = beam_blk(600, 0, FLAT), column(12, 12, 4, col);
+    n = hang_place(&p, 8);
+    CHECK(n == 0 && p.nf == 1 && p.nf_noroom == 1 && p.nf_heads == 0 && !any_skip(&p) && t11_zero(&p));
+    nf_identities(&p);
+    g3o_place_free(&p);
+}
+
+/* A lamp lid with no flat bit: a real surface under the lamp; kept. */
+static void test_nf_opaque(void)
+{
+    g3o_place_t p;
+    int n, col[4];
+    nf_init();
+    col[0] = FIELD, col[1] = PAVE2, col[2] = 0, col[3] = beam_blk(600, FLAT, 0), column(12, 12, 4, col);
+    n = hang_place(&p, 8);
+    CHECK(n == 0 && p.nf == 1 && p.nf_opaque == 1 && !any_skip(&p) && t11_zero(&p));
+    nf_identities(&p);
+    g3o_place_free(&p);
+}
+
+/* A missing model, a model with no head, a full pool: kept, nothing hidden for them. */
+static void test_nf_keep(void)
+{
+    g3o_place_t p;
+    int n, col[4];
+    for (int k = 0; k < 2; k++) {
+        nf_init();
+        col[0] = FIELD, col[1] = PAVE2, col[2] = 0, col[3] = beam_blk(k ? 620 : 621, FLAT, FLAT), column(12, 12, 4, col);
+        n = hang_place(&p, 8);
+        CHECK(n == 0 && p.nf == 1 && p.nf_nomodel == 1 && !any_skip(&p) && t11_zero(&p));
+        nf_identities(&p);
+        g3o_place_free(&p);
+    }
+    nf_init();                                              /* a pool of 1, its one place taken by a standing lamp */
+    float_at(8, 8, 1, 737);
+    col[0] = FIELD, col[1] = PAVE2, col[2] = 0, col[3] = beam_blk(600, FLAT, FLAT), column(12, 12, 4, col);
+    n = hang_place(&p, 1);
+    CHECK(n == 1 && p.placed == 1 && p.nf == 1 && p.nf_full == 1 && p.nf_heads == 0 && p.full == 0);
+    CHECK(count_skips(&p) == 1 && g3o_skip(&p, 8, 8, 1, V3D_LID) && !g3o_skip(&p, 12, 12, 3, V3D_LID));
+    nf_identities(&p);
+    g3o_place_free(&p);
+}
+
+/* Task 11's lamps are untouched by a Task 12 lamp: each of test_place_hang_reasons' maps with and without a beam lamp
+ * gives the same instances first and the same Task 11 counts; the skips differ in the beam's lid alone. */
+static void test_nf_floating_same(void)
+{
+    for (int k = 0; k < HANG_REASONS; k++) {
+        g3o_place_t a, b;
+        int na, nbm, x, y, z, col[4];
+        unsigned word;
+        float at[2];
+        uint32_t diff = 0;
+        reason_map(k, &x, &y, &z, &word, at);
+        PAVE2 = blk(0, 0, 0, 0, 102u | LIGHT2, 2);
+        na = hang_place(&a, 16);
+        col[0] = FIELD, col[1] = PAVE2, col[2] = 0, col[3] = beam_blk(600, FLAT, FLAT), column(20, 25, 4, col);
+        nbm = hang_place(&b, 16);
+        CHECK(na == 1 && nbm == 2 && b.nf == 1 && b.nf_under == 1 && b.nf_heads == 1 && a.nf == 0);
+        CHECK(!memcmp(a.inst, b.inst, (size_t)a.n * sizeof a.inst[0]));
+        CHECK(a.placed == b.placed && a.road == b.road && a.solid == b.solid && a.offmap == b.offmap && a.noground == b.noground
+              && a.height == b.height && a.nomodel == b.nomodel && a.reach == b.reach && a.wall == b.wall && a.full == b.full
+              && a.pole_kept == b.pole_kept && a.hung == b.hung && a.hung_heads == b.hung_heads && a.hung_nocol == b.hung_nocol
+              && a.keep_nohead == b.keep_nohead && a.keep_wall == b.keep_wall && a.patch_partial == b.patch_partial
+              && a.patch_stray == b.patch_stray);
+        for (size_t i = 0; i < 256 * 256 * 8; i++) diff += (uint32_t)__builtin_popcount(a.skip[i] ^ b.skip[i]);
+        CHECK(diff == 1 && g3o_skip(&b, 20, 25, 3, V3D_LID) && !g3o_skip(&a, 20, 25, 3, V3D_LID));
+        CHECK(1 == b.placed + b.hung + b.nomodel + b.keep_nohead + b.keep_wall + b.full);
+        nf_identities(&a);
+        nf_identities(&b);
+        g3o_place_free(&a);
+        g3o_place_free(&b);
+    }
 }
 
 /* The hung matrix: the light on at, the head's top at top, GTA III's size, make_matrix's turn. */
@@ -2405,10 +2670,22 @@ int main(int argc, char **argv)
     test_place_hang_nocol();
     test_place_hang_pole_kept();
     test_place_hang_standing_same();
+    test_through_head_side();
+    test_nf_beam();
+    test_nf_beam_two_heads();
+    test_nf_open();
+    test_nf_slope();
+    test_nf_poletop();
+    test_nf_fallback();
+    test_nf_noroom();
+    test_nf_opaque();
+    test_nf_keep();
+    test_nf_floating_same();
     if (argc >= 4) test_real_props_table(argv[2], argv[3]);
     else printf("FAIL the shipped table and the prop names were not given (argv[2], argv[3])\n"), failures++;
     g3o_close(&cache);
     g3o_table_free(&table);
+    g3o_table_free(&hl_table);
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_props3d: all tests passed\n");
     return 0;

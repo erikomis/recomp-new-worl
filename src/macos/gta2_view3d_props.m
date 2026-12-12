@@ -31,12 +31,15 @@
  *    triangles alone (head_make's index buffers, as the hung traffic heads):
  *    grouped apart from the standing instances of the same model, culled by
  *    the head's own box, lit by the props' rule with its lamp tile's lid
- *    level (the instance's light) in place of the foot's; no shadow;
+ *    level (the instance's light) in place of the foot's; no shadow; the
+ *    lamps on solid blocks (Task 12, "Embaixo da viga") are hung instances
+ *    too, drawn the same way, their light the road's under them;
  *  - the logs: a line at the cache's open (and once, the models the table
  *    names that the cache lacks), a line a level with the props placed, the
- *    heads hung, why lamps do not stand and the tiles kept by reason, and
+ *    heads hung, why lamps do not stand and the tiles kept by reason, the
+ *    lamp tiles on solid blocks by how they hang or why they stay, and
  *    every 5 s under GTA2_3D_CHECK=props the props drawn a frame (the hung
- *    heads among them).
+ *    heads among them, each handed to the night's lamps).
  *
  * Stage 3, the loose objects (the spec's "No jogo: objetos soltos"): the
  * sprite pass hands over each sprite of type 4 or 5 with its object's model
@@ -466,7 +469,7 @@ static int drop(uint8_t dirty[V3D_NCHUNK]) {
 static int place(const v3d_dmap_t *m, int anew, uint8_t dirty[V3D_NCHUNK]) {
     id<MTLDevice> dev = (id<MTLDevice>)hle_metal_device();
     int first = !g_placed;
-    uint32_t was = g_placed ? g_p.placed : 0, was_hung = g_placed ? g_p.hung_heads : 0;
+    uint32_t was = g_placed ? g_p.placed : 0, was_hung = g_placed ? g_p.hung_heads + g_p.nf_heads : 0;
     if (g_placed) memcpy(g_skip_old, g_p.skip, CELLS);
     else memset(g_skip_old, 0, CELLS);
     const char *st = v3d_style_name();
@@ -492,13 +495,16 @@ static int place(const v3d_dmap_t *m, int anew, uint8_t dirty[V3D_NCHUNK]) {
             fprintf(stderr, "[3d] props: %s: %u GTA III props placed, %u lamp heads hung (%u lamps); lamps not standing: road %u, "
                     "solid %u, off the map %u, no ground %u, height %u, reach %u, through a wall %u, no ground in the column %u; "
                     "tiles kept: no model %u, no head %u, head through a wall %u, patch partly refused %u, patch with a tile in no "
-                    "crown %u, pool full %u; GTA2 poles kept %u (%.1f ms, %d chunks made again)\n",
+                    "crown %u, pool full %u; GTA2 poles kept %u; lamp tiles not floating %u: hung under their block %u, under "
+                    "their top %u (%u heads); kept: no room %u, opaque lid %u, no model %u, pool full %u; heads too high for a "
+                    "light pool %u (%.1f ms, %d chunks made again)\n",
                     st, g_p.placed, g_p.hung_heads, g_p.hung, g_p.road, g_p.solid, g_p.offmap, g_p.noground, g_p.height, g_p.reach,
                     g_p.wall, g_p.hung_nocol, g_p.nomodel, g_p.keep_nohead, g_p.keep_wall, g_p.patch_partial, g_p.patch_stray,
-                    g_p.full, g_p.pole_kept, ms, n);
-    } else if (g_p.placed != was || g_p.hung_heads != was_hung) {
+                    g_p.full, g_p.pole_kept, g_p.nf, g_p.nf_under, g_p.nf_top, g_p.nf_heads, g_p.nf_noroom, g_p.nf_opaque,
+                    g_p.nf_nomodel, g_p.nf_full, g_p.nf_deep, ms, n);
+    } else if (g_p.placed != was || g_p.hung_heads + g_p.nf_heads != was_hung) {
         fprintf(stderr, "[3d] props: the map changed: %u props placed and %u heads hung (%u and %u before), %d chunks made again "
-                "(%.1f ms)\n", g_p.placed, g_p.hung_heads, was, was_hung, n, ms);
+                "(%.1f ms)\n", g_p.placed, g_p.hung_heads + g_p.nf_heads, was, was_hung, n, ms);
     }
     return n;
 }
@@ -614,9 +620,9 @@ void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], c
             g_far[g->first + g->nvis] = (far_t){ d, i };
             g_vis[g->first + g->nvis++] = i;
             gta2_view3d_night_prop(g_c.models[g->mi].name, gi[i].r);   /* its 2dfx lamps' coronas and pools */
+            g_n_hung += g->hung != 0;                /* a hung head handed to the night's lamps (Task 11's and Task 12's) */
         }
         g_n_drawn += g->nvis;
-        if (g->hung) g_n_hung += g->nvis;
         if (!g->nvis) continue;
         any_trans |= g_gm[g->mi].any_trans[g->atomic];
         draw_group(e, dev, g, 0);
@@ -628,8 +634,8 @@ void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], c
     if (!g_rep_t0) g_rep_t0 = t;
     if (t - g_rep_t0 < 5000) return;
     double f = (double)g_rep_frames;
-    fprintf(stderr, "[3d] props: a frame over %llu frames: %.1f GTA III props drawn (%.1f of them hung lamp heads) of %u placed "
-            "(%.1f past the fog, %.1f draws)\n", (unsigned long long)g_rep_frames, g_n_drawn / f, g_n_hung / f, g_p.n, g_n_far / f,
+    fprintf(stderr, "[3d] props: a frame over %llu frames: %.1f GTA III props drawn (%.1f of them hung lamp heads, handed to "
+            "the night's lamps) of %u placed and hung (%.1f past the fog, %.1f draws)\n", (unsigned long long)g_rep_frames, g_n_drawn / f, g_n_hung / f, g_p.n, g_n_far / f,
             g_n_draws / f);
     g_rep_t0 = t, g_rep_frames = g_n_drawn = g_n_hung = g_n_far = g_n_draws = 0;
 }

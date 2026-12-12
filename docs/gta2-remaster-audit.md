@@ -4841,3 +4841,93 @@ só o disco aceso das props (K13).
 Testes: `test_signal_corona` e `test_signal_pool` em `tests/gta2_sky_test.c`
 (inclusive a ordem `G3O_LAMP_*`). Sem execução do jogo nesta tarefa: as capturas
 ficam para a tarefa 10.
+
+maior parte), listados com o lugar em `work/o11/nonfloat-*.txt`. A tarefa
+12 (abaixo) pendura todos eles. As cabeças penduradas não têm luz própria: a
+luz 2dfx delas é do trabalho da noite.
+
+## Vista 3D com objetos do GTA III: postes embaixo da viga (12 de dezembro de 2026)
+
+O dono escolheu "Embaixo da viga" para os 451 ladrilhos de poste que ainda
+ficavam 2D (tarefa 12 do plano dos objetos): os pintados num bloco que não é
+tampa solta, porque tem paredes, rampa ou tipo de chão (as vigas sobre a
+rua, os painéis de placa, o alto da própria coluna do poste do GTA 2). Todos
+penduram a cabeça do GTA III, nunca de pé, uma por ladrilho ou as duas da
+palavra `heads`, virada e posta como as da tarefa 11. O alto da cabeça fica
+no lado de baixo do bloco:
+- **embaixo da viga ou do bloco** (na base dele) quando o andar de baixo é
+  ar, ou um bloco sem tipo de chão e sem tampa, e a cabeça não atravessa
+  face desenhada ali; ilumina a rua, como as luzes de pórtico do GTA III;
+- **embaixo da tampa** numa tampa aberta (sem parede), no bloco do alto da
+  coluna do poste do GTA 2 (todas as paredes são o ladrilho `below`) e numa
+  rampa aberta, aí no ponto mais baixo da rampa sobre a cabeça (os painéis
+  de placa de ste 96, que sobem para longe da travessa);
+- **embaixo do próprio alto** quando nada cabe embaixo e o GTA 2 desenha o
+  bloco transparente (sem tipo de chão, toda parede uma figura chata ou o
+  verso de uma).
+
+Os 451 ladrilhos são figuras chatas sobre texels transparentes, e as
+estruturas embaixo deles não têm tampa própria: o poste pintado some e o alto
+liso do bloco não desenha nada; as paredes do bloco ficam. A luz da cabeça é
+a da rua embaixo dela (o nível da tampa do chão, como nos semáforos
+pendurados), não a do ladrilho. Em tudo mais é uma cabeça pendurada da
+tarefa 11, a luz 2dfx incluída. De passagem, a checagem de parede da cabeça
+pendurada passou a medir o lado "de lá" a partir da luz da cabeça, não da
+origem do modelo (a revisão da tarefa 11, item menor 3); a contagem da
+tarefa 11 não muda.
+
+**Contagem** (ferramenta de rascunho sobre o código de colocação, a tabela
+entregue e o cache de rascunho; a mesma linha no jogo de bil):
+
+| Cidade | ladrilhos | embaixo do bloco | embaixo do alto | cabeças | mantidos |
+|---|---|---|---|---|---|
+| wil | 58 | 11 | 47 | 58 | 0 |
+| ste | 25 | 0 | 25 | 47 | 0 |
+| bil | 368 | 274 | 94 | 682 | 0 |
+
+Em bil, as 274 embaixo do bloco são as vigas de parede 591 sobre a rua, cada
+célula um poste: 548 cabeças, duas por célula. Os números da tarefa 11 não
+mudam (de pé wil 775, ste 366, bil 182; pendurados 210, 434, 334; cabeças
+210, 851, 542; nenhum mantido). Nenhum ladrilho de poste fica 2D em nenhum
+mapa. 53 ladrilhos (wil 20, bil 33) não têm lugar embaixo (o bloco está
+sobre o chão ou sobre um bloco com tampa) e penduram embaixo do próprio alto,
+dentro do bloco transparente; a lista com nível e lugar está em
+`work/o12/noroom53.txt`, para o dono olhar.
+
+**No jogo** (`work/o12/`, com `INDEX.txt`; o "antes" é o binário da base no
+mesmo tique da mesma rota): a linha da colocação de bil é a da contagem (`lamp
+tiles not floating 368: hung under their block 274, under their top 94 (682
+heads)`), e a de wil também. Na rota da viga do trem da tarefa 11, por baixo
+das vigas 591 de bil em (49-54, 117-122, 3), um quadro desenha 134 a 149
+cabeças penduradas contra 43 antes; no mesmo tique, as cartas chatas vistas de
+lado sobre a viga somem e uma fila de cabeças do GTA III fica pendurada
+embaixo dela, duas por célula, com as paredes da viga mantidas
+(`png/beam-00500-street-x3.png`, `beam-00560-x2.png`). A mesma rota com
+`props3d=tiles` sai idêntica pixel a pixel antes e depois (6 tiques). À noite
+(céu gta3, 23:00 fixas) cada cabeça da viga tem a sua coroa e a sua poça de
+luz na rua (`png/beam-00500-day-night-x2.png`); a linha de 5 s entrega 134 a
+149 cabeças penduradas por quadro às luzes da noite. Os outros lugares (a viga
+em (23-25, 32, 4), bil 576 embaixo do alto em (125, 3, 2), os painéis de ste
+96 em (59, 23, 5), o alto da coluna de wil 750 em (56, 18, 5), e os da tarefa
+11: ste 96 numa coluna e wil 750 num canteiro) ficam fora do alcance das
+rotas (a de wil para num pátio, como a da tarefa 11) e aparecem nas vistas
+desenhadas fora do jogo (`work/o12/ortho/`, antes e depois, sobre o mesmo
+código de colocação): cada ladrilho amarelo trocado pelas cabeças embaixo da
+viga, do painel, da tampa ou do alto, as colunas do poste do GTA 2 mantidas.
+
+**Custo.** `--fps 120`, bil em 1080p, gta3 contra ladrilhos, duas execuções
+alternadas (o método de `work/o10/fps-fix1/`): médias 120,1 e 120,0 contra
+119,9 e 120,0, nenhuma janela abaixo de 119,8; tempo de GPU 1,60 e 1,81 ms
+contra 1,43 e 1,65 ms. A diferença entre as médias dos modos (0,17 ms) fica
+dentro da variação de cada modo entre execuções (0,21 e 0,22 ms; a tarefa 11
+mediu até 1 ms). Nenhum custo aparece. `leaks` aos 75 s de uma execução em
+bil: 419 vazamentos / 20048 bytes, nenhum do jogo ou da vista 3D (as leituras
+da tarefa 11 foram 418 e 419).
+
+**Limites.** Os 53 postes sem lugar embaixo ficam dentro do bloco
+transparente, embaixo do alto dele; a lista é do dono olhar. Limite da noite
+(do céu): uma cabeça pendurada cuja luz fica mais de dois andares acima do
+chão no seu ponto acende a coroa mas não deita a poça de luz
+(`v3d_shadow_mesh` procura o chão só dois andares abaixo): wil 197, ste 446,
+bil 504 das cabeças penduradas, das tarefas 11 e 12 (a linha do registro
+"heads too high for a light pool").

@@ -315,8 +315,9 @@ Not yet, or not checked:
   that cannot stand a GTA III post (ste's and bil's tall ones, those hanging
   from girders and gantries) and the traffic lights over bil's widest roads
   are GTA III's heads hung at GTA2's place with no pole (GTA2's own flat pole
-  kept); lamp tiles painted on a block with sides (mostly bil's beams over the
-  street) stay GTA2 tiles.
+  kept); the lamp tiles painted on a beam or a solid block (bil's beams over
+  the street, ste's sign panels) hang GTA III's heads under the beam, or under
+  the block's top where nothing fits below; no lamp tile stays 2D.
 
 Details in [docs/PROGRESS.md](docs/PROGRESS.md), [docs/macos.md](docs/macos.md)
 and [the GTA2 audit](docs/gta2-remaster-audit.md) (in Portuguese).
