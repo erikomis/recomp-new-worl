@@ -257,6 +257,13 @@ void g3sh_puffs_step(g3sh_puffs_t *q, float now)
     }
 }
 
+int g3sh_flash_pick(uint32_t addr, uint32_t tick0)
+{
+    uint32_t x = addr * 2654435761u ^ (tick0 + 0x9E3779B9u) * 0x85EBCA6Bu;   /* the same mix as the effects' hash01 */
+    x ^= x >> 16, x *= 0x7FEB352Du, x ^= x >> 15, x *= 0x846CA68Bu, x ^= x >> 16;
+    return (int)((x >> 8) * 4u >> 24);                  /* the top two of its 24 bits' range: 0..3 */
+}
+
 int g3sh_have(const int tex[G3SH_TEXS], int kind)
 {
     switch (kind) {

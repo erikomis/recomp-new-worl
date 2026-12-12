@@ -36,8 +36,8 @@ static void test_classify_base(void)
         { 0x93, G3FX_FIRE, 0, 16 },       { 0x94, G3FX_FIRE, 1, 16 },       { 0xA2, G3FX_FIRE, 15, 16 },
         { 0xA3, G3FX_NONE, 0, 0 },
         { 0x00, G3FX_NONE, 0, 0 },        { 0x10, G3FX_NONE, 0, 0 },        { 0x7F, G3FX_SPARK, 0, 4 },
-        { 0xC5, G3FX_NONE, 0, 0 },        { 0xC6, G3FX_NONE, 0, 0 },        { 0xC7, G3FX_NONE, 0, 0 },
-        { 0xC8, G3FX_NONE, 0, 0 },        { -1, G3FX_NONE, 0, 0 },          { 0x114, G3FX_NONE, 0, 0 },
+        { 0xC5, G3FX_NONE, 0, 0 },        { 0xC6, G3FX_FLASH, 0, 3 },       { 0xC7, G3FX_FLASH, 1, 3 },
+        { 0xC8, G3FX_FLASH, 2, 3 },       { 0xC9, G3FX_NONE, 0, 0 },        { -1, G3FX_NONE, 0, 0 },          { 0x114, G3FX_NONE, 0, 0 },
     };
     static const int bases[] = { 305, 290 };
     size_t b, i;
@@ -184,6 +184,16 @@ static void test_emit_rate(void)
 
 /* The sparks (0x7F..0x82, 6 ticks: bullet impacts and car scrapes alike): the exact range the shots trace saw
  * (shots-findings 5), the neighbours not sparks. */
+/* The muzzle flash (0xC6..0xC8, 3 ticks): the range the shots trace saw, the neighbours not flashes. */
+static void test_classify_flash(void)
+{
+    int phase, len;
+    CHECK(classify(0xC5, &phase, &len) == G3FX_NONE && phase == 0 && len == 0);
+    CHECK(classify(0xC6, &phase, &len) == G3FX_FLASH && phase == 0 && len == 3);
+    CHECK(classify(0xC8, &phase, &len) == G3FX_FLASH && phase == 2 && len == 3);
+    CHECK(classify(0xC9, &phase, &len) == G3FX_NONE && phase == 0 && len == 0);
+}
+
 static void test_classify_spark(void)
 {
     int phase, len;
@@ -197,6 +207,7 @@ int main(void)
 {
     test_classify_base();
     test_classify_spark();
+    test_classify_flash();
     test_classify_ring();
     test_classify_jet_electro();
     test_pool_cap();

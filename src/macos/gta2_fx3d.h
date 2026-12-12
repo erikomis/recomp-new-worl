@@ -24,6 +24,7 @@
  * finding 9; exact, no margin):
  *   JET        0x49..0x58  (the flamethrower's jet: 0x4A..0x58 drawn, 12 ticks)
  *   ELECTRO    0xAF..0xBE  (the electro gun's pieces: 0xB0..0xBC seen)
+ *   FLASH      0xC6..0xC8  (GTA2's muzzle flash, 3 ticks)
  *   SPARK      0x7F..0x82  (the sparks, 6 ticks: a bullet's impact and a car
  *                           scraping alike, finding 5)
  *   NONE       anything else
@@ -31,7 +32,7 @@
  * EXPLOSION, of the sub-range rel is in); both 0 for NONE; either may be NULL.
  * The other kinds are never returned: PED_FLAME is a burning ped's flames
  * (code object 0xC5, a type-4 sprite), BULLET the type-4 bullet object's
- * class, both set by the caller; FLASH gets its range later.
+ * class, both set by the caller.
  * G3FX_KINDS counts them all (the effects' per-kind counters). */
 enum { G3FX_NONE = 0, G3FX_SMOKE = 1, G3FX_FIRE = 2, G3FX_EXPLOSION = 3, G3FX_RING = 4, G3FX_PED_FLAME = 5, G3FX_JET = 6,
        G3FX_ELECTRO = 7, G3FX_FLASH = 8, G3FX_SPARK = 9, G3FX_BULLET = 10, G3FX_KINDS = 11 };

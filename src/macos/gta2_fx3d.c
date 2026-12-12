@@ -16,6 +16,7 @@ static const struct { int lo, hi, kind; } ranges[] = {
     { 0x7F, 0x82, G3FX_SPARK },
     { 0x93, 0xA2, G3FX_FIRE },
     { 0xAF, 0xBE, G3FX_ELECTRO },
+    { 0xC6, 0xC8, G3FX_FLASH },
 };
 
 int g3fx_classify(int rel, int *phase, int *len)

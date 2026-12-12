@@ -62,9 +62,16 @@
  *    as the engine particles'. Drawn see-through, facing the camera, standing
  *    on the spark's place, grey times the city's light (U.tint), growing and
  *    fading over G3SH_PUFF_LIFE; without the texture, no puff.
- * Anything else (other type-8 frames: debris, the rocket's trail; GTA2's
- * muzzle flash, 0xC6..0xC8) is the game's sprite as before, counted in the
- * 5 s line.
+ *  - GTA2's muzzle flash (0xC6..0xC8, 3 ticks): followed by address like the
+ *    shots; GTA III's gunflash1..4 (g3sh_flash_pick of the address and the
+ *    life's first tick) is drawn only on that first tick, camera-facing,
+ *    G3SH_FLASH_SIZE a side, added, standing on the particle's place as it is
+ *    read each frame (a shooter that moves it moves the flash), and GTA2's
+ *    own flash is hidden on all three ticks, so that never both show
+ *    (Ruling S11). No shooter and no barrel: it is where GTA2 put it. It
+ *    needs all four gunflash textures; without them it stays the game's.
+ * Anything else (other type-8 frames: debris, the rocket's trail) is the
+ * game's sprite as before, counted in the 5 s line.
  *
  * The engine particles (gta2_fx3d.h's fixed pool of G3FX_POOL) are emitted
  * by the cars' draw at g3fx_emit_rate a second, spread over the frame's time
@@ -172,7 +179,7 @@ static int g_gpu;                                    /* 1 made, -1 could not be 
 /* The 5 s line. */
 static uint32_t g_rep_t0, g_live_max;
 static uint64_t g_rep_frames, g_n_kind[G3FX_KINDS], g_n_unknown, g_n_live, g_n_electro_wait;
-static uint64_t g_n_puffs, g_n_no_bullet, g_n_born_lost;
+static uint64_t g_n_puffs, g_n_no_bullet, g_n_born_lost, g_n_flash_lives;
 static uint32_t g_replaced0, g_track_replaced0, g_puffs_max, g_puffs_replaced0;
 
 static uint32_t ntex(int role) {
@@ -412,6 +419,27 @@ static int spark(const v3d_fx_sprite_t *s, const g3sh_slot_t *tr, float side) {
     return 1;
 }
 
+/* GTA2's muzzle flash: followed by address (one particle for its 3 ticks), taken on every tick so GTA2's own never
+ * shows; GTA III's gunflash drawn on the life's first tick only, standing on the particle's place of this frame (half
+ * its side up, as the game's card). 1 taken; 0 the game's sprite (no gunflash textures). */
+static int flash(const v3d_fx_sprite_t *s) {
+    if (!g3sh_have(g_shot, G3FX_FLASH)) return 0;    /* said once: convert again */
+    int born;
+    const g3sh_slot_t *tr = g3sh_track_note(&g_track, s->addr, G3FX_FLASH, s->rel, s->pos, s->tick, &born);
+    g_n_flash_lives += (uint64_t)born;
+    if (s->tick != tr->tick0) return 1;              /* the 2nd and 3rd ticks: GTA2's flash hidden, none drawn */
+    fxq_t *q = q_add(s->d);
+    if (!q) return 0;
+    memcpy(q->c, s->pos, sizeof q->c);
+    q->c[2] += 0.5f * G3SH_FLASH_SIZE;
+    q->w = q->h = G3SH_FLASH_SIZE, q->add = 1;
+    q->tex = (uint32_t)g_shot[G3SH_GUNFLASH1 + g3sh_flash_pick(s->addr, tr->tick0)];
+    for (int k = 0; k < 3; k++) q->col[k] = 1;
+    q->col[3] = s->fade;
+    g_n_kind[G3FX_FLASH]++;
+    return 1;
+}
+
 int gta2_view3d_fx_sprite(const v3d_fx_sprite_t *s) {
     if (!g_on || g_built) return 0;
     if (!g_track_have || s->tick != g_track_tick)    /* the first sprite of a new world tick: the table aged */
@@ -420,6 +448,7 @@ int gta2_view3d_fx_sprite(const v3d_fx_sprite_t *s) {
     if (kind == G3FX_NONE) { g_n_unknown += s->rel >= 0; return 0; }
     float t = len ? ((float)phase + 0.5f) / (float)len : 0, grow = 1, w = s->w, h = s->h;
     if (kind == G3FX_ELECTRO) return electro(s, t);
+    if (kind == G3FX_FLASH) return flash(s);
     if (!(w > 1e-4f && h > 1e-4f)) w = s->px_w / V3D_PX_PER_BLOCK, h = s->px_h / V3D_PX_PER_BLOCK;
     if (kind == G3FX_BULLET || kind == G3FX_SPARK) { /* followed by address, drawn or not */
         int born;
@@ -471,7 +500,7 @@ int gta2_view3d_fx_sprite(const v3d_fx_sprite_t *s) {
                  (t < EXPLO_FADE ? 1 : 1 - (1 - EXPLO_ALPHA_END) * (t - EXPLO_FADE) / (1 - EXPLO_FADE));
         if (kind == G3FX_RING) w *= RING_SCALE, h *= RING_SCALE;
         break;
-    default:                                         /* a class the classifier gives no type-8 rel yet (the flash) */
+    default:                                         /* a class with no quad here */
         return 0;
     }
     fxq_t *q = q_add(s->d);
@@ -646,17 +675,17 @@ void gta2_view3d_fx_end(id<MTLRenderCommandEncoder> e) {
         snprintf(lost, sizeof lost, "; %llu sparks born past the %d a frame kept for the puffs", (unsigned long long)g_n_born_lost,
                  SPARKS_BORN);
     fprintf(stderr, "[3d] fx: a frame over %llu frames: %.1f sprites drawn as GTA III's (smoke %.1f, fire %.1f, explosion %.1f, "
-            "ring %.1f, flames %.1f, jets %.1f, electro pieces %.1f, bullets %.1f, sparks %.1f), %.1f particles not recognized (the "
+            "ring %.1f, flames %.1f, jets %.1f, electro pieces %.1f, bullets %.1f, sparks %.1f, flashes %.1f of %.1f flash lives), %.1f particles not recognized (the "
             "game's sprites), engine particles %.1f live (most %u), %u replaced (the pool full), %u shots followed replaced (the "
             "table full), impact puffs %.1f live (most %u), %u replaced (the pool full), %llu spark groups with no bullet%s%s%s\n",
             (unsigned long long)g_rep_frames, taken / f, g_n_kind[G3FX_SMOKE] / f, g_n_kind[G3FX_FIRE] / f,
             g_n_kind[G3FX_EXPLOSION] / f, g_n_kind[G3FX_RING] / f, g_n_kind[G3FX_PED_FLAME] / f, g_n_kind[G3FX_JET] / f,
-            g_n_kind[G3FX_ELECTRO] / f, g_n_kind[G3FX_BULLET] / f, g_n_kind[G3FX_SPARK] / f, g_n_unknown / f, g_n_live / f,
+            g_n_kind[G3FX_ELECTRO] / f, g_n_kind[G3FX_BULLET] / f, g_n_kind[G3FX_SPARK] / f, g_n_kind[G3FX_FLASH] / f, g_n_flash_lives / f, g_n_unknown / f, g_n_live / f,
             g_live_max, g_pool.replaced - g_replaced0, g_track.replaced - g_track_replaced0, g_n_puffs / f, g_puffs_max,
             g_puffs.replaced - g_puffs_replaced0, (unsigned long long)g_n_no_bullet, wait,
             lost, g_lost ? "; quads left out (too many)" : "");
     g_rep_t0 = t, g_rep_frames = g_n_unknown = g_n_live = g_n_electro_wait = 0, g_live_max = 0, g_lost = 0;
-    g_n_puffs = g_n_no_bullet = g_n_born_lost = 0, g_puffs_max = 0;
+    g_n_puffs = g_n_no_bullet = g_n_born_lost = g_n_flash_lives = 0, g_puffs_max = 0;
     memset(g_n_kind, 0, sizeof g_n_kind);
     g_replaced0 = g_pool.replaced, g_track_replaced0 = g_track.replaced, g_puffs_replaced0 = g_puffs.replaced;
 }

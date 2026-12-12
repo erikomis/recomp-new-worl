@@ -1,7 +1,7 @@
 /* GTA3 shots for GTA2's 3D view: what is new and testable in drawing GTA2's
  * weapon particles with GTA III's textures (the flamethrower's jet, the
  * electro gun's pieces, the bullet's tracer, the sparks and the impact puff;
- * later the flash). Pure C: no game data, no drawing, no allocation. Nothing here
+ * the flash). Pure C: no game data, no drawing, no allocation. Nothing here
  * is written to the game. The facts are the shots trace's
  * (.superpowers/sdd/fx2-research/shots-findings.md). */
 #ifndef GTA2_SHOTS3D_H
@@ -155,6 +155,14 @@ void g3sh_puff_emit(g3sh_puffs_t *q, const float pos[3], float now);
  * SIZE1 and alpha ALPHA0 to 0, linear in t; dead past t 1 or when time went
  * back (now before born). The same now twice changes nothing. */
 void g3sh_puffs_step(g3sh_puffs_t *q, float now);
+
+/* ---- the muzzle flash ------------------------------------------------------ */
+
+/* GTA2's flash sprite (0xC6..0xC8) lives 3 ticks; GTA III's gunflash is drawn on the first only (the particle's tracker
+ * slot, tick0) and GTA2's is hidden on all three. The picture, 0..3 (gunflash1..4), is a hash of the sprite's address
+ * and its first tick (the same life, the same picture). */
+int g3sh_flash_pick(uint32_t addr, uint32_t tick0);
+#define G3SH_FLASH_SIZE 0.25f       /* block: the side of its camera-facing quad, by eye */
 
 /* ---- the textures ------------------------------------------------------- */
 

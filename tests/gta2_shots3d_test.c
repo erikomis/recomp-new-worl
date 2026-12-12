@@ -454,6 +454,61 @@ static void test_puff_pool_full(void)
     CHECK(first == 0);
 }
 
+/* The flash's picture is a hash of the sprite's address and its first tick: the same twice, all four seen. */
+static void test_flash_pick_stable(void)
+{
+    int seen[4] = { 0, 0, 0, 0 }, i, k;
+    for (i = 0; i < 1000; i++) {
+        uint32_t addr = 0x100000u + (uint32_t)i * 0x40u, tick0 = 10u + (uint32_t)i % 7u;
+        int a = g3sh_flash_pick(addr, tick0), b = g3sh_flash_pick(addr, tick0);
+        CHECK(a == b && a >= 0 && a <= 3);
+        if (a >= 0 && a <= 3) seen[a]++;
+    }
+    for (k = 0; k < 4; k++) CHECK(seen[k] > 0);
+    CHECK(G3SH_FLASH_SIZE > 0.1f && G3SH_FLASH_SIZE < 0.5f);
+}
+
+/* One flash sprite lives 3 ticks (0xC6, 0xC7, 0xC8), two frames in the first: one birth, tick0 the first tick throughout. */
+static void test_flash_one_per_life(void)
+{
+    static g3sh_track_t track;
+    const float p[3] = { 3, 4, 1 };
+    const g3sh_slot_t *s;
+    int born = -1, births = 0, a, b;
+    g3sh_track_init(&track);
+    s = g3sh_track_note(&track, 0x2000, G3FX_FLASH, 0xC6, p, 10, &born);
+    births += born, a = g3sh_flash_pick(0x2000, s->tick0);
+    CHECK(s->tick0 == 10 && s->cls == G3FX_FLASH);
+    s = g3sh_track_note(&track, 0x2000, G3FX_FLASH, 0xC6, p, 10, &born);   /* the second frame of tick 10 */
+    births += born;
+    CHECK(s->tick0 == 10);
+    s = g3sh_track_note(&track, 0x2000, G3FX_FLASH, 0xC7, p, 11, &born);
+    births += born;
+    CHECK(s->tick0 == 10 && s->tick == 11);
+    s = g3sh_track_note(&track, 0x2000, G3FX_FLASH, 0xC8, p, 12, &born);
+    births += born, b = g3sh_flash_pick(0x2000, s->tick0);
+    CHECK(s->tick0 == 10 && births == 1 && a == b);
+}
+
+/* A dual pistol: at one tick one flash and two bullets; the flash is born once and not again on the next ticks. */
+static void test_flash_dual_pistol(void)
+{
+    static g3sh_track_t track;
+    const float pa[3] = { 5, 5, 1 }, pb[3] = { 5.2f, 5, 1 }, pc[3] = { 5.2f, 5.1f, 1 };
+    int born, flashes = 0, bullets = 0, t;
+    g3sh_track_init(&track);
+    for (t = 10; t <= 12; t++) {
+        g3sh_track_note(&track, 0xA000, G3FX_FLASH, 0xC6 + (t - 10), pa, (uint32_t)t, &born);
+        flashes += born && t == 10;
+        CHECK(!born || t == 10);
+        if (t == 10) {
+            g3sh_track_note(&track, 0xB000, G3FX_BULLET, -1, pb, 10, &born), bullets += born;
+            g3sh_track_note(&track, 0xC000, G3FX_BULLET, -1, pc, 10, &born), bullets += born;
+        }
+    }
+    CHECK(flashes == 1 && bullets == 2);
+}
+
 int main(void)
 {
     test_axis();
@@ -478,6 +533,9 @@ int main(void)
     test_puff_step();
     test_puff_pause();
     test_puff_pool_full();
+    test_flash_pick_stable();
+    test_flash_one_per_life();
+    test_flash_dual_pistol();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_shots3d: all tests passed\n");
     return 0;
