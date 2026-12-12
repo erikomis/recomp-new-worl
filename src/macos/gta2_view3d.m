@@ -2528,7 +2528,7 @@ static void live_camera(void) {
     if (c3) {
         v3d_cam_in_t ci;
         if (dt > 0 || !g_cam.have) gta2_controls3d_cam_input(src == V3D_SRC_CAR, &ci), ci_held = ci;
-        else {                                       /* the game time stands: the turn is dropped, the presses wait */
+        else {                                       /* the game time stands: the presses wait, the turn too until 0.1 s (C18) */
             gta2_controls3d_cam_still();
             ci = ci_held;
             ci.d_yaw = ci.d_pitch = 0, ci.centre = ci.set_yaw = 0;

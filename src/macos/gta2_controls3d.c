@@ -187,3 +187,8 @@ unsigned c3_cam_resync(unsigned taken, unsigned phys, int caps_locked, int caps_
     if (caps_locked && ((taken & caps) || (!caps_game && (may_take & caps)))) out |= caps;
     return out;
 }
+
+int c3_cam_still(c3_still_t *s, int moving, uint32_t now_ms) {
+    if (moving || !s->seen) { s->since = now_ms; s->seen = 1; }
+    return !moving && now_ms - s->since > C3_STILL_MS;   /* unsigned: across the clock's wrap */
+}

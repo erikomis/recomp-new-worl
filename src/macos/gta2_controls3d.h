@@ -99,6 +99,16 @@ unsigned c3_free_keys(const c3_bind_t b[12], int debug_keys);
  * none is added, except Caps Lock, which follows its lock: kept or added while locked (added only when the host
  * may take it and the game has no down of it), let go when unlocked. */
 unsigned c3_cam_resync(unsigned taken, unsigned phys, int caps_locked, int caps_game, unsigned may_take);
+/* The 3D view's frames with GTA III's camera, as the game time moves or stands (C18). A draw that only repeats
+ * a tick (the game time stands for a frame or two) keeps the mouse's and the stick's turn collected since the
+ * last drain for the next frame that moves; a game time standing for more than C3_STILL_MS of host time (F6's
+ * pause, a long stall) drops it. Zero-initialise. */
+#define C3_STILL_MS 100
+typedef struct { uint32_t since; int seen; } c3_still_t;   /* since: the host's clock (ms) at the last frame that moved */
+/* Each frame: `moving` the game time moved (or the camera's first frame), `now_ms` the host's clock (ms, any
+ * wrap). 1: drop the turn so far (the game time has stood for more than C3_STILL_MS); 0: use it (moving) or keep
+ * it waiting (standing). */
+int      c3_cam_still(c3_still_t *s, int moving, uint32_t now_ms);
 int      c3_step(int run);                         /* the turn step after `run` ticks held: 20, 40, then 48; 0 for run 0 */
 
 #endif

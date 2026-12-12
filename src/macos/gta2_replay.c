@@ -10,7 +10,10 @@
  *   GTA2_TICK_KEYS="60:up*60,130:left*15"  key down at world tick 60, up 60
  *                                          ticks later (names as GTA_KEYS;
  *                                          host-... goes to the host, once,
- *                                          its commas kept: host-mouse=40,0)
+ *                                          its commas kept: host-mouse=40,0;
+ *                                          mc-up .. mc-downright: a screen
+ *                                          direction for the 3D controls'
+ *                                          translator, held like a key)
  *   GTA2_TICK_LOG=path                      a line per tick: player, vehicle,
  *                                          cash, actions and the rand state
  *   GTA2_TICK_SHOTS="50,120"                the first frame flipped once the
@@ -32,13 +35,15 @@
 #include <strings.h>
 #include "win32hle.h"
 #include "gta_keys.h"
+#include "gta2_controls3d.h"
 #include "gta2_controls3d_host.h"
 
 #define TICK_VA  0x005E5BF8u
 #define GAME_VA  0x005EB4FCu
 #define RAND_VA  0x00595410u
 
-typedef struct { uint32_t tick; int vk, scan, down; char name[40]; } event_t;   /* the name: a key, or host-... (host-size=3840x2160) */
+/* The name: a key, host-... (host-size=3840x2160; vk -1) or mc-... (vk -2, scan its C3_* directions). */
+typedef struct { uint32_t tick; int vk, scan, down; char name[40]; } event_t;
 static event_t *g_events;
 static int g_nevents, g_next_event;
 static FILE *g_log;
@@ -63,6 +68,17 @@ static int by_tick(const void *a, const void *b) {
     const event_t *x = a, *y = b;
     if (x->tick != y->tick) return x->tick < y->tick ? -1 : 1;
     return y->down - x->down < 0 ? -1 : y->down - x->down > 0;   /* ups before downs on one tick */
+}
+/* The translator's screen directions by name (C3_* bits), or 0. */
+static int mc_dirs(const char *name) {
+    static const struct { const char *name; int dirs; } mc[] = {
+        { "mc-up", C3_UP }, { "mc-down", C3_DOWN }, { "mc-left", C3_LEFT }, { "mc-right", C3_RIGHT },
+        { "mc-upleft", C3_UP | C3_LEFT }, { "mc-upright", C3_UP | C3_RIGHT },
+        { "mc-downleft", C3_DOWN | C3_LEFT }, { "mc-downright", C3_DOWN | C3_RIGHT },
+    };
+    for (size_t i = 0; i < sizeof mc / sizeof mc[0]; i++)
+        if (!strcasecmp(name, mc[i].name)) return mc[i].dirs;
+    return 0;
 }
 static int by_u32(const void *a, const void *b) {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
@@ -95,12 +111,13 @@ int gta2_replay_start(void) {
             if (star) *star = 0, hold = strtol(star + 1, NULL, 10);
             int vk, scan;
             if (!strncasecmp(name, "host-", 5)) vk = -1, scan = 0, hold = 1;   /* a host command (host-3d: F9); the hook is set later */
+            else if ((scan = mc_dirs(name)) && hold >= 1) vk = -2;             /* before the key names (C15) */
             else if (!gta_keys_lookup(name, &vk, &scan) || hold < 1) { fprintf(stderr, "[replay] no key '%s'\n", name); continue; }
             g_events = realloc(g_events, sizeof *g_events * (size_t)(g_nevents + 2));
             uint32_t t = (uint32_t)strtoul(it, NULL, 10);
             event_t down = { t, vk, scan, 1, "" }, up = { t + (uint32_t)hold, vk, scan, 0, "" };
             snprintf(down.name, sizeof down.name, "%s", name), snprintf(up.name, sizeof up.name, "%s", name);
-            if (vk < 0) args_of = g_nevents;
+            if (vk == -1) args_of = g_nevents;
             g_events[g_nevents++] = down, g_events[g_nevents++] = up;
         }
         free(copy);
@@ -134,6 +151,11 @@ static void replay_tick(void) {
     while (g_next_event < g_nevents && g_events[g_next_event].tick <= t) {
         event_t *e = &g_events[g_next_event++];
         if (e->tick < t) continue;                       /* already past (the city began later) */
+        if (e->vk == -2) {                               /* the translator's direction, held like a key (C15: before host items) */
+            gta2_controls3d_script((unsigned)e->scan, e->down);
+            fprintf(stderr, "[replay] tick %u: %s %s\n", t, e->name, e->down ? "down" : "up");
+            continue;
+        }
         if (e->vk < 0) {                                 /* a host command, on its down only */
             if (e->down && gta_keys_host_hook) gta_keys_host_hook(e->name + 5), fprintf(stderr, "[replay] tick %u: %s\n", t, e->name);
             else if (e->down) fprintf(stderr, "[replay] tick %u: %s, no host to take it\n", t, e->name);

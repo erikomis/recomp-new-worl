@@ -636,10 +636,34 @@ static void test_cam_resync(void) {
     CHECK(c3_cam_resync(CAPS, 0, 1, 1, all & ~CAPS) == CAPS, "Caps taken before stays the host's while locked");
 }
 
+/* C18: a draw that repeats a tick keeps the turn for the next frame that moves; a game time standing for more than
+ * 0.1 s of host time (a pause) drops it, and keeps dropping it until the game time moves again. */
+static void test_cam_still(void) {
+    c3_still_t s = { 0 };
+    CHECK(!c3_cam_still(&s, 1, 1000), "a frame that moves uses the turn");
+    CHECK(!c3_cam_still(&s, 0, 1016), "a draw that repeats the tick: the turn waits");
+    CHECK(!c3_cam_still(&s, 0, 1033), "a second one: still waits");
+    CHECK(!c3_cam_still(&s, 1, 1050), "the next tick: used");
+    CHECK(!c3_cam_still(&s, 0, 1150), "0.1 s standing exactly: waits");
+    CHECK(c3_cam_still(&s, 0, 1151), "more than 0.1 s standing (a pause): dropped");
+    CHECK(c3_cam_still(&s, 0, 4000), "and dropped while the pause lasts");
+    CHECK(!c3_cam_still(&s, 1, 4016), "the game time moves again: used");
+    CHECK(!c3_cam_still(&s, 0, 4100), "a new stand waits again");
+    c3_still_t f = { 0 };
+    CHECK(!c3_cam_still(&f, 0, 500), "standing from the first frame: waits");
+    CHECK(!c3_cam_still(&f, 0, 600), "0.1 s from the first frame seen");
+    CHECK(c3_cam_still(&f, 0, 601), "then dropped");
+    c3_still_t w = { 0 };
+    CHECK(!c3_cam_still(&w, 1, 0xFFFFFFC0u), "moving just before the clock wraps");
+    CHECK(!c3_cam_still(&w, 0, 0x00000010u), "80 ms later, across the wrap: waits");
+    CHECK(c3_cam_still(&w, 0, 0x00000030u), "112 ms later, across the wrap: dropped");
+}
+
 int main(void) {
     test_step(); test_intent(); test_reach_every_heading(); test_half_turn_one_side(); test_walk_rule();
     test_intent_zero_releases(); test_release_on_every_change(); test_hand_keys_back(); test_no_double_key();
     test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_wrap_band(); test_acting_shape(); test_tether_circle(); test_cam_resync();
+    test_cam_still();
     if (fails) { printf("gta2_controls3d: %d failures\n", fails); return 1; }
     printf("gta2_controls3d: all passed\n");
     return 0;
