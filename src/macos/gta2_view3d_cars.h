@@ -39,7 +39,23 @@ typedef struct {
     uint32_t deltas;         /* car+8, the delta mask (its low five bits G3C_DENT_*: the dents); 0 if unread */
     uint32_t driver;         /* car+0x54 (sub_004221D0 writes it); 0 none or unread */
     uint8_t cari[2];         /* its model's CARI flags rec+0x0C, rec+0x0D (car_cari in gta2_view3d.m); 0 0 if no model or unread */
+    uint32_t sprite;         /* its absolute sprite index (car_sprite in gta2_view3d.m), V3D_CAR_NO_SPRITE if unread */
+    float part[4];           /* its image's part that shows: s0, t0, s1, t1, fractions of the image's width and height (the
+                                corners are that part's: opaque_part in gta2_view3d.m) */
 } v3d_car_t;
+#define V3D_CAR_NO_SPRITE 0xFFFFFFFFu
+
+/* gta2_view3d.m, for the cars' roof and rear lights (measured once a key and style: gta2_view3d_cars.m), on the drawing
+ * thread, from the style in memory by checked reads only (nothing written):
+ *  - gta2_view3d_style_id: what a measurement is kept against, the style [0x670684] and the level's number (a level
+ *    loads its own style, perhaps where the last one was);
+ *  - gta2_view3d_car_sprite: absolute sprite abs's size (SPRX, [style+0x20] + 8 abs: +4 w, +5 h) and its own palette,
+ *    the default one the game registers it with (not a remap), colour c as 0x00RRGGBB; 0 ok, -1 not readable;
+ *  - gta2_view3d_car_delta: delta n of sprite abs, its runs copied into runs (cap bytes) and their size; 1 read, 0 the
+ *    sprite has no delta n (its count, at +2 of its record in [style+0x54], is n or less), -1 not readable. */
+void gta2_view3d_style_id(uint32_t id[2]);
+int gta2_view3d_car_sprite(uint32_t abs, int wh[2], uint32_t pal[256]);
+int gta2_view3d_car_delta(uint32_t abs, int n, uint8_t *runs, uint32_t cap, uint32_t *size);
 
 /* A GTA III door's full swing (degrees) at GTA2's door frame 4 (the spec's decision 4; tuned by eye in Task 7). */
 #define V3D_DOOR_MAX_DEG 70.0f

@@ -145,6 +145,7 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  int ped_frame, ped_ticks, ped_per, ped_event, ped_sub;   /* a ped's, for people stage 2: see ped_read */
                  uint8_t car_door_frame[4]; uint32_t car_driver, car_door_user[4];   /* a car's doors, driver and door users: see car_doors_read */
                  uint8_t cari[2];                          /* a car's model's CARI flags +0x0C, +0x0D: see car_cari */
+                 uint32_t car_sprite;                      /* a car's absolute sprite index: see car_sprite */
 
                  uint8_t decal;                            /* the props table lays its card flat (draw_sprites, decal_geom) */
                  uint16_t bullet;                          /* a bullet in flight's object kind, else 0: see obj_read */
@@ -1665,6 +1666,8 @@ static int car_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s) {
     c.damage = s->car_damage, c.stage = s->car_stage, c.wreck_countdown = s->car_a9, c.deltas = s->car_deltas;
     memcpy(c.door_frame, s->car_door_frame, sizeof c.door_frame), c.driver = s->car_driver;
     memcpy(c.cari, s->cari, sizeof c.cari);
+    c.sprite = s->car_sprite;
+    memcpy(c.part, s->part, sizeof c.part);
     int nd = s->key >= 0 && s->key < 256 ? cari_doors(s->key, c.door_rx, c.door_ry) : -1;
     c.ndoors = nd > 0 ? nd : 0;
     return gta2_view3d_cars_draw(e, &c);
@@ -3936,6 +3939,73 @@ static void car_cari(int key, uint8_t out[2]) {
     out[0] = g_cari[key][0], out[1] = g_cari[key][1];
 }
 
+/* A car's absolute sprite index (v3d_sprite_t's car_sprite, v3d_car_t.sprite), as the trace read it (cardetail Task 1,
+ * cardetail_log below): [[style+0x14]+0], the car group's first index (sub_004BF2A0 for type 2, 0x004BF2B3), kept per
+ * style and level, plus the word [[car+0x50]+0x22], the car sprite's number in its group (sub_004BA230). It is the
+ * index SPRX [style+0x20] and the deltas' table [style+0x54] take (gta2_hd.c comp_map). V3D_CAR_NO_SPRITE when not
+ * read. */
+static uint32_t car_sprite(uint32_t car) {
+    static uint32_t key_style;
+    static int key_level = -2, grp_ok;
+    static uint16_t grp0;
+    uint32_t style = MEM32(STYLE_VA), grp = 0, spr = 0;
+    uint16_t fr = 0;
+    if (!car || !style) return V3D_CAR_NO_SPRITE;
+    if (style != key_style || g_level != key_level || !grp_ok) {   /* read again until it can be */
+        key_style = style, key_level = g_level;
+        grp_ok = !guest_read(style + 0x14, &grp, 4) && grp && !guest_read(grp, &grp0, 2);
+    }
+    if (!grp_ok || guest_read(car + 0x50, &spr, 4) || !spr || guest_read(spr + 0x22, &fr, 2)) return V3D_CAR_NO_SPRITE;
+    return (uint32_t)grp0 + fr;
+}
+
+/* For the cars' roof and rear lights (gta2_view3d_cars.h): the style's picture of a car sprite, checked reads only. */
+void gta2_view3d_style_id(uint32_t id[2]) { id[0] = MEM32(STYLE_VA), id[1] = (uint32_t)g_level; }
+
+/* The size from SPRX ([style+0x20] + 8 abs, sub_004BF280: +4 w, +5 h) and the palette the game registers the sprite
+ * with (0x004C27AB..0x004C27B7, before d3ddll's [0x5952E4]): its virtual palette is sub_004BF430(2, abs), the sprites'
+ * base [[style+0x0C]+2] plus abs (the jump table at 0x4BF4C0 sends type 2 to 0x004BF44F), the physical one PALX at
+ * [style+0x28] (sub_004BF530: the word at 2 * the virtual), its colours in PPAL [style+0x2C] as tiles_update reads a
+ * tile's: colour c of palette p at (p / 64) * 65536 + c * 256 + (p % 64) * 4, as B, G, R. PALX has 16384 entries; a
+ * physical palette past [style+0x8]'s count, as tiles_update, is not read. */
+int gta2_view3d_car_sprite(uint32_t abs, int wh[2], uint32_t pal[256]) {
+    static uint8_t page[255 * 256 + 4];              /* one palette's column of a PPAL page */
+    uint32_t style = MEM32(STYLE_VA), sprx = 0, base_tab = 0, palx = 0, ppal = 0;
+    uint16_t npal = 0, base = 0, p = 0;
+    uint8_t sz[2];
+    if (!style || guest_read(style + 0x20, &sprx, 4) || !sprx || guest_read(sprx + 8 * abs + 4, sz, 2) ||
+        guest_read(style + 0x0C, &base_tab, 4) || !base_tab || guest_read(base_tab + 2, &base, 2) ||
+        guest_read(style + 0x28, &palx, 4) || !palx || guest_read(style + 0x2C, &ppal, 4) || !ppal ||
+        guest_read(style + 0x8, &npal, 2))
+        return -1;
+    uint32_t vpal = (uint32_t)(uint16_t)(base + abs);   /* the game's 16-bit add */
+    if (vpal >= 16384 || guest_read(palx + 2 * vpal, &p, 2) || p >= npal ||
+        guest_read(ppal + (uint32_t)(p >> 6) * 65536 + (uint32_t)(p & 63) * 4, page, sizeof page))
+        return -1;
+    for (int c = 0; c < 256; c++) {
+        const uint8_t *q = page + c * 256;           /* B, G, R */
+        pal[c] = (uint32_t)q[2] << 16 | (uint32_t)q[1] << 8 | q[0];
+    }
+    wh[0] = sz[0], wh[1] = sz[1];
+    return 0;
+}
+
+/* The deltas' table [style+0x54] (gta2_hd.c comp_map, cd_deltas below): a count of sprites at +0, then per sprite a
+ * record: its delta count at +2, from +4 per delta a pointer and a u16 size. */
+int gta2_view3d_car_delta(uint32_t abs, int n, uint8_t *runs, uint32_t cap, uint32_t *size) {
+    uint32_t style = MEM32(STYLE_VA), tab = 0, rec = 0, data = 0;
+    uint16_t count = 0, sz = 0;
+    uint8_t cnt = 0;
+    if (n < 0 || !style || guest_read(style + 0x54, &tab, 4) || !tab || guest_read(tab, &count, 2) || abs >= count ||
+        guest_read(tab + 4 + abs * 4, &rec, 4) || !rec || guest_read(rec + 2, &cnt, 1))
+        return -1;
+    if (n >= cnt) return 0;
+    uint32_t d = rec + 4 + (uint32_t)n * 8;
+    if (guest_read(d, &data, 4) || guest_read(d + 4, &sz, 2) || !data || sz > cap || (sz && guest_read(data, runs, sz))) return -1;
+    *size = sz;
+    return 1;
+}
+
 /* A car's doors and driver (v3d_sprite_t's car_door_frame, car_driver, car_door_user), for a type 2 sprite's car: one
  * checked read of car+0x0C..+0x57. The four 16-byte Car_Doors at car+0x0C+16i (sub_0041F860; the loop at 0x00423A70
  * runs 4), each one's byte +0x00 its open frame, 0 shut .. 4 open (sub_00421A00 counts it up, sub_00421A80 down), and
@@ -5036,6 +5106,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     if (type == 2) g_pend.car = MEM32(spr + 8), g_pend.key = car_key(g_pend.car);   /* the owner: see car_key */
     if (type == 2) car_doors_read(g_pend.car, &g_pend);   /* its doors and driver (checked reads only) */
     if (type == 2) car_cari(g_pend.key, g_pend.cari);    /* its model's CARI flags (checked reads only) */
+    if (type == 2) g_pend.car_sprite = car_sprite(g_pend.car);   /* its absolute sprite index (checked reads only) */
     if (type == 3) ped_read(spr, &g_pend);
     for (int i = 0; i < 3; i++) g_pend.pos[i] = (float)(int32_t)MEM32(spr + 0x14 + 4 * (uint32_t)i) / 16384.0f;
     g_pend.heading = v3d_heading_of_ang16(MEM16(spr));

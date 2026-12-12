@@ -1318,10 +1318,18 @@ follow "3D cars".
   model's lamp points, lit exactly when GTA2 lights them (the car's delta
   mask, car+8: headlights bits 6/23, brake lights 5/22, read every frame), so
   a lamp a dent broke stays dark and a burnt car shows none. They are weak by
-  day and strong in the dark. The siren, roof and rear emergency lights are
-  not drawn yet. A cache converted before the coronas has no `corona`: the
-  log says "convert again for GTA III car lights" once and no light is
-  drawn. The 5 s line counts the lights drawn.
+  day and strong in the dark. The siren, the roof and for-hire lights and the
+  rear emergency lights (bits 15..18) are coronas too, lit while their bit is,
+  so the siren alternates as GTA2's does, and at full strength by day as GTA
+  III's sirens. GTA III's models have no point for them: each is placed where
+  GTA2's own picture of the car has it (the centre of that delta's pixels in
+  the style, mapped onto the model and dropped onto its roof), in the colour
+  of the delta's brightest pixels, measured once per car model and style; a
+  delta that cannot be read is no light, and the log names the model once. A
+  roof decal (the TV van's dish) and model 19's display are not lights. A
+  cache converted before the coronas has no `corona`: the log says "convert
+  again for GTA III car lights" once and no light is drawn. The 5 s line
+  counts the lights drawn.
 - The width can differ from GTA2's collision box, by design: the model keeps
   GTA III's proportions and is scaled uniformly from the length.
 - A GTA2 model the table gives `none` stays the box with its sprite; no key
