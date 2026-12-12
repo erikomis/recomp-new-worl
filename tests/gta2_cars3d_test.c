@@ -356,6 +356,132 @@ static void test_part_drawn(const char *v2)
     }
 }
 
+/* ---- dents by corner ---- */
+enum { DP_WING_LF, DP_WING_RF, DP_WING_LR, DP_WING_RR, DP_BUMP_FRONT, DP_BONNET, DP_BUMP_REAR, DP_BOOT, DP_WINDSCREEN,
+       DP_DOOR_LF, DP_DOOR_LR, DP_DOOR_RF, DP_DOOR_RR, DP_PREFIXES };
+
+/* A synthetic model: every prefix as an _ok/_dam pair (parts 2k, 2k+1), then an unpaired chassis_hi. */
+static g3c_part_t dent_parts[DP_PREFIXES * 2 + 1];
+static g3c_model_t dent_model;
+static void dent_build(void)
+{
+    static const char *const names[DP_PREFIXES] = { "wing_lf", "wing_rf", "wing_lr", "wing_rr", "bump_front", "bonnet",
+        "bump_rear", "boot", "windscreen", "door_lf", "door_lr", "door_rf", "door_rr" };
+    int k;
+    memset(dent_parts, 0, sizeof dent_parts);
+    for (k = 0; k < DP_PREFIXES; k++) {
+        snprintf(dent_parts[2 * k].name, sizeof dent_parts[0].name, "%s_hi_ok", names[k]);
+        snprintf(dent_parts[2 * k + 1].name, sizeof dent_parts[0].name, "%s_hi_dam", names[k]);
+        dent_parts[2 * k].pair = 2 * k + 1, dent_parts[2 * k + 1].pair = 2 * k, dent_parts[2 * k + 1].dam = 1;
+    }
+    strcpy(dent_parts[DP_PREFIXES * 2].name, "chassis_hi");
+    dent_parts[DP_PREFIXES * 2].pair = -1;
+    memset(&dent_model, 0, sizeof dent_model);
+    strcpy(dent_model.name, "dents");
+    dent_model.parts = dent_parts, dent_model.nparts = DP_PREFIXES * 2 + 1;
+}
+/* 1 if the _dam side of prefix k is the one drawn. */
+static int dented(int k, int state, uint32_t dents)
+{
+    return g3c_part_drawn_dented(&dent_model, (uint32_t)(2 * k + 1), state, dents);
+}
+static void dent_check_pair(int k, int state, uint32_t dents)
+{
+    CHECK(dented(k, state, dents) + g3c_part_drawn_dented(&dent_model, (uint32_t)(2 * k), state, dents) == 1);
+}
+
+static void test_dents_each_bit(void)
+{
+    static const struct { uint32_t bit; int parts[4]; } want[] = {
+        { G3C_DENT_RR, { DP_WING_RR, DP_BUMP_REAR, DP_BOOT, -1 } },
+        { G3C_DENT_RL, { DP_WING_LR, DP_BUMP_REAR, DP_BOOT, -1 } },
+        { G3C_DENT_FL, { DP_WING_LF, DP_BUMP_FRONT, DP_BONNET, -1 } },
+        { G3C_DENT_FR, { DP_WING_RF, DP_BUMP_FRONT, DP_BONNET, -1 } },
+        { G3C_DENT_SCREEN, { DP_WINDSCREEN, -1, -1, -1 } },
+    };
+    size_t w;
+    int k, j;
+    dent_build();
+    CHECK(G3C_DENT_RR == 0x01u && G3C_DENT_RL == 0x02u && G3C_DENT_FL == 0x04u && G3C_DENT_FR == 0x08u);
+    CHECK(G3C_DENT_SCREEN == 0x10u && G3C_DENT_MASK == 0x1Fu);
+    for (w = 0; w < sizeof want / sizeof want[0]; w++)
+        for (k = 0; k < DP_PREFIXES; k++) {
+            int expect = 0;
+            for (j = 0; j < 4; j++) expect |= want[w].parts[j] == k;
+            CHECK(dented(k, G3C_INTACT, want[w].bit) == expect);
+            dent_check_pair(k, G3C_INTACT, want[w].bit);
+        }
+}
+
+static void test_dents_doors(void)
+{
+    dent_build();
+    CHECK(!dented(DP_DOOR_LF, G3C_INTACT, G3C_DENT_FL) && !dented(DP_DOOR_LR, G3C_INTACT, G3C_DENT_FL));
+    CHECK(!dented(DP_DOOR_LF, G3C_INTACT, G3C_DENT_RL));
+    CHECK(dented(DP_DOOR_LF, G3C_INTACT, G3C_DENT_FL | G3C_DENT_RL) && dented(DP_DOOR_LR, G3C_INTACT, G3C_DENT_FL | G3C_DENT_RL));
+    CHECK(!dented(DP_DOOR_RF, G3C_INTACT, G3C_DENT_FL | G3C_DENT_RL) && !dented(DP_DOOR_RR, G3C_INTACT, G3C_DENT_FL | G3C_DENT_RL));
+    CHECK(!dented(DP_DOOR_RF, G3C_INTACT, G3C_DENT_FR) && !dented(DP_DOOR_RR, G3C_INTACT, G3C_DENT_RR));
+    CHECK(dented(DP_DOOR_RF, G3C_INTACT, G3C_DENT_FR | G3C_DENT_RR) && dented(DP_DOOR_RR, G3C_INTACT, G3C_DENT_FR | G3C_DENT_RR));
+    CHECK(!dented(DP_DOOR_LF, G3C_INTACT, G3C_DENT_FR | G3C_DENT_RR));
+    CHECK(dented(DP_DOOR_LF, G3C_INTACT, G3C_DENT_MASK) && dented(DP_DOOR_RR, G3C_INTACT, G3C_DENT_MASK));
+}
+
+static void test_dents_union(void)
+{
+    int k;
+    dent_build();
+    CHECK(dented(DP_BONNET, G3C_SMOKING, 0) && dented(DP_BUMP_FRONT, G3C_SMOKING, 0));
+    CHECK(!dented(DP_BOOT, G3C_SMOKING, 0) && !dented(DP_BUMP_REAR, G3C_SMOKING, 0) && !dented(DP_WING_LF, G3C_SMOKING, 0));
+    CHECK(dented(DP_BONNET, G3C_SMOKING, G3C_DENT_RL) && dented(DP_BUMP_FRONT, G3C_SMOKING, G3C_DENT_RL));
+    CHECK(dented(DP_BOOT, G3C_SMOKING, G3C_DENT_RL) && dented(DP_BUMP_REAR, G3C_SMOKING, G3C_DENT_RL) && dented(DP_WING_LR, G3C_SMOKING, G3C_DENT_RL));
+    CHECK(!dented(DP_WING_RR, G3C_SMOKING, G3C_DENT_RL) && !dented(DP_WING_LF, G3C_SMOKING, G3C_DENT_RL));
+    for (k = 0; k < DP_PREFIXES; k++) CHECK(dented(k, G3C_BURNING, 0) && dented(k, G3C_WRECKED, G3C_DENT_FL));
+}
+
+static void test_dents_flip(void)
+{
+    uint32_t d;
+    CHECK(g3c_dents_flip(G3C_DENT_FL) == G3C_DENT_RR);
+    CHECK(g3c_dents_flip(G3C_DENT_RR) == G3C_DENT_FL);
+    CHECK(g3c_dents_flip(G3C_DENT_FR) == G3C_DENT_RL);
+    CHECK(g3c_dents_flip(G3C_DENT_RL) == G3C_DENT_FR);
+    CHECK(g3c_dents_flip(G3C_DENT_SCREEN) == G3C_DENT_SCREEN);
+    CHECK(g3c_dents_flip(0) == 0);
+    for (d = 0; d <= G3C_DENT_MASK; d++) CHECK(g3c_dents_flip(g3c_dents_flip(d)) == d);
+}
+
+static void test_dents_follow_mask(void)
+{
+    uint32_t d = G3C_DENT_FL | G3C_DENT_SCREEN;
+    dent_build();
+    CHECK(dented(DP_WING_LF, G3C_INTACT, d) && dented(DP_WINDSCREEN, G3C_INTACT, d));
+    d = 0;                                          /* the respray clears the mask: the _ok sides are back */
+    CHECK(!dented(DP_WING_LF, G3C_INTACT, d) && !dented(DP_WINDSCREEN, G3C_INTACT, d) && !dented(DP_BONNET, G3C_INTACT, d));
+}
+
+static void test_dents_zero_same(void)
+{
+    g3c_cache_t c;
+    char why[256];
+    const g3c_model_t *m;
+    uint32_t i;
+    size_t s;
+    dent_build();
+    for (s = 0; s < 4; s++)
+        for (i = 0; i < dent_model.nparts; i++)
+            CHECK(g3c_part_drawn_dented(&dent_model, i, states[s], 0) == g3c_part_drawn(&dent_model, i, states[s]));
+    /* the unpaired part behaves as g3c_part_drawn whatever the dents */
+    for (s = 0; s < 4; s++) CHECK(g3c_part_drawn_dented(&dent_model, DP_PREFIXES * 2, states[s], G3C_DENT_MASK) == 1);
+    CHECK(!g3c_part_drawn_dented(&dent_model, dent_model.nparts, G3C_INTACT, 0) && !g3c_part_drawn_dented(NULL, 0, G3C_INTACT, 0));
+    if (g3c_open(&c, fix, why, sizeof why)) { CHECK(0); return; }   /* a v1 model: no pairs, unchanged */
+    m = g3c_model(&c, "testcar");
+    CHECK(m != NULL);
+    for (i = 0; m && i < m->nparts; i++)
+        for (s = 0; s < 4; s++)
+            CHECK(g3c_part_drawn_dented(m, i, states[s], G3C_DENT_MASK) == g3c_part_drawn(m, i, states[s]));
+    g3c_close(&c);
+}
+
 static void test_light_points(void)
 {
     g3c_cache_t c;
@@ -776,6 +902,8 @@ int main(int argc, char **argv)
     test_dent_and_emit(); test_retry_latch();
     test_part_drawn(argc > 4 ? argv[4] : NULL);
     test_light_points();
+    test_dents_each_bit(); test_dents_doors(); test_dents_union();
+    test_dents_flip(); test_dents_follow_mask(); test_dents_zero_same();
     test_open_missing_dir();
     test_open_truncated();
     test_open_bad_version();

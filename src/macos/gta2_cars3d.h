@@ -140,6 +140,27 @@ int g3c_car_state(uint16_t damage, uint8_t stage);
  * drawn. A v1 model has no pairs and no dam parts: drawn as INTACT. */
 int g3c_part_drawn(const g3c_model_t *m, uint32_t i, int state);
 
+/* A car's dent mask, the low five bits of its delta word (car+8: the bit table of the cardetail plan's task 1; a bit is
+ * set by a hit at its corner, sub_00422F00 and sub_004213D0, and cleared by the respray): the rear right, rear left,
+ * front left and front right corners, and the windscreen. */
+#define G3C_DENT_RR 0x01u
+#define G3C_DENT_RL 0x02u
+#define G3C_DENT_FL 0x04u
+#define G3C_DENT_FR 0x08u
+#define G3C_DENT_SCREEN 0x10u
+#define G3C_DENT_MASK 0x1Fu
+
+/* The mask of a car whose model is turned half a turn about z (a table entry with flip): its front left is the model's
+ * rear right, so FL <-> RR and FR <-> RL; the screen stays. Its own inverse. */
+uint32_t g3c_dents_flip(uint32_t dents);
+
+/* g3c_part_drawn with the car's dents: a paired part takes its _dam side when g3c_part_drawn's rule for state says
+ * dam, or when its corner's bit is set in dents; else its _ok side. The corner rule, by the part name's prefix:
+ * wing_lf/wing_rf/wing_lr/wing_rr: FL/FR/RL/RR; bump_front, bonnet: FL or FR; bump_rear, boot: RL or RR;
+ * windscreen: SCREEN; door_lf, door_lr: FL and RL; door_rf, door_rr: FR and RR. An unpaired part is as g3c_part_drawn.
+ * With dents 0 it is g3c_part_drawn. */
+int g3c_part_drawn_dented(const g3c_model_t *m, uint32_t i, int state, uint32_t dents);
+
 /* 1 if the car is drawn charred: WRECKED, or its table entry says burnt. */
 int g3c_charred(int state, int burnt_entry);
 

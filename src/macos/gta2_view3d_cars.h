@@ -36,6 +36,7 @@ typedef struct {
                                 sub_00421A80 down); all 0 if unread */
     int ndoors;              /* the model's CARI door list (sub_004BF210: rec + 14 + rec[4], rec its car info entry), at most 4 */
     int8_t door_rx[4], door_ry[4];   /* its points (px: +rx the car's left, +ry its nose); 0 doors if unread */
+    uint32_t deltas;         /* car+8, the delta mask (its low five bits G3C_DENT_*: the dents); 0 if unread */
     uint32_t driver;         /* car+0x54 (sub_004221D0 writes it); 0 none or unread */
 } v3d_car_t;
 

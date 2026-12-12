@@ -39,8 +39,12 @@
  *  - its damage, as GTA2 says it this frame (never latched: a car object
  *    reused for a new car starts intact): the state g3c_car_state gives
  *    from car+0x74 and car+0x8C picks the dented ("_dam") parts of a v2
- *    cache by g3c_part_drawn (smoking: the bonnet and front bumper; burning
- *    and blown up: every part that has one), and a blown-up car (from the
+ *    cache by g3c_part_drawn_dented (smoking: the bonnet and front bumper; burning
+ *    and blown up: every part that has one; and by corner, the car's dent mask
+ *    car+8 & G3C_DENT_MASK, turned by g3c_dents_flip for a flipped entry: the
+ *    wing, bumper, bonnet or boot of a hit corner, the windscreen, a door when
+ *    both its corners are hit; the respray clears the mask and the _ok parts
+ *    are back), and a blown-up car (from the
  *    explosion on, 0x7D01, the spec's decision 1) or a wreck the game places
  *    (the table's burnt) is drawn charred, as GTA III draws a wreck: the
  *    paint near black, the textures darkened, no env map, the prelight
@@ -51,11 +55,10 @@
  *    once GTA2 lights its own fire (car+0xA9, the countdown to the wreck's
  *    sprite, back at 0): none during the explosion, as in GTA2; a placed
  *    wreck never (g3c_emit_state): only the fire GTA2 draws for it;
- *  - no lights: GTA III's coronas would need the car's lights or siren
- *    state, and none was found readable (said once; see the report of
- *    Task 6: the car's delta mask at [car+8], which sub_0044B0C0 compares at
- *    0x0044B0C3, holds them, but which bit is which is the style's
- *    convention, not anything the code names).
+ *  - the delta mask (car+8, which sub_0044B0C0 compares at 0x0044B0C3) is read every frame (fx_read) and its bits are the
+ *    traced ones (cardetail Task 1): 0..3 the dents rear right, rear left, front left, front right, 4 the windscreen
+ *    (G3C_DENT_*, drawn here); 5/22 the brake lights, 6/23 the headlights, 15/16 the siren and 11..14/28..31 the doors'
+ *    frames, which this file does not use yet: no corona is drawn here, so no car shows a light.
  *
  * Resources: the cache (CPU) is read at start (gta2_main.c) or when the
  * option is turned on, and freed when it is turned off, all on the drawing
@@ -516,12 +519,13 @@ static void bind_frame(id<MTLRenderCommandEncoder> e, int trans) {
 }
 
 /* A model's solid items (or all, see-through ones queued), extras but the chosen one left out, and of a
- * part and its dented pair the one the car's state takes (g3c_part_drawn). An item of a door in the swung mask
+ * part and its dented pair the one the car's state and its dents take (g3c_part_drawn_dented; a swung door is the
+ * one drawn, ok or dam). An item of a door in the swung mask
  * (bit 1 << G3C_DOOR_*) is drawn, or its glass queued, with that door's matrix door_m[g]; door_m NULL or swung 0:
  * every item with m. */
 static void draw_model(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, int mi, const float m[16], const float col[2][4],
                        const float shade[4], int extra_part, float dist, int state, int charred,
-                       const float door_m[][16], unsigned swung) {
+                       const float door_m[][16], unsigned swung, uint32_t dents) {
     gmodel_t *g = &g_gm[mi];
     const g3c_model_t *md = &g_c.models[mi];
     cd_t d;
@@ -530,7 +534,7 @@ static void draw_model(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, int mi,
     [e setVertexBuffer:g->vb offset:0 atIndex:0];
     for (int i = 0; i < g->nitems; i++) {
         const item_t *it = &g->items[i];
-        int skip = !g3c_part_drawn(md, (uint32_t)it->part, state);
+        int skip = !g3c_part_drawn_dented(md, (uint32_t)it->part, state, dents);
         for (int k = 0; k < g->nextra; k++) skip |= g->extra[k] == it->part && it->part != extra_part;
         if (skip) continue;
         const float *im = door_m && it->door >= 0 && (swung >> it->door & 1u) ? door_m[it->door] : m;
@@ -579,8 +583,6 @@ int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_
         if (!g_v2_t0) g_v2_t0 = now;
         g_v2_frame = now - g_v2_t0 >= 1000, g_v2_n = 0, g_v2_lost = 0;
     }
-    static int said_lights;
-    if (!said_lights) said_lights = 1, fprintf(stderr, "[3d] cars: lights not shown (no readable state)\n");
     bind_frame(enc, 0);
     g_frame_ok = 1;
     return 1;
@@ -682,6 +684,8 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     float dist = hypotf(hypotf(mc[0] - eye[0], mc[1] - eye[1]), mc[2] - eye[2]);
     int extra = g->nextra ? g->extra[v3d_car_extra(car->car, g->nextra)] : -1;
     int burnt = en && en->burnt, state = g3c_car_state(car->damage, car->stage), charred = g3c_charred(state, burnt);
+    uint32_t dents = car->deltas & G3C_DENT_MASK;
+    if (en && en->flip) dents = g3c_dents_flip(dents);   /* the model's front is the car's back */
     int dent = g3c_dent_state(state, burnt), emit = g3c_emit_state(state, burnt, car->wreck_countdown);
     /* the motion, noted for every drawn car (radius 0 without a wheel model: no spin); the doors' dt is the game time
      * since the car's last note, taken before this one moves it on */
@@ -707,7 +711,7 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
             mul(mat, d44, door_m[gd]);
             frac[gd] = mo->door[gd], swung |= 1u << gd;
         }
-    draw_model(e, dev, mi, mat, col, shade, extra, dist, dent, charred, door_m, swung);
+    draw_model(e, dev, mi, mat, col, shade, extra, dist, dent, charred, door_m, swung, dents);
     /* the pose, for the car's people (gta2_view3d_cars_pose) */
     if (g_npose < MAX_POSES) {
         pose_rec_t *r = &g_pose[g_npose++];
@@ -744,7 +748,7 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
             /* GTA III turns the left wheels half a turn to face out; turning right is clockwise from above (-z) */
             wheel_local(m->wheels[k].pos, (front ? -steer : 0) + (left ? PI_F : 0), left ? spin : -spin, m->wheel_scale, wg->centre, w);
             mul(mat, w, wm);
-            draw_model(e, dev, g->wheel, wm, col, shade, -1, dist, dent, charred, NULL, 0);
+            draw_model(e, dev, g->wheel, wm, col, shade, -1, dist, dent, charred, NULL, 0, 0);
         }
     }
     g_n_model++;

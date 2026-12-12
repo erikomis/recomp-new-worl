@@ -742,6 +742,52 @@ int g3c_part_drawn(const g3c_model_t *m, uint32_t i, int state)
     return p->dam ? use_dam : !use_dam;
 }
 
+uint32_t g3c_dents_flip(uint32_t dents)
+{
+    uint32_t out = dents & ~(G3C_DENT_RR | G3C_DENT_RL | G3C_DENT_FL | G3C_DENT_FR);
+    if (dents & G3C_DENT_FL) out |= G3C_DENT_RR;
+    if (dents & G3C_DENT_RR) out |= G3C_DENT_FL;
+    if (dents & G3C_DENT_FR) out |= G3C_DENT_RL;
+    if (dents & G3C_DENT_RL) out |= G3C_DENT_FR;
+    return out;
+}
+
+/* 1 if the corner rule of the ok part's name dents it under dents. */
+static int dent_corner(const char *name, uint32_t d)
+{
+    static const struct { const char *prefix; uint32_t any, all; } rule[] = {
+        { "wing_lf", G3C_DENT_FL, 0 }, { "wing_rf", G3C_DENT_FR, 0 },
+        { "wing_lr", G3C_DENT_RL, 0 }, { "wing_rr", G3C_DENT_RR, 0 },
+        { "bump_front", G3C_DENT_FL | G3C_DENT_FR, 0 }, { "bonnet", G3C_DENT_FL | G3C_DENT_FR, 0 },
+        { "bump_rear", G3C_DENT_RL | G3C_DENT_RR, 0 }, { "boot", G3C_DENT_RL | G3C_DENT_RR, 0 },
+        { "windscreen", G3C_DENT_SCREEN, 0 },
+        { "door_lf", 0, G3C_DENT_FL | G3C_DENT_RL }, { "door_lr", 0, G3C_DENT_FL | G3C_DENT_RL },
+        { "door_rf", 0, G3C_DENT_FR | G3C_DENT_RR }, { "door_rr", 0, G3C_DENT_FR | G3C_DENT_RR },
+    };
+    size_t k;
+    for (k = 0; k < sizeof rule / sizeof rule[0]; k++) {
+        if (strncmp(name, rule[k].prefix, strlen(rule[k].prefix))) continue;
+        return rule[k].all ? (d & rule[k].all) == rule[k].all : (d & rule[k].any) != 0;
+    }
+    return 0;
+}
+
+int g3c_part_drawn_dented(const g3c_model_t *m, uint32_t i, int state, uint32_t dents)
+{
+    const g3c_part_t *p, *q, *ok;
+    uint32_t oki;
+    int use_dam;
+    if (!m || i >= m->nparts) return 0;
+    p = &m->parts[i];
+    if (p->pair < 0 || (uint32_t)p->pair >= m->nparts || (uint32_t)p->pair == i) return !p->dam;
+    q = &m->parts[p->pair];
+    if (q->pair != (int32_t)i || q->dam == p->dam) return !p->dam;
+    ok = p->dam ? q : p;
+    oki = p->dam ? (uint32_t)p->pair : i;
+    use_dam = !g3c_part_drawn(m, oki, state) || dent_corner(ok->name, dents & G3C_DENT_MASK);
+    return p->dam ? use_dam : !use_dam;
+}
+
 int g3c_charred(int state, int burnt_entry)
 {
     return state == G3C_WRECKED || burnt_entry != 0;

@@ -134,7 +134,7 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  uint16_t atlas_rect[4]; float uv[4][2]; uint32_t flags; float shade[4]; int blend;
                  float corner[4][3]; float part[4]; uint16_t over_rect[4]; float over_uv[4][2]; float over_shade[4];
                  uint32_t car; int key; uint8_t roof[3], roof_ok;
-                 int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage, car_a9;
+                 int fx_rel; uint8_t flame; uint16_t car_damage; uint8_t car_stage, car_a9; uint32_t car_deltas;
                  uint32_t va;                                             /* the sprite's guest address (g_pend_va) */
                  uint32_t ped, owner; int anim_state, ped_set; int remap; float ped_pos[3];   /* a ped's: see ped_read */
                  uint32_t ped_flags; uint8_t ped_in_car, ped_head_ok; float ped_heading;
@@ -187,7 +187,8 @@ enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
  * the word at car+0x74 (0..32000, 0x7D01 blown up), car_stage, the byte at
  * car+0x8C (3 smoking, 4 on fire), and car_a9, the byte at car+0xA9 (the
  * countdown to the wreck's sprite: 50 at the explosion, 0 once GTA2 lights
- * the wreck's fire), all 0 when the car could not be read.
+ * the wreck's fire), and car_deltas, the word at car+8 (the style's delta mask, whose low five bits are the dents:
+ * sub_00422F00 and sub_004213D0 set them, sub_0044B0C0 compares it at 0x0044B0C3), all 0 when the car could not be read.
  * A loose object's (obj_read, sprite types 4 and 5 only): obj, the object
  * ([sprite+8]), obj_model its kind ([obj+0x18]), -1 for any other sprite or
  * one not read; obj_frame, a traffic light's lamp bar's (kind 0xFF) frame
@@ -1626,7 +1627,7 @@ static int car_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s) {
     for (int k = 0; k < 3; k++) c.shade[k] = s->shade[k];
     c.alpha = s->blend == (5 | 6 << 8) ? s->shade[3] : 1.0f;
     memcpy(c.roof, s->roof, sizeof c.roof), c.roof_ok = s->roof_ok;
-    c.damage = s->car_damage, c.stage = s->car_stage, c.wreck_countdown = s->car_a9;
+    c.damage = s->car_damage, c.stage = s->car_stage, c.wreck_countdown = s->car_a9, c.deltas = s->car_deltas;
     memcpy(c.door_frame, s->car_door_frame, sizeof c.door_frame), c.driver = s->car_driver;
     int nd = s->key >= 0 && s->key < 256 ? cari_doors(s->key, c.door_rx, c.door_ry) : -1;
     c.ndoors = nd > 0 ? nd : 0;
@@ -3398,7 +3399,7 @@ static void shots_frame(void) {
 
 /* At a sprite's call: its fire fields (always), and with the check on, the frame's note of it. */
 static void fx_read(uint32_t spr, uint32_t type, v3d_sprite_t *s) {
-    s->fx_rel = -1, s->flame = 0, s->car_damage = 0, s->car_stage = 0, s->car_a9 = 0;
+    s->fx_rel = -1, s->flame = 0, s->car_damage = 0, s->car_stage = 0, s->car_a9 = 0, s->car_deltas = 0;
     uint8_t a9 = 0;
     if (type == 8 || type == 4) {
         int f = MEM16(spr + 0x22);
@@ -3409,6 +3410,8 @@ static void fx_read(uint32_t spr, uint32_t type, v3d_sprite_t *s) {
         uint8_t c[0xAA - 0x74];                      /* car+0x74 .. car+0xA9 in one read */
         if (!guest_read(s->car + 0x74, c, sizeof c))
             s->car_damage = (uint16_t)(c[0] | c[1] << 8), s->car_stage = c[0x8C - 0x74], s->car_a9 = a9 = c[0xA9 - 0x74];
+        uint8_t dl[4];                               /* car+8: the delta mask (setters sub_00422F00, sub_004213D0; read at 0x0044B0C3) */
+        if (!guest_read(s->car + 8, dl, sizeof dl)) s->car_deltas = (uint32_t)dl[0] | (uint32_t)dl[1] << 8 | (uint32_t)dl[2] << 16 | (uint32_t)dl[3] << 24;
     }
     if (shots_on()) shots_note(spr, type, s);       /* GTA2_3D_CHECK=shots */
     if (!fire_on()) return;
