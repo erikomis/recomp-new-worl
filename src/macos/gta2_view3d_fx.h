@@ -26,9 +26,12 @@
  * objects of kinds 254 and 265) are a streek tracer along their move, and the
  * sparks (0x7F..0x82, a bullet's impact or a car's scrape) a thin streek
  * trail while they move, else a small white quad; both followed by their
- * sprite's address (g3sh_track_note) for their move from tick to tick. A
- * cache without the shot textures keeps the electro gun's, the bullets' and
- * the sparks' sprites (and says so once); the jet needs only the flames.
+ * sprite's address (g3sh_track_note) for their move from tick to tick.
+ * Where the sparks born in a frame start at a bullet's end, a GTA III
+ * bullethitsmoke puff (see-through, from a fixed pool) marks the impact; a
+ * car's scrape gets none. A cache without the shot textures keeps the
+ * electro gun's, the bullets' and the sparks' sprites, and draws no puff
+ * (and says so once); the jet needs only the flames.
  *
  * Only what is drawn changes: the game's memory is read, never written.
  */

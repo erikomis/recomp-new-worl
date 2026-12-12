@@ -1,7 +1,7 @@
 /* GTA3 shots for GTA2's 3D view: what is new and testable in drawing GTA2's
  * weapon particles with GTA III's textures (the flamethrower's jet, the
- * electro gun's pieces, the bullet's tracer and the sparks; later the puff
- * and the flash). Pure C: no game data, no drawing, no allocation. Nothing here
+ * electro gun's pieces, the bullet's tracer, the sparks and the impact puff;
+ * later the flash). Pure C: no game data, no drawing, no allocation. Nothing here
  * is written to the game. The facts are the shots trace's
  * (.superpowers/sdd/fx2-research/shots-findings.md). */
 #ifndef GTA2_SHOTS3D_H
@@ -77,6 +77,11 @@ int g3sh_bullet_kind(int obj_kind);          /* 1 for those two kinds, else 0 */
  * Fixed: G3SH_TRACK slots, a slot freed when unseen more than G3SH_STALE ticks. */
 #define G3SH_TRACK 1024
 #define G3SH_STALE 3                /* world ticks */
+/* The bullets' ends (shots-findings 5: a bullet's sparks start where it was last seen 0..2 ticks before, and its
+ * sprite is often taken by a spark at once, so its slot is reborn): a ring of the last G3SH_ENDS. */
+#define G3SH_ENDS 64
+#define G3SH_END_TICKS 2            /* world ticks */
+typedef struct { float pos[3]; uint32_t tick; } g3sh_end_t;   /* a bullet's last place and the tick it was seen there */
 typedef struct {
     uint32_t addr, tick0, tick;     /* the sprite's address; the tick it was born and the one it was last seen */
     int cls, rel;                   /* its G3FX_* class and rel (-1 a bullet) */
@@ -86,9 +91,11 @@ typedef struct {
 typedef struct {
     g3sh_slot_t s[G3SH_TRACK];
     uint32_t replaced;              /* slots taken from a live particle (the table full) since init: the 5 s line */
+    g3sh_end_t ends[G3SH_ENDS];     /* the bullets' ends, at ends[nends % G3SH_ENDS] the next */
+    uint32_t nends;                 /* how many were pushed since init */
 } g3sh_track_t;
 
-void g3sh_track_init(g3sh_track_t *t);       /* empty, counters 0; also the effects' reset */
+void g3sh_track_init(g3sh_track_t *t);       /* empty, no ends, counters 0; also the effects' reset */
 
 /* A sighting of the sprite at addr, of class cls (G3FX_*) and rel (-1 for a
  * bullet), at pos in world tick `tick`. *born is 1 when it is a new particle:
@@ -98,12 +105,56 @@ void g3sh_track_init(g3sh_track_t *t);       /* empty, counters 0; also the effe
  * the place noted at its last tick's first sighting, has_motion 1, and the
  * place, rel and tick become this sighting's; a further sighting in the same
  * tick changes nothing. When every slot is live, the one least recently seen
- * (the first such on a tie) is replaced and counted in replaced. Never NULL. */
+ * (the first such on a tie) is replaced and counted in replaced. A bullet's
+ * slot reborn as anything, or replaced, first pushes the bullet's end (its
+ * place and tick) into ends. Never NULL. */
 const g3sh_slot_t *g3sh_track_note(g3sh_track_t *t, uint32_t addr, int cls, int rel, const float pos[3], uint32_t tick, int *born);
 
 /* Frees the slots unseen for more than G3SH_STALE ticks (or seen "after"
  * tick: time went back). */
 void g3sh_track_age(g3sh_track_t *t, uint32_t tick);
+
+/* 1 when a bullet was last seen at a tick in [tick - G3SH_END_TICKS, tick],
+ * within `within` of p in xy: a live bullet's slot (its place at its last
+ * tick) or one of the ends. Else 0. */
+int g3sh_track_bullet_end(const g3sh_track_t *t, const float p[3], float within, uint32_t tick);
+
+/* ---- the impact puff ------------------------------------------------------ */
+
+/* Single-link groups of the n points p: two points closer than `within`
+ * (block, in 3D) are in one group, and so on through the chain. group[i] is
+ * the index of its group's first point. Returns the number of groups. */
+int g3sh_groups(const float (*p)[3], int n, float within, int group[]);
+
+/* A bullet's impact: the sparks born in one frame grouped (g3sh_groups) this
+ * near, a puff for each group that starts at a bullet's end (car scrapes
+ * have the same sparks and no bullet: no puff). */
+#define G3SH_PUFF_NEAR 0.25f        /* block */
+
+/* GTA III's bullethitsmoke puff, a fixed pool aged by the effects' time. By eye: */
+#define G3SH_PUFFS 64
+#define G3SH_PUFF_LIFE 0.5f         /* s */
+#define G3SH_PUFF_SIZE0 0.25f       /* block: the side at birth... */
+#define G3SH_PUFF_SIZE1 0.6f        /* ...and at its life's end, linear between */
+#define G3SH_PUFF_ALPHA0 0.7f       /* at birth, linear down to 0 */
+typedef struct {
+    float pos[3], born, t, size, alpha; /* its place, the time it was emitted, t = its age / life, its side and alpha */
+    uint32_t seq;                   /* its order of emission (from 1) */
+    uint8_t live;
+} g3sh_puff_t;
+typedef struct {
+    g3sh_puff_t p[G3SH_PUFFS];
+    uint32_t nlive, replaced, seq;  /* the live puffs; the live ones replaced (the pool full) since init; the last seq */
+} g3sh_puffs_t;
+
+void g3sh_puffs_init(g3sh_puffs_t *q);       /* empty, counters 0 */
+/* A puff at pos, born at `now`: t 0, SIZE0, ALPHA0. When every one is live,
+ * the oldest (the lowest seq) gives way, counted in replaced. */
+void g3sh_puff_emit(g3sh_puffs_t *q, const float pos[3], float now);
+/* Each live puff at `now`: t = (now - born) / G3SH_PUFF_LIFE, size SIZE0 to
+ * SIZE1 and alpha ALPHA0 to 0, linear in t; dead past t 1 or when time went
+ * back (now before born). The same now twice changes nothing. */
+void g3sh_puffs_step(g3sh_puffs_t *q, float now);
 
 /* ---- the textures ------------------------------------------------------- */
 

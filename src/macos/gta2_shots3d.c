@@ -148,6 +148,11 @@ const g3sh_slot_t *g3sh_track_note(g3sh_track_t *t, uint32_t addr, int cls, int 
         s = free_s;
         if (!s) s = old, t->replaced++;              /* full: the least recently seen gives way */
     }
+    if (s->used && s->cls == G3FX_BULLET) {          /* a bullet's slot reborn or replaced: its end kept */
+        g3sh_end_t *e = &t->ends[t->nends++ % G3SH_ENDS];
+        for (k = 0; k < 3; k++) e->pos[k] = s->pos[k];
+        e->tick = s->tick;
+    }
     memset(s, 0, sizeof *s);
     s->addr = addr, s->tick0 = s->tick = tick, s->cls = cls, s->rel = rel, s->used = 1;
     for (k = 0; k < 3; k++) s->pos[k] = pos[k];
@@ -160,6 +165,96 @@ void g3sh_track_age(g3sh_track_t *t, uint32_t tick)
     int i;
     for (i = 0; i < G3SH_TRACK; i++)
         if (t->s[i].used && tick - t->s[i].tick > G3SH_STALE) t->s[i].used = 0;
+}
+
+static int end_near(const float a[3], uint32_t at, const float p[3], float within, uint32_t tick)
+{
+    float dx = a[0] - p[0], dy = a[1] - p[1];
+    return tick - at <= G3SH_END_TICKS && dx * dx + dy * dy <= within * within;   /* at after tick wraps: far */
+}
+
+int g3sh_track_bullet_end(const g3sh_track_t *t, const float p[3], float within, uint32_t tick)
+{
+    uint32_t i, n = t->nends < G3SH_ENDS ? t->nends : G3SH_ENDS;
+    for (i = 0; i < G3SH_TRACK; i++) {
+        const g3sh_slot_t *s = &t->s[i];
+        if (s->used && s->cls == G3FX_BULLET && end_near(s->pos, s->tick, p, within, tick)) return 1;
+    }
+    for (i = 0; i < n; i++)
+        if (end_near(t->ends[i].pos, t->ends[i].tick, p, within, tick)) return 1;
+    return 0;
+}
+
+static int group_root(int group[], int i)
+{
+    int r = i;
+    while (group[r] != r) r = group[r];
+    while (group[i] != r) {                          /* the path shortened */
+        int up = group[i];
+        group[i] = r, i = up;
+    }
+    return r;
+}
+
+int g3sh_groups(const float (*p)[3], int n, float within, int group[])
+{
+    int i, j, count = 0;
+    float w2 = within * within;
+    for (i = 0; i < n; i++) group[i] = i;
+    for (i = 0; i < n; i++)
+        for (j = i + 1; j < n; j++) {
+            float dx = p[i][0] - p[j][0], dy = p[i][1] - p[j][1], dz = p[i][2] - p[j][2];
+            if (dx * dx + dy * dy + dz * dz < w2) {
+                int a = group_root(group, i), b = group_root(group, j);
+                if (a < b) group[b] = a;             /* the lower index is the root: each group's first point */
+                else if (b < a) group[a] = b;
+            }
+        }
+    for (i = 0; i < n; i++) {
+        group[i] = group_root(group, i);
+        count += group[i] == i;
+    }
+    return count;
+}
+
+void g3sh_puffs_init(g3sh_puffs_t *q)
+{
+    memset(q, 0, sizeof *q);
+}
+
+void g3sh_puff_emit(g3sh_puffs_t *q, const float pos[3], float now)
+{
+    g3sh_puff_t *p = NULL;
+    int i, k;
+    for (i = 0; i < G3SH_PUFFS && !p; i++)
+        if (!q->p[i].live) p = &q->p[i];
+    if (!p) {                                        /* full: the oldest gives way */
+        p = &q->p[0];
+        for (i = 1; i < G3SH_PUFFS; i++)
+            if (q->p[i].seq < p->seq) p = &q->p[i];
+        q->replaced++;
+    } else q->nlive++;
+    memset(p, 0, sizeof *p);
+    for (k = 0; k < 3; k++) p->pos[k] = pos[k];
+    p->born = now, p->size = G3SH_PUFF_SIZE0, p->alpha = G3SH_PUFF_ALPHA0, p->seq = ++q->seq, p->live = 1;
+}
+
+void g3sh_puffs_step(g3sh_puffs_t *q, float now)
+{
+    int i;
+    for (i = 0; i < G3SH_PUFFS; i++) {
+        g3sh_puff_t *p = &q->p[i];
+        float t;
+        if (!p->live) continue;
+        t = (now - p->born) / G3SH_PUFF_LIFE;
+        if (!(t >= 0 && t <= 1)) {                   /* past its life, or time went back */
+            p->live = 0, q->nlive--;
+            continue;
+        }
+        p->t = t;
+        p->size = G3SH_PUFF_SIZE0 + (G3SH_PUFF_SIZE1 - G3SH_PUFF_SIZE0) * t;
+        p->alpha = G3SH_PUFF_ALPHA0 * (1 - t);
+    }
 }
 
 int g3sh_have(const int tex[G3SH_TEXS], int kind)

@@ -1,5 +1,6 @@
-/* GTA3 shots for GTA2's 3D view: the axis, the ribbon, the mean colour and the
- * textures each kind needs (src/macos/gta2_shots3d.c). Run under ASan/UBSan by CMake. */
+/* GTA3 shots for GTA2's 3D view: the axis, the ribbon, the mean colour, the
+ * textures each kind needs, the table of shots, the bullets' ends, the spark
+ * groups and the puff pool (src/macos/gta2_shots3d.c). Run under ASan/UBSan by CMake. */
 #include "gta2_shots3d.h"
 #include "gta2_fx3d.h"
 
@@ -321,6 +322,138 @@ static void test_track_full(void)
     CHECK(all);
 }
 
+/* Single-link groups: (0,0) and (0.2,0) within 0.25 of each other, (3,0) alone. */
+static void test_groups(void)
+{
+    const float p[3][3] = { { 0, 0, 2 }, { 0.2f, 0, 2 }, { 3, 0, 2 } };
+    int group[3] = { -1, -1, -1 };
+    CHECK(g3sh_groups(p, 3, 0.25f, group) == 2);
+    CHECK(group[0] == 0 && group[1] == 0 && group[2] == 2);
+    /* a chain links through its middle: 0 - 2 - 1 each 0.2 apart, the ends 0.4 apart, all the first's */
+    {
+        const float c[3][3] = { { 0, 0, 0 }, { 0.4f, 0, 0 }, { 0.2f, 0, 0 } };
+        CHECK(g3sh_groups(c, 3, 0.25f, group) == 1);
+        CHECK(group[0] == 0 && group[1] == 0 && group[2] == 0);
+    }
+    CHECK(g3sh_groups(p, 0, 0.25f, group) == 0);
+}
+
+/* A live bullet last seen at tick 10: its end counts for G3SH_END_TICKS ticks, within the distance in xy. */
+static void test_bullet_end_live(void)
+{
+    const float b[3] = { 1, 1, 2 }, near[3] = { 1.05f, 1, 2 }, far[3] = { 1.5f, 1, 2 };
+    int born;
+    g3sh_track_init(&track);
+    g3sh_track_note(&track, 0x3000, G3FX_BULLET, -1, b, 10, &born);
+    CHECK(G3SH_END_TICKS == 2 && G3SH_PUFF_NEAR == 0.25f);
+    CHECK(g3sh_track_bullet_end(&track, near, G3SH_PUFF_NEAR, 11) == 1);
+    CHECK(g3sh_track_bullet_end(&track, near, G3SH_PUFF_NEAR, 12) == 1);
+    CHECK(g3sh_track_bullet_end(&track, near, G3SH_PUFF_NEAR, 13) == 0);
+    CHECK(g3sh_track_bullet_end(&track, far, G3SH_PUFF_NEAR, 11) == 0);
+    CHECK(g3sh_track_bullet_end(&track, near, G3SH_PUFF_NEAR, 9) == 0);   /* before it was seen */
+    CHECK(track.nends == 0);
+}
+
+/* The bullet's sprite reused at once by a spark (shots-findings 5): its last place is kept in the ends. */
+static void test_bullet_end_reused(void)
+{
+    const float b0[3] = { 1, 0.625f, 2 }, b1[3] = { 1, 0.8125f, 2 }, sp[3] = { 1, 0.8f, 2 };
+    int born;
+    g3sh_track_init(&track);
+    g3sh_track_note(&track, 0x4000, G3FX_BULLET, -1, b0, 10, &born);
+    g3sh_track_note(&track, 0x4000, G3FX_BULLET, -1, b1, 11, &born);
+    g3sh_track_note(&track, 0x4000, G3FX_SPARK, 0x7F, sp, 12, &born);
+    CHECK(born == 1 && track.nends == 1);
+    CHECK(NEAR(track.ends[0].pos[1], 0.8125f) && track.ends[0].tick == 11);
+    CHECK(g3sh_track_bullet_end(&track, sp, G3SH_PUFF_NEAR, 12) == 1);
+    CHECK(g3sh_track_bullet_end(&track, sp, G3SH_PUFF_NEAR, 14) == 0);
+    /* a spark's slot reborn is no bullet end; the table full pushes the bullet it replaces */
+    g3sh_track_note(&track, 0x4000, G3FX_SPARK, 0x82, sp, 13, &born);
+    g3sh_track_note(&track, 0x4000, G3FX_SPARK, 0x7F, sp, 14, &born);   /* its rel went back: a new spark */
+    CHECK(born == 1 && track.nends == 1);
+    g3sh_track_init(&track);
+    CHECK(track.nends == 0);
+    {
+        int i;
+        for (i = 0; i <= G3SH_TRACK; i++)
+            g3sh_track_note(&track, 0x10000 + 0x40u * (uint32_t)i, G3FX_BULLET, -1, b0, 10, &born);
+        CHECK(track.replaced == 1 && track.nends == 1);
+    }
+    /* the ring keeps the last G3SH_ENDS: the oldest written over */
+    {
+        int i;
+        g3sh_track_init(&track);
+        for (i = 0; i <= G3SH_ENDS; i++) {
+            const float q[3] = { (float)i * 10, 0, 2 };
+            g3sh_track_note(&track, 0x5000, G3FX_BULLET, -1, q, 20, &born);
+            g3sh_track_note(&track, 0x5000, G3FX_SPARK, 0x7F, q, 20, &born);
+        }
+        const float first[3] = { 0, 0, 2 }, last[3] = { (float)G3SH_ENDS * 10, 0, 2 };
+        CHECK(track.nends == G3SH_ENDS + 1);
+        CHECK(g3sh_track_bullet_end(&track, first, G3SH_PUFF_NEAR, 20) == 0);
+        CHECK(g3sh_track_bullet_end(&track, last, G3SH_PUFF_NEAR, 20) == 1);
+    }
+}
+
+/* Three sparks born at one tick close together, no bullet ever noted (a car's scrape): a group, no bullet end. */
+static void test_puff_needs_bullet(void)
+{
+    const float p[3][3] = { { 5, 5, 2 }, { 5.1f, 5, 2 }, { 5, 5.12f, 2 } };
+    int group[3], born, i;
+    g3sh_track_init(&track);
+    for (i = 0; i < 3; i++) g3sh_track_note(&track, 0x6000 + 0x40u * (uint32_t)i, G3FX_SPARK, 0x7F, p[i], 30, &born);
+    CHECK(g3sh_groups(p, 3, G3SH_PUFF_NEAR, group) == 1);
+    CHECK(group[0] == 0 && group[1] == 0 && group[2] == 0);
+    CHECK(g3sh_track_bullet_end(&track, p[0], G3SH_PUFF_NEAR, 30) == 0);
+}
+
+static g3sh_puffs_t puffs;
+
+/* Born at 1.0: half its life at 1.25, size and alpha half way; past its life at 1.6, dead. */
+static void test_puff_step(void)
+{
+    const float p[3] = { 1, 2, 3 };
+    g3sh_puffs_init(&puffs);
+    CHECK(puffs.nlive == 0 && puffs.replaced == 0);
+    g3sh_puff_emit(&puffs, p, 1.0f);
+    CHECK(puffs.nlive == 1 && puffs.p[0].live && NEAR(puffs.p[0].size, G3SH_PUFF_SIZE0) && NEAR(puffs.p[0].alpha, G3SH_PUFF_ALPHA0));
+    CHECK(NEAR(puffs.p[0].pos[0], 1) && NEAR(puffs.p[0].pos[1], 2) && NEAR(puffs.p[0].pos[2], 3));
+    g3sh_puffs_step(&puffs, 1.25f);
+    CHECK(puffs.p[0].live && NEAR(puffs.p[0].t, 0.5f) && NEAR(puffs.p[0].size, 0.425f) && NEAR(puffs.p[0].alpha, 0.35f));
+    g3sh_puffs_step(&puffs, 1.6f);
+    CHECK(!puffs.p[0].live && puffs.nlive == 0);
+    /* time going back kills it too */
+    g3sh_puff_emit(&puffs, p, 2.0f);
+    g3sh_puffs_step(&puffs, 1.9f);
+    CHECK(puffs.nlive == 0);
+}
+
+/* The game paused: stepping twice at one time changes nothing. */
+static void test_puff_pause(void)
+{
+    const float p[3] = { 1, 2, 3 };
+    g3sh_puffs_init(&puffs);
+    g3sh_puff_emit(&puffs, p, 1.0f);
+    g3sh_puffs_step(&puffs, 1.1f);
+    g3sh_puff_t a = puffs.p[0];
+    g3sh_puffs_step(&puffs, 1.1f);
+    CHECK(memcmp(&a, &puffs.p[0], sizeof a) == 0 && puffs.nlive == 1);
+}
+
+/* 65 emits into 64: the oldest replaced and counted. */
+static void test_puff_pool_full(void)
+{
+    int i, first = 0;
+    g3sh_puffs_init(&puffs);
+    for (i = 0; i <= G3SH_PUFFS; i++) {
+        const float p[3] = { (float)i, 0, 2 };
+        g3sh_puff_emit(&puffs, p, 1.0f + 0.001f * (float)i);
+    }
+    CHECK(puffs.replaced == 1 && puffs.nlive == G3SH_PUFFS);
+    for (i = 0; i < G3SH_PUFFS; i++) first += puffs.p[i].live && puffs.p[i].pos[0] == 0;
+    CHECK(first == 0);
+}
+
 int main(void)
 {
     test_axis();
@@ -338,6 +471,13 @@ int main(void)
     test_track_gap();
     test_track_reset();
     test_track_full();
+    test_groups();
+    test_bullet_end_live();
+    test_bullet_end_reused();
+    test_puff_needs_bullet();
+    test_puff_step();
+    test_puff_pause();
+    test_puff_pool_full();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_shots3d: all tests passed\n");
     return 0;
