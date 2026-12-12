@@ -8,6 +8,7 @@
  * SRCALPHA / INVSRCALPHA, depth tested and not written. No ARC.
  */
 #import <Metal/Metal.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "gta2_view3d_cars.h"
@@ -33,6 +34,7 @@ static size_t g_ulen;
 static const v3d_dmap_t *g_map;
 static int g_frame_ok;                                            /* between gta2_view3d_shadow_frame's 1 and the flush */
 static int g_said_old;
+static float g_strength = V3D_SHADOW_STRENGTH;                    /* gta2_view3d_shadow_set_strength */
 
 static int gpu_init(id<MTLDevice> dev) {
     if (g_gpu) return g_gpu > 0 ? 0 : -1;
@@ -107,7 +109,7 @@ void gta2_view3d_shadow_box(float cx, float cy, float z, float heading, float ha
     v3d_shadow_vtx_t *v = &g_v[tex][g_nv[tex]];
     int n = v3d_shadow_mesh(g_map, cx, cy, z, heading, half_len, half_wid, v, MAX_VERTS - g_nv[tex]);
     if (n < 0) { g_lost++; return; }                   /* no room left this frame */
-    for (int i = 0; i < n; i++) v[i].a = V3D_SHADOW_STRENGTH * alpha;
+    for (int i = 0; i < n; i++) v[i].a = g_strength * alpha;
     g_nv[tex] += n;                                    /* 0: no ground under it, no shadow */
 }
 
@@ -151,6 +153,10 @@ void gta2_view3d_shadow_flush(id<MTLRenderCommandEncoder> e) {
         }
     }
     frame_end();                                       /* a shadow queued after this one is not drawn */
+}
+
+void gta2_view3d_shadow_set_strength(float s) {
+    g_strength = isnan(s) ? V3D_SHADOW_STRENGTH : s < 0.0f ? 0.0f : s > 1.0f ? 1.0f : s;
 }
 
 void gta2_view3d_shadow_exit(void) {

@@ -225,21 +225,23 @@ static int gpu_init(id<MTLDevice> dev) {
                     err ? err.localizedDescription.UTF8String : "?");
             return -1;
         }
-        id<MTLFunction> v = [lib newFunctionWithName:@"v3d_fx_vs"], f = [lib newFunctionWithName:@"v3d_fx_fs"];
+        /* the smoke's fragment takes the city's tone (it receives light); fire's and explosions' add light and do not */
+        id<MTLFunction> v = [lib newFunctionWithName:@"v3d_fx_vs"], f[2] = { [lib newFunctionWithName:@"v3d_fx_smoke_fs"],
+                                                                             [lib newFunctionWithName:@"v3d_fx_fs"] };
         for (int a = 0; a < 2; a++) {
             MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
-            d.vertexFunction = v, d.fragmentFunction = f;
+            d.vertexFunction = v, d.fragmentFunction = f[a];
             d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
             d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
             d.colorAttachments[0].blendingEnabled = YES;
             d.colorAttachments[0].sourceRGBBlendFactor = d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorSourceAlpha;
             d.colorAttachments[0].destinationRGBBlendFactor = d.colorAttachments[0].destinationAlphaBlendFactor =
                 a ? MTLBlendFactorOne : MTLBlendFactorOneMinusSourceAlpha;
-            g_pp[a] = v && f ? [dev newRenderPipelineStateWithDescriptor:d error:&err] : nil;
+            g_pp[a] = v && f[a] ? [dev newRenderPipelineStateWithDescriptor:d error:&err] : nil;
             if (!g_pp[a]) fprintf(stderr, "[3d] fx: pipeline: %s\n", err ? err.localizedDescription.UTF8String : "?");
             [d release];
         }
-        [v release], [f release], [lib release];
+        [v release], [f[0] release], [f[1] release], [lib release];
         MTLDepthStencilDescriptor *dd = [[MTLDepthStencilDescriptor alloc] init];
         dd.depthCompareFunction = MTLCompareFunctionLess, dd.depthWriteEnabled = NO;
         g_ds = [dev newDepthStencilStateWithDescriptor:dd];

@@ -97,6 +97,17 @@ void g3s_fog_blocks(const g3s_row_t *r, float out[2]);
 /* The game's light a = scene / G3S_DAY_SCENE clamped to [0, 1]; 1 for NaN. 1 means "the game draws its normal day"
  * (the lighting off gives a scene of 1.00, so 1 too). The hour source h1 and the tone take a, never the raw scene. */
 float g3s_game_light(float scene);
+/* The city's tone E, the light the hour takes away beyond what the game already took (the spec's "a regra da
+ * diferença"): per channel T = (Amb + Dir) of now over (Amb + Dir) of the cache's sunny 12:00, and E = min(1, T / a),
+ * a the game's light (g3s_game_light of the scene light at the world's end, never the raw scene light). So a city
+ * GTA2 already darkens is not darkened twice, and nothing is made brighter than the game made it. E is (1, 1, 1) with
+ * level_source (h1: the hour was chosen from a, so the game made the light), with a <= 0 or NaN, and with no cache or
+ * no row (the classic sky). Returns 1 when some channel's T is over a, the "hour brighter than the city" case, else 0;
+ * 0 too with level_source, no cache or no row. A channel whose midday is 0 keeps 1. */
+int g3s_tone(const g3s_cache_t *c, const g3s_row_t *now, float a, int level_source, float out[3]);
+/* The dark shadows' strength: now's Shdw / 255 clamped to [0, 1] (150 at sunny midday), classic when now is NULL
+ * (the classic sky: gta2_view3d_shadow.h's V3D_SHADOW_STRENGTH, as before the GTA III sky). */
+float g3s_shadow_strength(const g3s_row_t *now, float classic);
 /* Weather w's weight in a mix of from and to: 1 - mix for from, plus mix for to (both when from == to). */
 float g3s_weight(int from, int to, float mix, int w);
 

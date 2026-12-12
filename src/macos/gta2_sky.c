@@ -476,6 +476,32 @@ float g3s_game_light(float scene)
     return a < 0.0f ? 0.0f : a > 1.0f ? 1.0f : a;
 }
 
+int g3s_tone(const g3s_cache_t *c, const g3s_row_t *now, float a, int level_source, float out[3])
+{
+    int i, brighter = 0;
+    out[0] = out[1] = out[2] = 1.0f;
+    if (!c || !now || level_source) return 0;
+    for (i = 0; i < 3; i++) {
+        const g3s_row_t *noon = &c->rows[G3S_SUNNY][12];
+        float n = noon->c[G3S_AMB + i] + noon->c[G3S_DIR + i], t, e;
+        if (!(n > 0.0f)) continue;
+        t = (now->c[G3S_AMB + i] + now->c[G3S_DIR + i]) / n;
+        if (t > a) brighter = 1;
+        if (!(a > 0.0f)) continue;
+        e = t / a;
+        out[i] = e < 0.0f ? 0.0f : e < 1.0f ? e : 1.0f;
+    }
+    return brighter;
+}
+
+float g3s_shadow_strength(const g3s_row_t *now, float classic)
+{
+    float s;
+    if (!now) return classic;
+    s = now->c[G3S_SHDW] / 255.0f;
+    return s < 0.0f ? 0.0f : s > 1.0f ? 1.0f : s;
+}
+
 float g3s_weight(int from, int to, float mix, int w)
 {
     return (w == from ? 1.0f - mix : 0.0f) + (w == to ? mix : 0.0f);

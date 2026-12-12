@@ -10,8 +10,9 @@
  * (gta2_light_ambient() at gta2_view3d_draw_end, 0x0045A619) and makes the game's light a of it (g3s_game_light), the
  * hour (GTA2_3D_SKY, else F10's "3D sky time": h1 GTA2's light by g3s_hour_level of a, h2 the 3D clock from "3D sky
  * hour" with the game's time, h3 the Mac's clock, h4 the fixed hour), the weather (GTA2_3D_SKY, else "3D weather"; at
- * once, mix 1) and the mixed timecyc row. The city's uniforms then take SkyBot as the sky and fog colour and GTA III's
- * fog from FogSt to FarClp; gta2_view3d_sky_draw paints the gradient before the city.
+ * once, mix 1), the mixed timecyc row and the city's tone E (g3s_tone: what the hour takes beyond the game's light; 1
+ * under h1). The city's uniforms then take SkyBot as the sky and fog colour, E as the tone and GTA III's fog from FogSt
+ * to FarClp; gta2_view3d_sky_draw paints the gradient before the city.
  *
  * Classic draws exactly what the 3D view drew before: the caller's g_sky, tone 1, GTA III's fog off. Nothing here
  * reads or writes the game's memory: the hour and the weather live only in the 3D view.
@@ -31,6 +32,8 @@ void gta2_view3d_sky_exit(void);
 int gta2_view3d_sky_update(double game_t, float scene);
 /* This frame's game light a (g3s_game_light of the scene); valid when classic too. */
 float gta2_view3d_sky_light(void);
+/* A level's map was read anew (gta2_view3d.m): the once-a-level lines may be said again. */
+void gta2_view3d_sky_new_level(void);
 /* This frame's mixed row; NULL when classic. */
 const g3s_row_t *gta2_view3d_sky_row(void);
 /* This frame's hour, 0..24 (valid while the row is not NULL; the last one, or 12, otherwise). */
@@ -39,8 +42,8 @@ float gta2_view3d_sky_hour(void);
 const g3s_cache_t *gta2_view3d_sky_cache(void);
 /* Weather w's weight in this frame's mix (g3s_weight); 0 when classic. */
 float gta2_view3d_sky_weight(int weather);
-/* The city's uniforms' sky part. On: 1, sky = SkyBot / 255, tone = 1 (the sky's Task 5 puts E in), fog3 = (FogSt,
- * FarClp in blocks, 1, 0). Classic: 0, after writing tone = 1 and fog3 = 0; sky is left to the caller (g_sky). */
+/* The city's uniforms' sky part. On: 1, sky = SkyBot / 255, tone = (E, 1), fog3 = (FogSt, FarClp in blocks, 1, 0).
+ * Classic: 0, after writing tone = 1 and fog3 = 0; sky is left to the caller (g_sky). */
 int gta2_view3d_sky_uniforms(float sky[4], float tone[4], float fog3[4]);
 
 #ifdef __OBJC__

@@ -63,6 +63,8 @@ static int g_on;
 static float g_scene = 1.0f, g_a = 1.0f, g_hour = 12.0f, g_mix = 1.0f;
 static int g_src = -1, g_from, g_to;
 static g3s_row_t g_row;
+static float g_tone[3] = { 1.0f, 1.0f, 1.0f };       /* E (g3s_tone): 1 when classic */
+static int g_bright_said;                            /* "the hour is brighter than the city" said this level */
 static float g_level_a = -1.0f, g_level_hour;        /* h1's last a and hour: g3s_hour_level only when a changes */
 static double g_clock_t0 = -1;                       /* the 3D clock: the game time it started at, and its start hour */
 static int g_clock_start = -1;
@@ -186,13 +188,14 @@ static void check_report(void) {
         return;
     }
     int hm = (int)(g_hour * 60.0f + 0.5f) % (24 * 60);
-    fprintf(stderr, "[3d] sky: check: scene %.3f a %.3f hour %02d:%02d (%s) weather %s to %s mix %.2f E 1.00 1.00 1.00\n",
+    fprintf(stderr, "[3d] sky: check: scene %.3f a %.3f hour %02d:%02d (%s) weather %s to %s mix %.2f E %.2f %.2f %.2f\n",
             (double)g_scene, (double)g_a, hm / 60, hm % 60, k_src_name[g_src], k_weather_name[g_from], k_weather_name[g_to],
-            (double)g_mix);
+            (double)g_mix, (double)g_tone[0], (double)g_tone[1], (double)g_tone[2]);
 }
 
 int gta2_view3d_sky_update(double game_t, float scene) {
     g_scene = scene, g_a = g3s_game_light(scene), g_on = 0;
+    g3s_tone(NULL, NULL, g_a, 0, g_tone);            /* classic: tone 1, today's picture */
     if (g_exit) return 0;
     on_draw_thread();
     int want = gta_menu_gta2_sky3d();
@@ -235,19 +238,28 @@ int gta2_view3d_sky_update(double game_t, float scene) {
     g_from = g_to = g_env_ok ? g_env_weather : clamp_idx(gta_menu_gta2_sky3d_weather(), G3S_WEATHERS);
     g_mix = 1.0f;                                    /* at once; the sky's Task 8 blends a change */
     g3s_mix(&g_c, g_hour, g_from, g_to, g_mix, &g_row);
+    /* E: only what the hour takes beyond the game's light; never brighter (the hour brighter than the city said once a level) */
+    if (g3s_tone(&g_c, &g_row, g_a, src == SRC_LEVEL, g_tone) && !g_bright_said) {
+        int hm = (int)(g_hour * 60.0f + 0.5f) % (24 * 60);
+        g_bright_said = 1;
+        fprintf(stderr, "[3d] sky: the hour %02d:%02d (%s) is brighter than the city (the game's light a %.2f): E %.2f %.2f %.2f, "
+                        "the city keeps the game's light where the hour would lighten it\n", hm / 60, hm % 60,
+                k_src_name[src], (double)g_a, (double)g_tone[0], (double)g_tone[1], (double)g_tone[2]);
+    }
     g_on = 1;
     check_report();
     return 1;
 }
 
 float gta2_view3d_sky_light(void) { return g_a; }
+void gta2_view3d_sky_new_level(void) { g_bright_said = 0; }
 const g3s_row_t *gta2_view3d_sky_row(void) { return g_on ? &g_row : NULL; }
 float gta2_view3d_sky_hour(void) { return g_hour; }
 const g3s_cache_t *gta2_view3d_sky_cache(void) { return g_open && !g_exit ? &g_c : NULL; }
 float gta2_view3d_sky_weight(int weather) { return g_on ? g3s_weight(g_from, g_to, g_mix, weather) : 0.0f; }
 
 int gta2_view3d_sky_uniforms(float sky[4], float tone[4], float fog3[4]) {
-    tone[0] = tone[1] = tone[2] = tone[3] = 1.0f;    /* E: the sky's Task 5 */
+    tone[0] = g_tone[0], tone[1] = g_tone[1], tone[2] = g_tone[2], tone[3] = 1.0f;   /* E; 1 when classic */
     if (!g_on) {
         fog3[0] = fog3[1] = fog3[2] = fog3[3] = 0.0f;
         return 0;

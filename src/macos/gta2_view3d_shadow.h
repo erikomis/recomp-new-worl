@@ -9,8 +9,9 @@
  *
  * Placing (as GTA III's CShadows does for a car): the shadow is the car's model box turned with
  * the car, straight under it (no sun offset), strength 150/255 times the texture's alpha (the
- * midday Shdw of GTA III's timecyc.dat; GTA2 has no clock). A person's is a square under the
- * feet, also straight down (the owner's decision).
+ * midday Shdw of GTA III's timecyc.dat), or the hour's Shdw / 255 with the GTA III sky
+ * (gta2_view3d_shadow_set_strength). A person's is a square under the feet, also straight down
+ * (the owner's decision).
  *
  * On the ground: the rectangle is cut along the map's block lines (x and y whole numbers), and
  * each piece is laid on its own block's ground (v3d_ground_z) plus V3D_SHADOW_LIFT. A block's
@@ -28,7 +29,8 @@
 
 #include "gta2_view3d_map.h"
 
-/* GTA III's Shdw at midday, 150 of 255 (data/timecyc.dat, SUNNY), times the texture's alpha. */
+/* GTA III's Shdw at midday, 150 of 255 (data/timecyc.dat, SUNNY), times the texture's alpha: the strength by
+ * default, and with "3D sky" at classic. */
 #define V3D_SHADOW_STRENGTH (150.0f / 255.0f)
 /* A shadow lies this far (blocks) above the ground so that the ground does not cut it. */
 #define V3D_SHADOW_LIFT 0.01f
@@ -87,6 +89,9 @@ id<MTLTexture> gta2_view3d_shadow_texture(int tex);
  * The encoder's pipeline, depth state and buffers are then these: the caller sets its own. */
 void gta2_view3d_shadow_flush(id<MTLRenderCommandEncoder> enc);
 void gta2_view3d_shadow_exit(void);   /* the drawing thread's: the GPU objects released */
+/* The dark shadows' strength from now on (0..1, clamped; NaN keeps V3D_SHADOW_STRENGTH), on the drawing thread: the 3D
+ * view sets it each frame, the hour's Shdw / 255 with the GTA III sky, V3D_SHADOW_STRENGTH when classic. */
+void gta2_view3d_shadow_set_strength(float s);
 #endif
 
 #endif

@@ -24,9 +24,18 @@
  * tint: the game's own colour of its lit tiles (their vertex colour), which
  * the light level and the side's shade scale, ao: the corners' ambient
  * occlusion, x its strength (0 off) and y its radius in blocks, and the GTA
- * III sky's (gta2_view3d_sky.h): tone, the city's tone E (rgb; 1 until the
- * sky's Task 5 puts it in), and fog3, GTA III's fog: x FogSt and y FarClp in
- * blocks, z on (0: off, so classic, the top-down check and the radar).
+ * III sky's (gta2_view3d_sky.h): tone, the city's tone E (rgb, g3s_tone; 1
+ * when classic, under h1, in the top-down check and the radar), and fog3,
+ * GTA III's fog: x FogSt and y FarClp in blocks, z on (0: off, so classic,
+ * the top-down check and the radar).
+ *
+ * The tone multiplies what receives light, after its shade: the city's lit()
+ * (so the ambient occlusion's lids and the water too), the cars, the people,
+ * the props (their shade, a pickup's own light too; not a traffic light's lit
+ * lens), the solid sprites, the sprites blended over what is behind, and GTA
+ * III's smoke. What gives light keeps it: the sprites added (destination ONE,
+ * v3d_spr_fs_add), GTA III's fire and explosions, the sky, the coronas, the
+ * pools, the beams and the dark shadows.
  *
  * The fog (V3D_MSL_FOG's v3d_fog, every library here): the larger of today's
  * term (fog: 20 to 40 blocks, the floor) and GTA III's, from FogSt to FarClp,
@@ -62,7 +71,8 @@
  * first texel that shows, up to 32. v3d_spr_fs is
  * the solid draw (the colour key's texels cut), v3d_spr_fs_blend the
  * blended one (the game's blend state on the pipeline; its fog thins it),
- * v3d_spr_fs_id the top-down check's, writing class info & 0xFF (64: a
+ * v3d_spr_fs_add the blended one whose destination is ONE (light added: no
+ * tone), v3d_spr_fs_id the top-down check's, writing class info & 0xFF (64: a
  * car's top, compared without the tiles' shade: its own is in col).
  */
 #ifndef GTA2_VIEW3D_SHADERS_METAL_H
@@ -134,7 +144,7 @@ V3D_MSL_FOG
 "        float f = ambient_ao(in.st, in.ao, u.ao.x, u.ao.y);\n"
 "        shade = in.lidl >= 0 ? u.tint.rgb * min(in.lidl, f) : in.shade * f;\n"
 "    }\n"
-"    float3 rgb = c.rgb * shade;\n"
+"    float3 rgb = c.rgb * shade * u.tone.rgb;\n"
 "    rgb = mix(rgb, u.sky.rgb, v3d_fog(in.dist, u));\n"
 "    return float4(rgb, 1);\n"
 "}\n"
@@ -219,9 +229,14 @@ V3D_MSL_FOG
 "fragment float4 v3d_spr_fs(SPO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
 "    float4 x = spr_tex(in, t, s);\n"
 "    if (x.a < 0.5f) discard_fragment();\n"
-"    return float4(mix(x.rgb * in.col.rgb, u.sky.rgb, spr_fog(in, u)), 1);\n"
+"    return float4(mix(x.rgb * in.col.rgb * u.tone.rgb, u.sky.rgb, spr_fog(in, u)), 1);\n"
 "}\n"
 "fragment float4 v3d_spr_fs_blend(SPO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float4 x = spr_tex(in, t, s);\n"
+"    if (x.a < 0.5f / 255.0f) discard_fragment();\n"
+"    float4 c = x * in.col; c.rgb *= u.tone.rgb; c.a *= 1 - spr_fog(in, u); return c;\n"
+"}\n"
+"fragment float4 v3d_spr_fs_add(SPO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
 "    float4 x = spr_tex(in, t, s);\n"
 "    if (x.a < 0.5f / 255.0f) discard_fragment();\n"
 "    float4 c = x * in.col; c.a *= 1 - spr_fog(in, u); return c;\n"
@@ -271,7 +286,7 @@ V3D_MSL_FOG
  * material's (all 1, less on a burnt car: gta2_view3d_cars.m's CHAR_*).
  * Lit as RenderWare lights a vehicle: prelight + ambient + the sun on the
  * normal, times the material and its texture, plus the env map, then the
- * game's light of the car, then the city's fog. */
+ * game's light of the car and the city's tone, then the city's fog. */
 static const char *k_v3d_cars_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
@@ -303,7 +318,7 @@ V3D_MSL_FOG
 "        float2 e = float2(dot(n, d.camx.xyz), -dot(n, d.camy.xyz)) * 0.5f + 0.5f;\n"
 "        rgb += env.sample(s, e).rgb * d.light.w;\n"
 "    }\n"
-"    rgb *= d.shade.rgb;\n"
+"    rgb *= d.shade.rgb * u.tone.rgb;\n"
 "    float a = c.a * d.shade.a;\n"
 "    if (d.misc.x > 0) {\n"
 "        const float bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };\n"
@@ -328,7 +343,9 @@ V3D_MSL_FOG
  * else 1), light.w the fade (1 none; under 1 a loose object fading at the
  * view's edge, cut by the cars' ordered dither). Lit as the cars are but with no sun (the models have no normals):
  * prelight + ambient, times the material and its texture, times the scene's
- * tint and the lid's light level at the foot, then the city's fog. */
+ * tint, the lid's light level at the foot and the city's tone, then the
+ * city's fog. A pickup (misc.y over 0, G3O_PICKUP_LIGHT) has that light in
+ * place of the prelight and the tint and lid, still times the tone. */
 static const char *k_v3d_props_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
@@ -346,8 +363,8 @@ V3D_MSL_FOG
 "    float3 w = float3(dot(m.r0, p), dot(m.r1, p), dot(m.r2, p));\n"
 "    OO o; o.pos = u.vp * float4(w, 1); o.uv = float2(a.uv);\n"
 "    o.pre = float3(a.pre.rgb) / 255.0f;\n"
-"    o.shade = u.tint.rgb * u.lid[min(uint(m.misc.x), 3u)];\n"
-"    if (m.misc.y > 0) { o.pre = float3(m.misc.y); o.shade = float3(1); }   /* a pickup's own light (G3O_PICKUP_LIGHT) */\n"
+"    o.shade = u.tint.rgb * u.lid[min(uint(m.misc.x), 3u)] * u.tone.rgb;\n"
+"    if (m.misc.y > 0) { o.pre = float3(m.misc.y); o.shade = u.tone.rgb; }   /* a pickup's own light (G3O_PICKUP_LIGHT) */\n"
 "    o.dist = distance(w, u.eye.xyz);\n"
 "    return o;\n"
 "}\n"
@@ -373,7 +390,9 @@ V3D_MSL_FOG
  * vertex colour (rgb, and alpha the particle's fade). U is the city's
  * (buffer 1 of the vertex, 0 of the fragment stage). The pipeline's blend
  * says how it adds: fire and explosions SRCALPHA, ONE (light added, as GTA
- * III draws them); smoke SRCALPHA, INVSRCALPHA. The city's fog thins both. */
+ * III draws them: v3d_fx_fs); smoke SRCALPHA, INVSRCALPHA, which receives
+ * light and so takes the city's tone (v3d_fx_smoke_fs). The city's fog thins
+ * both. */
 static const char *k_v3d_fx_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
@@ -386,10 +405,20 @@ V3D_MSL_FOG
 "    FO o; o.pos = u.vp * float4(p, 1); o.uv = float2(a.uv); o.col = float4(a.col); o.dist = distance(p, u.eye.xyz);\n"
 "    return o;\n"
 "}\n"
-"fragment float4 v3d_fx_fs(FO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"static float4 fx_col(FO in, texture2d<float> t, sampler s, constant U &u) {\n"
 "    float4 c = t.sample(s, in.uv) * in.col;\n"
 "    c.a *= 1 - v3d_fog(in.dist, u);\n"
+"    return c;\n"
+"}\n"
+"fragment float4 v3d_fx_fs(FO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float4 c = fx_col(in, t, s, u);\n"
 "    if (c.a < 0.5f / 255.0f) discard_fragment();\n"
+"    return c;\n"
+"}\n"
+"fragment float4 v3d_fx_smoke_fs(FO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float4 c = fx_col(in, t, s, u);\n"
+"    if (c.a < 0.5f / 255.0f) discard_fragment();\n"
+"    c.rgb *= u.tone.rgb;\n"
 "    return c;\n"
 "}\n";
 
@@ -409,8 +438,8 @@ V3D_MSL_FOG
  * light of the ped (rgb) and its fade (a), the sun's direction (the cars'),
  * light: x ambient, y the sun, z textured. Lit as the cars are: prelight +
  * ambient + the sun on the normal, times the material and its texture (its
- * see-through texels cut), then the game's light of the ped, then the city's
- * fog; a fading ped cut by the cars' ordered dither. */
+ * see-through texels cut), then the game's light of the ped and the city's
+ * tone, then the city's fog; a fading ped cut by the cars' ordered dither. */
 static const char *k_v3d_peds_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
@@ -442,7 +471,7 @@ V3D_MSL_FOG
 "    if (d.light.z > 0) c *= t.sample(s, in.uv);\n"
 "    if (c.a < 0.5f) discard_fragment();\n"
 "    float3 n = normalize(in.n);\n"
-"    float3 rgb = c.rgb * (in.pre + d.light.x + d.light.y * max(dot(n, d.sun.xyz), 0.0f)) * d.shade.rgb;\n"
+"    float3 rgb = c.rgb * (in.pre + d.light.x + d.light.y * max(dot(n, d.sun.xyz), 0.0f)) * d.shade.rgb * u.tone.rgb;\n"
 "    if (d.shade.a < 0.999f) {\n"
 "        const float bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };\n"
 "        uint2 g = uint2(in.pos.xy) & 3u;\n"
@@ -456,8 +485,9 @@ V3D_MSL_FOG
  * vertex is v3d_shadow_vtx_t (gta2_view3d_shadow.h: place on the ground in
  * blocks, uv, alpha). U is the city's (buffer 1 of the vertex, 0 of the
  * fragment stage). The colour is black; its alpha the texture's (shad_car or
- * shad_ped) times the vertex's (GTA III's 150/255 times the fade), thinned by
- * the city's fog. The pipeline blends SRCALPHA, INVSRCALPHA. */
+ * shad_ped) times the vertex's (the strength, GTA III's 150/255 or the hour's
+ * Shdw / 255, times the fade), thinned by the city's fog; no tone. The
+ * pipeline blends SRCALPHA, INVSRCALPHA. */
 static const char *k_v3d_shadow_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"

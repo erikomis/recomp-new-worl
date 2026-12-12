@@ -770,7 +770,8 @@ static id<MTLComputePipelineState> g_cmp_pp;
 static id<MTLDepthStencilState> g_ds_on, g_ds_off, g_ds_test;   /* test and write; neither; test only */
 static id<MTLDepthStencilState> g_ds_behind;         /* only where something nearer was drawn, not written: the arrows through walls */
 static id<MTLRenderPipelineState> g_spr_pp[2];       /* what moves, solid: [check: with the class target] */
-static id<MTLFunction> g_spr_vs, g_spr_bfs;          /* ...blended: a pipeline per blend state the game uses, made as met */
+static id<MTLFunction> g_spr_vs, g_spr_bfs, g_spr_afs;   /* ...blended: a pipeline per blend state the game uses, made as met
+                                                         (g_spr_afs where the destination is ONE: light added, no tone) */
 #define SPR_BLENDS 8
 static struct { int used, key; id<MTLRenderPipelineState> p; } g_spr_bp[SPR_BLENDS];   /* p nil: could not be made */
 static id<MTLSamplerState> g_smp[2][2];              /* [bilinear][mipmapped] */
@@ -1042,6 +1043,7 @@ static void map_update(void) {
             return;
         }
         g_dmap_va = dmap, g_level = level, g_map_live = 1;
+        gta2_view3d_sky_new_level();                 /* the sky's once-a-level lines */
         memcpy(g_dmap_key, key, sizeof key);
         g_water_n = water_tiles_read(g_water, g_water_src, sizeof g_water_src);   /* before any chunk_build */
         g_water_faces = g_water_log_tile = 0;
@@ -1326,13 +1328,15 @@ static id<MTLRenderPipelineState> make_spp(id<MTLDevice> dev, id<MTLFunction> v,
     [d release];
     return p;
 }
-/* The blended pipeline for the game's blend state, nil if it cannot be made (said once). */
+/* The blended pipeline for the game's blend state, nil if it cannot be made (said once). A destination of ONE adds
+ * light, which the city's tone does not darken (v3d_spr_fs_add); any other takes it (v3d_spr_fs_blend). */
 static id<MTLRenderPipelineState> spr_blend_pp(int blend) {
     for (int i = 0; i < SPR_BLENDS; i++) if (g_spr_bp[i].used && g_spr_bp[i].key == blend) return g_spr_bp[i].p;
     for (int i = 0; i < SPR_BLENDS; i++) {
         if (g_spr_bp[i].used) continue;
         g_spr_bp[i].used = 1, g_spr_bp[i].key = blend;   /* tried once: a failure is not tried again each frame */
-        g_spr_bp[i].p = make_spp(g_spr_vs.device, g_spr_vs, g_spr_bfs, 0, blend);
+        int src = blend & 0xFF, add = src != 12 && src != 13 && blend_factor(blend >> 8 & 0xFF) == MTLBlendFactorOne;
+        g_spr_bp[i].p = make_spp(g_spr_vs.device, g_spr_vs, add ? g_spr_afs : g_spr_bfs, 0, blend);
         if (g_spr_bp[i].p) return g_spr_bp[i].p;
         break;
     }
@@ -1379,6 +1383,7 @@ static int city_init(void) {
         g_water_pp = make_pp(dev, lib, @"v3d_water_vs", @"v3d_water_fs", 0, 0);
         if (!g_water_pp) fprintf(stderr, "[3d] water: no pipeline for GTA III's water; the water is drawn as its tiles\n");
         g_spr_vs = [lib newFunctionWithName:@"v3d_spr_vs"], g_spr_bfs = [lib newFunctionWithName:@"v3d_spr_fs_blend"];
+        g_spr_afs = [lib newFunctionWithName:@"v3d_spr_fs_add"];
         for (int c = 0; c < 2; c++) {
             id<MTLFunction> f = [lib newFunctionWithName:c ? @"v3d_spr_fs_id" : @"v3d_spr_fs"];
             g_spr_pp[c] = g_spr_vs && f ? make_spp(dev, g_spr_vs, f, c, 0) : nil;
@@ -1409,7 +1414,7 @@ static int city_init(void) {
     }
     for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) if (!g_pp[i][j]) return -1;
     if (!g_mask_pp || !g_shade_pp || !g_cmp_pp || !g_ds_on || !g_ds_off || !g_ds_test) return -1;
-    if (!g_spr_pp[0] || !g_spr_pp[1] || !g_spr_bfs) return -1;   /* what moves cannot be drawn: the world stays 2D */
+    if (!g_spr_pp[0] || !g_spr_pp[1] || !g_spr_bfs || !g_spr_afs) return -1;   /* what moves cannot be drawn: the world stays 2D */
     g_city = 1;
     return 0;
 }
@@ -2840,6 +2845,8 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
     memcpy(o + 2 * n3, edge, sizeof edge[0] * (size_t)ne);
     v3d_uni_t w = *u, s = *u;
     w.fog[2] = 0;                                    /* a pointer: not lost in the fog */
+    w.tone[0] = w.tone[1] = w.tone[2] = 1;           /* ...nor darkened by the hour (the arrows share the sprites' fragments) */
+    s.tone[0] = s.tone[1] = s.tone[2] = 1;
     memset(w.ao, 0, sizeof w.ao), memset(s.ao, 0, sizeof s.ao);   /* no ambient occlusion on the arrows */
     memset(s.vp, 0, sizeof s.vp), s.vp[0] = s.vp[5] = s.vp[10] = s.vp[15] = 1, s.fog[2] = 0;   /* the edge's: clip space as given */
     [e setCullMode:MTLCullModeNone];
@@ -2886,6 +2893,8 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     mat_mul(proj, view, vp);
     g_depth = sized(g_depth, color, MTLPixelFormatDepth32Float, MTLTextureUsageRenderTarget);
     gta2_view3d_sky_update(g_game_t, g_scene);       /* GTA III's sky this frame, from the light read at the world's end */
+    /* the dark shadows: the hour's Shdw / 255 with the GTA III sky, today's 150/255 when classic */
+    gta2_view3d_shadow_set_strength(g3s_shadow_strength(gta2_view3d_sky_row(), V3D_SHADOW_STRENGTH));
     v3d_uni_t u;
     uniforms(&u, vp, g_cam.eye, 1, 1);
     MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];

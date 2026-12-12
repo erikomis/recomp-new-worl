@@ -1,9 +1,10 @@
 /* GTA III sky for GTA2's 3D view: the sky cache loader, the time cycle mix, the
- * clock, the fog, the game's light, the weathers' weights and the horizon. argv[1] is a fixture folder written by
+ * clock, the fog, the game's light, the city's tone, the shadows' strength, the weathers' weights and the horizon. argv[1] is a fixture folder written by
  * `python3 -I tools/gta3_xbox_sky.py fixture <dir>`; damaged copies are made
  * beside it (<dir>.t1 ...). Run under ASan/UBSan by CMake. */
 #include "gta2_sky.h"
 #include "gta2_view3d_cam.h"
+#include "gta2_view3d_shadow.h"                    /* V3D_SHADOW_STRENGTH, the classic shadows' */
 
 #include <math.h>
 #include <stdio.h>
@@ -256,6 +257,108 @@ static void test_hour_level(void)
     CHECK(g3s_hour_level(&cache, 0.1f) == 0.0f);
 }
 
+/* ---- the city's tone and the shadows' strength ---------------------------- */
+
+/* The fixture's sunny Amb + Dir: midday (340, 340, 340), midnight (174, 174, 151), so T at 0:00 is (0.512, 0.512, 0.444). */
+static int tone_at(float hour, float a, int level_source, float e[3])
+{
+    g3s_row_t r;
+    g3s_mix(&cache, hour, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    e[0] = e[1] = e[2] = -1.0f;
+    return g3s_tone(&cache, &r, a, level_source, e);
+}
+
+static int tone_near(const float e[3], double r, double g, double b, double eps)
+{
+    int ok = NEAR(e[0], r, eps) && NEAR(e[1], g, eps) && NEAR(e[2], b, eps);
+    if (!ok) printf("  E %f %f %f, wanted %f %f %f\n", (double)e[0], (double)e[1], (double)e[2], r, g, b);
+    return ok;
+}
+
+static void test_tone_noon(void)
+{
+    float e[3];
+    CHECK(tone_at(12.0f, 1.0f, 0, e) == 0);
+    CHECK(e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f);
+}
+
+static void test_tone_midnight(void)
+{
+    float e[3];
+    CHECK(tone_at(0.0f, 1.0f, 0, e) == 0);
+    CHECK(tone_near(e, 0.512, 0.512, 0.444, 0.005));
+}
+
+/* a level GTA2 already darkens to half: only what the hour adds beyond it */
+static void test_tone_dark_level(void)
+{
+    float e[3];
+    CHECK(tone_at(0.0f, 0.5f, 0, e) == 1);             /* red and green: T 0.512 over a 0.5 */
+    CHECK(tone_near(e, 1.0, 1.0, 0.888, 0.005));
+}
+
+static void test_tone_never_brighter(void)
+{
+    float e[3];
+    CHECK(tone_at(12.0f, 0.5f, 0, e) == 1);            /* the hour brighter than the city */
+    CHECK(e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f);
+}
+
+/* h1: the game made the light, the hour follows it, nothing more */
+static void test_tone_level_source(void)
+{
+    static const float as[] = { 1.0f, 0.5f, 0.1f, 0.0f };
+    static const float hours[] = { 0.0f, 12.0f, 18.5f };
+    float e[3];
+    for (unsigned i = 0; i < sizeof as / sizeof *as; i++)
+        for (unsigned h = 0; h < sizeof hours / sizeof *hours; h++) {
+            CHECK(tone_at(hours[h], as[i], 1, e) == 0);
+            CHECK(e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f);
+        }
+}
+
+/* the default city (scene 0.30) through the game's light: darkened by the night hour once; with the raw 0.30 every
+ * T would be over a and nothing would darken */
+static void test_tone_city(void)
+{
+    float e[3];
+    CHECK(tone_at(0.0f, g3s_game_light(0.30f), 0, e) == 0);
+    CHECK(tone_near(e, 0.512, 0.512, 0.444, 0.005));
+    CHECK(tone_at(0.0f, 0.30f, 0, e) == 1);
+    CHECK(e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f);
+}
+
+/* the classic sky (no cache, no row): tone 1, as before the GTA III sky (ruling K13); a <= 0 or NaN: 1 */
+static void test_tone_classic(void)
+{
+    g3s_row_t r;
+    float e[3] = { -1, -1, -1 };
+    CHECK(g3s_tone(NULL, NULL, 1.0f, 0, e) == 0 && e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f);
+    e[0] = e[1] = e[2] = -1;
+    CHECK(g3s_tone(&cache, NULL, 0.5f, 0, e) == 0 && e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f);
+    g3s_mix(&cache, 0.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    e[0] = e[1] = e[2] = -1;
+    CHECK(g3s_tone(NULL, &r, 0.5f, 0, e) == 0 && e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f);
+    e[0] = e[1] = e[2] = -1;
+    CHECK(tone_at(0.0f, 0.0f, 0, e) == 1 && e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f);   /* a black city */
+    CHECK(tone_at(0.0f, NAN, 0, e) == 0 && e[0] == 1.0f && e[1] == 1.0f && e[2] == 1.0f);
+}
+
+/* Shdw / 255 with the GTA III sky; the classic strength, exactly, without it (ruling K13) */
+static void test_shadow_strength(void)
+{
+    g3s_row_t r;
+    CHECK(g3s_shadow_strength(NULL, V3D_SHADOW_STRENGTH) == V3D_SHADOW_STRENGTH);
+    g3s_mix(&cache, 12.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    CHECK(g3s_shadow_strength(&r, V3D_SHADOW_STRENGTH) == V3D_SHADOW_STRENGTH);   /* sunny midday's 150 */
+    g3s_mix(&cache, 0.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    CHECK(NEAR(g3s_shadow_strength(&r, V3D_SHADOW_STRENGTH), 200.0 / 255.0, 1e-6));
+    r.c[G3S_SHDW] = 300.0f;
+    CHECK(g3s_shadow_strength(&r, V3D_SHADOW_STRENGTH) == 1.0f);
+    r.c[G3S_SHDW] = -5.0f;
+    CHECK(g3s_shadow_strength(&r, V3D_SHADOW_STRENGTH) == 0.0f);
+}
+
 /* ---- the game's light, the weights, the horizon --------------------------- */
 
 static void test_game_light(void)
@@ -451,6 +554,14 @@ int main(int argc, char **argv)
     test_mix_weather();
     test_hour_level();
     test_hour_city();
+    test_tone_noon();
+    test_tone_midnight();
+    test_tone_dark_level();
+    test_tone_never_brighter();
+    test_tone_level_source();
+    test_tone_city();
+    test_tone_classic();
+    test_shadow_strength();
     g3s_close(&cache);
     test_game_light();
     test_weight();
