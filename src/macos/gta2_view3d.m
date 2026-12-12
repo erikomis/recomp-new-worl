@@ -2667,6 +2667,8 @@ static const char *const k_radar_why[RADAR_WHYS] = { "shown", "radar off", "map 
                                                      "no view rectangle" };
 static uint64_t g_ar_dot, g_ar_pinned, g_ar_dot_lost, g_ar_edge_why[RADAR_WHYS];
 typedef struct { float p[3], rgba[4]; } radar_dot_t;
+int gta_menu_gta2_marks3d(void);                     /* gta_menu.c: "3D markers" 1 GTA III models, 0 simple */
+int gta_menu_gta2_radar(void);                       /* ...and "Radar" 1 GTA III, 0 off */
 static int radar_setup(v3d_radar_t *rad, float W, float H, int hud);   /* RADAR_SHOWN with rad set, else why not */
 /* The radar into e, last: its vertices from vb's vertex first on (V3D_RADAR_VERTS + V3D_RADAR_DOT_VERTS a dot). 1 drawn,
  * 0 not (said once): its dots then are not drawn. */
@@ -2774,7 +2776,7 @@ static void arrows_report(void) {
         char why[160];                               /* the edge triangles left: why the radar did not take them */
         int k = 0;
         why[0] = 0;
-        for (int w = 1; w < RADAR_WHYS; w++)
+        for (int w = 1; w < RADAR_WHYS && k < (int)sizeof why; w++)   /* k past the end (a cut append) ends it: no wrapped size */
             if (g_ar_edge_why[w]) k += snprintf(why + k, sizeof why - (size_t)k, "%s%s %llu", k ? ", " : ": ", k_radar_why[w],
                                                 (unsigned long long)g_ar_edge_why[w]);
         fprintf(stderr, "[3d] arrows: %llu shown in 3D over %llu frames (%llu over their targets: %llu as GTA III's arrow, %llu simple; "
@@ -2803,7 +2805,8 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
     g_ar_frames++;
     arrows_report();
     int hud = !MEM8(0x005EAD64u);                    /* the HUD draws nothing while [0x5EAD64] is set (0x004CA440..0x004CA44A) */
-    const g3k_cache_t *mk = gta2_view3d_marks_cache();   /* opened here, before the radar asks for its textures */
+    const g3k_cache_t *mk = gta2_view3d_marks_cache();   /* opened here (either option), before the radar asks for its textures */
+    int models = (v3d_marks_use(gta_menu_gta2_marks3d(), gta_menu_gta2_radar()) & V3D_MARKS_MODELS) != 0;   /* not because the radar opened it */
     v3d_radar_t rad;
     int rwhy = radar_setup(&rad, W, H, hud), radar_ok = rwhy == RADAR_SHOWN;
     if (!hud) return;                                /* no HUD this frame: no arrow, no radar */
@@ -2811,10 +2814,10 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
     if (!base && !radar_ok) return;
     static int log = -1;
     if (log < 0) log = getenv("GTA2_3D_ARROW_LOG") != NULL;
-    const g3c_model_t *am = mk && mk->have_arrow && mk->arrow.nparts ? &mk->arrow : NULL;
+    const g3c_model_t *am = models && mk && mk->have_arrow && mk->arrow.nparts ? &mk->arrow : NULL;
     int per = V3D_ARROW_VERTS;                       /* the vertices of one arrow over its target, at most */
     if (am && (int)(am->parts[0].nidx / 3 * 3) > per) per = (int)(am->parts[0].nidx / 3 * 3);
-    const g3c_model_t *cm = mk && mk->have_cyl && mk->cyl.nparts ? &mk->cyl : NULL;
+    const g3c_model_t *cm = models && mk && mk->have_cyl && mk->cyl.nparts ? &mk->cyl : NULL;
     id<MTLTexture> ztex = cm ? gta2_view3d_marks_texture(G3K_TEX_ZONE) : nil;
     int cyl_ok = cm && ztex;                         /* GTA III's cylinder under a place: the model and its texture at hand */
     int cper = cyl_ok ? (int)(cm->parts[0].nidx / 3 * 3) : 0;
@@ -2916,18 +2919,28 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
     }
 }
 
+/* The uniforms of a screen overlay (the edge triangles, the radar) from the frame's: clip space as given (identity vp,
+ * no distance), so no fog, today's or GTA III's; not darkened at night (tint and tone 1, spec decision 11, K1); no
+ * ambient occlusion. */
+static void clip_uniforms(v3d_uni_t *o, const v3d_uni_t *u) {
+    *o = *u;
+    memset(o->vp, 0, sizeof o->vp), o->vp[0] = o->vp[5] = o->vp[10] = o->vp[15] = 1;
+    o->fog[2] = 0, o->fog3[2] = 0;
+    for (int i = 0; i < 4; i++) o->tint[i] = 1, o->tone[i] = 1;
+    memset(o->ao, 0, sizeof o->ao);
+}
+
 /* The arrows' draws: over their targets (and faint behind walls), the cylinders, the edge triangles. */
 static void draw_arrows_out(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, v3d_svert_t *o, int n3, int ne, int nc, size_t cbase,
                             const v3d_svert_t *edge, const uint8_t *mark, id<MTLTexture> ztex, const v3d_uni_t *u) {
     memcpy(o + n3, o, sizeof o[0] * (size_t)n3);     /* the same arrows again, faint: where a wall hides them */
     for (int k = n3; k < 2 * n3; k++) o[k].col[3] = ARROW_GHOST;
     memcpy(o + 2 * n3, edge, sizeof edge[0] * (size_t)ne);
-    v3d_uni_t w = *u, s = *u;
+    v3d_uni_t w = *u, s;
     w.fog[2] = 0, w.fog3[2] = 0;                     /* a pointer: not lost in the fog, today's or GTA III's */
     w.tone[0] = w.tone[1] = w.tone[2] = 1;           /* ...nor darkened by the hour (the arrows share the sprites' fragments) */
-    s.tone[0] = s.tone[1] = s.tone[2] = 1, s.fog3[2] = 0;   /* the edge's too (copied from *u, not w): clip space, no distance */
-    memset(w.ao, 0, sizeof w.ao), memset(s.ao, 0, sizeof s.ao);   /* no ambient occlusion on the arrows */
-    memset(s.vp, 0, sizeof s.vp), s.vp[0] = s.vp[5] = s.vp[10] = s.vp[15] = 1, s.fog[2] = 0;   /* the edge's: clip space as given */
+    memset(w.ao, 0, sizeof w.ao);                    /* no ambient occlusion on the arrows */
+    clip_uniforms(&s, u);                            /* the edge's: clip space as given */
     [e setCullMode:MTLCullModeNone];
     [e setVertexBuffer:vb offset:0 atIndex:0];
     [e setFragmentTexture:g_atlas atIndex:0];
@@ -3019,7 +3032,6 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
  * (radar_map_ready 0) until every square is drawn anew; the old texture is drawn over, never released meanwhile, and
  * never shown half done. "Radar" off releases the textures; one that cannot be made keeps the radar off (said once).
  * GTA2_3D_RADAR_DUMP=FILE.ppm: the first finished map, its level 0, written once (a diagnostic). */
-int gta_menu_gta2_radar(void);                       /* gta_menu.c: 1 GTA III's radar, 0 off */
 static id<MTLTexture> g_radar_map;                   /* 2048x2048, the colour pipelines' format, mipmapped, private */
 static id<MTLTexture> g_radar_scratch;               /* one square's colour target */
 static id<MTLTexture> g_radar_depth;                 /* ...and its depth, memoryless */
@@ -3267,7 +3279,8 @@ static void radar_say(int why) {
         for (int i = 0; i < 3; i++)
             if (!gta2_view3d_marks_texture(which[i])) k += snprintf(list + k, sizeof list - (size_t)k, " %s", name[i]);
         fprintf(stderr, "[3d] radar: not shown, textures missing:%s (%s); the edge arrows stay\n", list,
-                gta2_view3d_marks_cache() ? "not in the GTA III markers' cache" : "no GTA III markers' cache open: \"3D markers\" simple, or none");
+                gta2_view3d_marks_cache() ? "not in the GTA III markers' cache"
+                                          : "the GTA III markers' cache could not be opened: see the [3d] marks line");
         return;
     }
     fprintf(stderr, "[3d] radar: not shown (%s); the edge arrows stay\n", k_radar_why[why]);
@@ -3321,11 +3334,8 @@ static int radar_draw(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, size_t fi
     n += v3d_radar_icon(o + n, rad, at, V3D_RADAR_ICON * rad->r, 0, white);   /* upright: only its place turns */
     at[0] = rad->cx, at[1] = rad->cy;
     n += v3d_radar_icon(o + n, rad, at, V3D_RADAR_ICON * rad->r, g_tgt_head - g_cam.yaw, white);   /* its point at the top: heading 0 */
-    v3d_uni_t ru = *u;                               /* clip space as given; not darkened, not fogged (decision 11, K1) */
-    memset(ru.vp, 0, sizeof ru.vp), ru.vp[0] = ru.vp[5] = ru.vp[10] = ru.vp[15] = 1;
-    ru.fog[2] = 0, ru.fog3[2] = 0;
-    for (int i = 0; i < 4; i++) ru.tint[i] = 1, ru.tone[i] = 1;
-    memset(ru.ao, 0, sizeof ru.ao);
+    v3d_uni_t ru;
+    clip_uniforms(&ru, u);                           /* clip space as given; not darkened, not fogged (decision 11, K1) */
     [e setRenderPipelineState:bp];
     [e setDepthStencilState:g_ds_off];
     [e setCullMode:MTLCullModeNone];

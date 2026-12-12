@@ -299,6 +299,18 @@ static void test_cylinder_cap(void) {
     CHECK(v3d_mark_cylinder(o, 6, NULL, foot, WHITE) == 0, "no model");
 }
 
+/* The two options apart (spec decision 12): the cache open while either wants it, the models only with "3D markers". */
+static void test_use_options(void) {
+    unsigned u = v3d_marks_use(0, 0);                /* off / off */
+    CHECK(u == 0, "simple, radar off: %u, want nothing (the cache closed)", u);
+    u = v3d_marks_use(0, 1);                         /* Simple / radar: the cache for its textures, no GTA III arrow */
+    CHECK((u & V3D_MARKS_CACHE) && !(u & V3D_MARKS_MODELS) && (u & V3D_MARKS_RADAR), "simple, radar on: %u", u);
+    u = v3d_marks_use(1, 0);                         /* GTA III / off */
+    CHECK((u & V3D_MARKS_CACHE) && (u & V3D_MARKS_MODELS) && !(u & V3D_MARKS_RADAR), "GTA III models, radar off: %u", u);
+    u = v3d_marks_use(1, 1);                         /* GTA III / radar */
+    CHECK(u == (V3D_MARKS_CACHE | V3D_MARKS_MODELS | V3D_MARKS_RADAR), "GTA III models, radar on: %u", u);
+}
+
 int main(void) {
     test_class_known();
     test_class_unknown();
@@ -317,6 +329,7 @@ int main(void) {
     test_cylinder_uniform();
     test_cylinder_alpha();
     test_cylinder_cap();
+    test_use_options();
     if (fails) { fprintf(stderr, "gta2_view3d_marks: %d failed\n", fails); return 1; }
     printf("gta2_view3d_marks: ok\n");
     return 0;

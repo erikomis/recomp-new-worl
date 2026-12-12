@@ -40,6 +40,15 @@ int v3d_tgt_class(const int cls[V3D_TGT_KINDS], uint32_t kind);
 /* "person", "ped or sprite", "car", "object", "place" or "unknown". */
 const char *v3d_tgt_class_name(int cls);
 
+/* ---- what the two options want of the cache ----
+ * "3D markers" (marks3d: 1 GTA III models, 0 simple) and "Radar" (radar: 1 GTA III, 0 off) are separate options (spec
+ * objective 5, decision 12), and both take from the one cache: the arrow and the cylinder for the first, radardisc,
+ * radar_centre and radar_north for the second. The cache is open while either wants it (V3D_MARKS_CACHE); its models
+ * are drawn only with "3D markers" at GTA III models (V3D_MARKS_MODELS), never because the radar opened it; its radar
+ * textures are used only with "Radar" at GTA III (V3D_MARKS_RADAR). Both off: closed, everything freed. */
+enum { V3D_MARKS_CACHE = 1, V3D_MARKS_MODELS = 2, V3D_MARKS_RADAR = 4 };
+unsigned v3d_marks_use(int marks3d, int radar);
+
 /* ---- the draw plan of one arrow ----
  * In view: GTA III's arrow model if it is at hand, else the simple arrow; and the cylinder under a place. Out of
  * view: a dot on the radar if it is drawn, else the edge triangle; never both. */

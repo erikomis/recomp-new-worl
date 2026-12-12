@@ -27,6 +27,7 @@
 #include "gta2_view3d_marks.h"
 
 int gta_menu_gta2_marks3d(void);                                  /* gta_menu.c: 1 GTA III models, 0 simple */
+int gta_menu_gta2_radar(void);                                    /* ...1 GTA III's radar, 0 off: it takes its textures from here too */
 const char *gta_menu_gta2_marks3d_dir(char *buf, size_t n);       /* ...the cache folder */
 
 static g3k_cache_t g_k;
@@ -90,22 +91,23 @@ static void cache_open(void) {
 
 void gta2_view3d_marks_start(void) {
     if (!g_gta2_3d_want) return;                     /* read at the first 3D frame, if F9 turns the view on */
-    if (gta_menu_gta2_marks3d()) cache_open();
-    else fprintf(stderr, "[3d] marks: simple arrows (the option: [game] marks3d=simple)\n");
+    if (!gta_menu_gta2_marks3d()) fprintf(stderr, "[3d] marks: simple arrows (the option: [game] marks3d=simple)\n");
+    if (v3d_marks_use(gta_menu_gta2_marks3d(), gta_menu_gta2_radar()) & V3D_MARKS_CACHE) cache_open();   /* the radar's textures too */
     g_want_said = gta_menu_gta2_marks3d();
 }
 
 const g3k_cache_t *gta2_view3d_marks_cache(void) {
     if (g_exit) return NULL;
     on_draw_thread();
-    int want = gta_menu_gta2_marks3d();
-    if (want != g_want_said) {
-        fprintf(stderr, "[3d] marks: %s (the option)\n", want ? "GTA III models" : "simple arrows");
-        g_want_said = want;
+    int models = gta_menu_gta2_marks3d();
+    if (models != g_want_said) {
+        fprintf(stderr, "[3d] marks: %s (the option)\n", models ? "GTA III models" : "simple arrows");
+        g_want_said = models;
     }
-    if (!want) {
-        if (g_open) cache_close(), fprintf(stderr, "[3d] marks: the GTA III markers freed; the simple arrows are back\n");
-        g_failed = 0;                                /* turned on again later: tried again */
+    /* open while "3D markers" or "Radar" wants it; the caller draws the models only with "3D markers" at GTA III models */
+    if (!(v3d_marks_use(models, gta_menu_gta2_radar()) & V3D_MARKS_CACHE)) {
+        if (g_open) cache_close(), fprintf(stderr, "[3d] marks: the GTA III markers' cache freed (\"3D markers\" simple, \"Radar\" off)\n");
+        g_failed = 0;                                /* wanted again later: tried again */
         return NULL;
     }
     if (!g_open && !g_failed) cache_open();

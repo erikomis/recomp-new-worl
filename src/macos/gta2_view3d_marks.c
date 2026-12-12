@@ -35,6 +35,13 @@ const char *v3d_tgt_class_name(int cls) {
     }
 }
 
+unsigned v3d_marks_use(int marks3d, int radar) {
+    unsigned u = 0;
+    if (marks3d) u |= V3D_MARKS_CACHE | V3D_MARKS_MODELS;
+    if (radar) u |= V3D_MARKS_CACHE | V3D_MARKS_RADAR;
+    return u;
+}
+
 unsigned v3d_mark_plan(int in_view, int cls, int model_ok, int cyl_ok, int radar_ok) {
     unsigned p = 0;
     if (in_view) {
