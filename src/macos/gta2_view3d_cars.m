@@ -657,24 +657,27 @@ static void v2_note(const v3d_car_t *car, int mi) {
     v3d_car_place(car->corner, &v->pl);
 }
 
-/* A drawn car's headlights and brake lights, as GTA III's coronas: each lamp the delta mask lights
- * (v3d_carlight_lit, the model's pop-up flag CARI +0x0D & 2 by the tester 0x0041FF10), at the model's lamp point
- * (v3d_carlight_point, flip for a turned entry) through the car's matrix mat; white heads and red brakes
- * (V3D_CL_*), intensity the frame's corona brightness times the car's fade. A lit headlight also goes into the frame's
- * list for the sky's beam (fwd: the car's forward), the corona drawn or not. Only for a car drawn as a model, so only
- * with "3D cars" at GTA III; the caller leaves out a charred car. */
+/* A drawn car's headlights and brake lights, as GTA III's coronas: each lamp the delta mask lights (v3d_carlight_lit:
+ * 6/23 the heads on every model, the pop-up one too, and 5/22 the brakes), at the model's lamp point
+ * (v3d_carlight_point, flip for a turned entry) through the car's matrix mat; white heads and red brakes (V3D_CL_*),
+ * intensity the frame's corona brightness times the car's fade (v3d_carlight_intensity). A car faded out (alpha 0,
+ * outside the draw rectangle) shows nothing and is not counted; a lamp whose intensity is 0 (a dark frame) queues no
+ * corona and is not counted as drawn. A lit headlight of a visible car goes into the frame's list for the sky's beam
+ * (fwd: the car's forward), the corona drawn or not. Only for a car drawn as a model, so only with "3D cars" at GTA
+ * III; the caller leaves out a charred car. */
 static void car_lights(id<MTLDevice> dev, const v3d_car_t *car, const g3c_model_t *m, const float mat[16], int flip,
                        const float fwd[2]) {
     static const float head_rgb[3] = V3D_CL_HEAD_RGB, brake_rgb[3] = V3D_CL_BRAKE_RGB;
-    int model = car->key >= 0 && car->key < 256 ? car->key : -1, popup = (car->cari[1] & 2) != 0;
-    uint32_t lit = v3d_carlight_lit(car->deltas, popup, model);
-    g_n_cl_notlight += (uint64_t)__builtin_popcount(v3d_carlight_lit(car->deltas, popup, -1) & ~lit);
+    if (!(car->alpha > 0)) return;                   /* faded out: no lamp shows, none is counted */
+    int model = car->key >= 0 && car->key < 256 ? car->key : -1;
+    uint32_t lit = v3d_carlight_lit(car->deltas, model);
+    g_n_cl_notlight += (uint64_t)__builtin_popcount(v3d_carlight_lit(car->deltas, -1) & ~lit);
     if (!(lit & (1u << V3D_CL_HEAD_L | 1u << V3D_CL_HEAD_R | 1u << V3D_CL_BRAKE_L | 1u << V3D_CL_BRAKE_R))) return;
     if (g_cl_slot == -2) {                           /* the first lit lamp of the frame asks for the corona's slot */
         id<MTLTexture> t = g_corona >= 0 ? texture(dev, (uint32_t)g_corona) : nil;
         g_cl_slot = t ? gta2_view3d_corona_slot(t) : -1;
     }
-    float bright = gta2_view3d_corona_bright() * car->alpha;
+    float bright = gta2_view3d_corona_bright();
     for (int l = V3D_CL_HEAD_L; l <= V3D_CL_BRAKE_R; l++) {
         if (!(lit >> l & 1u)) continue;
         float p[3], w[3];
@@ -685,9 +688,11 @@ static void car_lights(id<MTLDevice> dev, const v3d_car_t *car, const g3c_model_
             v3d_headlight_t *h = &g_head[g_nhead++];
             memcpy(h->pos, w, sizeof h->pos), h->fwd[0] = fwd[0], h->fwd[1] = fwd[1], h->alpha = car->alpha;
         } else if (head) g_n_head_lost++;
+        float in = v3d_carlight_intensity(l, bright, car->alpha);
+        if (!(in > 0)) continue;                     /* nothing to add: not pushed (it would count as lost), not counted */
         if (g_cl_slot < 0) { g_n_cl_nocorona++; continue; }
-        if (head) gta2_view3d_corona_add(g_cl_slot, w, V3D_CL_HEAD_SIZE, head_rgb, bright), g_n_cl_head++;
-        else gta2_view3d_corona_add(g_cl_slot, w, V3D_CL_BRAKE_SIZE, brake_rgb, bright * V3D_CL_BRAKE_GAIN), g_n_cl_brake++;
+        if (head) gta2_view3d_corona_add(g_cl_slot, w, V3D_CL_HEAD_SIZE, head_rgb, in), g_n_cl_head++;
+        else gta2_view3d_corona_add(g_cl_slot, w, V3D_CL_BRAKE_SIZE, brake_rgb, in), g_n_cl_brake++;
     }
 }
 

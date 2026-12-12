@@ -20,8 +20,7 @@ uint32_t v3d_carlight_not_light(int model) {
     return 0;
 }
 
-uint32_t v3d_carlight_lit(uint32_t deltas, int popup, int model) {
-    (void)popup;                                     /* a pop-up model's lit lamp is 6/23 too (CD1): see the header */
+uint32_t v3d_carlight_lit(uint32_t deltas, int model) {
     uint32_t lit = 0;
     for (int l = 0; l < V3D_CL_N; l++)
         if (deltas >> k_bit[l] & 1u) lit |= CL(l);
@@ -38,4 +37,10 @@ int v3d_carlight_point(const g3c_model_t *m, int light, int flip, float out[3]) 
     float x = fabsf(p[0]);
     out[0] = minus_x ? -x : x, out[1] = p[1], out[2] = p[2];
     return 1;
+}
+
+float v3d_carlight_intensity(int light, float bright, float alpha) {
+    if (light < V3D_CL_HEAD_L || light > V3D_CL_BRAKE_R) return 0;
+    float i = bright * alpha * (light >= V3D_CL_BRAKE_L ? V3D_CL_BRAKE_GAIN : 1.0f);
+    return i > 0 ? i : 0;                            /* NaN fails the test too */
 }

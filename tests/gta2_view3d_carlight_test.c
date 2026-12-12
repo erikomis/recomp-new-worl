@@ -19,34 +19,33 @@ static void test_lit_bits(void) {
         { 15, V3D_CL_ROOF_A }, { 16, V3D_CL_ROOF_B }, { 17, V3D_CL_REAR_R }, { 18, V3D_CL_REAR_L },
     };
     for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
-        CHECK(v3d_carlight_lit(BIT(t[i].bit), 0, 12) == CL(t[i].light));
-        CHECK(v3d_carlight_lit(BIT(t[i].bit), 0, -1) == CL(t[i].light));   /* a key past 255: no model, every light */
+        CHECK(v3d_carlight_lit(BIT(t[i].bit), 12) == CL(t[i].light));
+        CHECK(v3d_carlight_lit(BIT(t[i].bit), -1) == CL(t[i].light));   /* a key past 255: no model, every light */
     }
     uint32_t all = BIT(5) | BIT(6) | BIT(15) | BIT(16) | BIT(17) | BIT(18) | BIT(22) | BIT(23);
-    CHECK(v3d_carlight_lit(all, 0, 12) == (1u << V3D_CL_N) - 1);
+    CHECK(v3d_carlight_lit(all, 12) == (1u << V3D_CL_N) - 1);
     /* the dents, the windscreen and the doors' frames are no light */
     uint32_t other = 0x1Fu | BIT(7) | BIT(8) | BIT(9) | BIT(10) | BIT(11) | BIT(12) | BIT(13) | BIT(14) | BIT(19) | BIT(20) |
                      BIT(21) | BIT(24) | BIT(25) | BIT(26) | BIT(27) | BIT(28) | BIT(29) | BIT(30) | BIT(31);
-    CHECK(v3d_carlight_lit(other, 0, 12) == 0);
-    CHECK(v3d_carlight_lit(0, 0, 12) == 0);
+    CHECK(v3d_carlight_lit(other, 12) == 0);
+    CHECK(v3d_carlight_lit(0, 12) == 0);
 }
 
-/* The pop-up model (CARI +0x0D & 2), by the trace (cardetail Task 1, ruling CD1): its lit lamp is 6/23 like every
- * model's; 11..14/28..31 are the lamp rising (and the doors 2/3 frames on any other model), never a light. */
+/* The pop-up model (CARI +0x0D & 2; model 46 in wil), by the trace (cardetail Task 1, ruling CD1): its lit lamp is
+ * 6/23 like every model's; 11..14/28..31 are the lamp rising (and the doors 2/3 frames on any other model), never a
+ * light. No pop-up flag is needed for it (CD5). */
 static void test_lit_popup(void) {
     uint32_t heads = CL(V3D_CL_HEAD_L) | CL(V3D_CL_HEAD_R);
-    CHECK(v3d_carlight_lit(BIT(11) | BIT(28), 1, 46) == 0);
-    CHECK(v3d_carlight_lit(BIT(11) | BIT(28), 0, 46) == 0);
-    for (int b = 11; b <= 14; b++) CHECK(v3d_carlight_lit(BIT(b) | BIT(b + 17), 1, 46) == 0);
-    CHECK(v3d_carlight_lit(BIT(6) | BIT(23), 1, 46) == heads);
-    CHECK(v3d_carlight_lit(BIT(6) | BIT(23), 0, 46) == heads);
-    CHECK(v3d_carlight_lit(BIT(6), 1, 46) == CL(V3D_CL_HEAD_L));
+    CHECK(v3d_carlight_lit(BIT(11) | BIT(28), 46) == 0);
+    for (int b = 11; b <= 14; b++) CHECK(v3d_carlight_lit(BIT(b) | BIT(b + 17), 46) == 0);
+    CHECK(v3d_carlight_lit(BIT(6) | BIT(23), 46) == heads);
+    CHECK(v3d_carlight_lit(BIT(6), 46) == CL(V3D_CL_HEAD_L));
 }
 
 /* the mask is the truth: a front-left dent the game drew without bit 6 is a broken lamp */
 static void test_lit_broken(void) {
     uint32_t m = G3C_DENT_FL | BIT(23) | BIT(5) | BIT(22);
-    uint32_t lit = v3d_carlight_lit(m, 0, 18);
+    uint32_t lit = v3d_carlight_lit(m, 18);
     CHECK(!(lit & CL(V3D_CL_HEAD_L)));
     CHECK(lit == (CL(V3D_CL_HEAD_R) | CL(V3D_CL_BRAKE_L) | CL(V3D_CL_BRAKE_R)));
 }
@@ -54,10 +53,10 @@ static void test_lit_broken(void) {
 /* model 19's 11..20 are a display, model 67's 15 its roof decal: no light; 67's 16 (the siren's phase B) stays one */
 static void test_lit_not_light(void) {
     uint32_t r = BIT(15) | BIT(16) | BIT(17) | BIT(18);
-    CHECK(v3d_carlight_lit(r, 0, 19) == 0);
-    CHECK(v3d_carlight_lit(r | BIT(6) | BIT(5), 0, 19) == (CL(V3D_CL_HEAD_L) | CL(V3D_CL_BRAKE_L)));
-    CHECK(v3d_carlight_lit(r, 0, 67) == (CL(V3D_CL_ROOF_B) | CL(V3D_CL_REAR_R) | CL(V3D_CL_REAR_L)));
-    CHECK(v3d_carlight_lit(r, 0, 68) == (CL(V3D_CL_ROOF_A) | CL(V3D_CL_ROOF_B) | CL(V3D_CL_REAR_R) | CL(V3D_CL_REAR_L)));
+    CHECK(v3d_carlight_lit(r, 19) == 0);
+    CHECK(v3d_carlight_lit(r | BIT(6) | BIT(5), 19) == (CL(V3D_CL_HEAD_L) | CL(V3D_CL_BRAKE_L)));
+    CHECK(v3d_carlight_lit(r, 67) == (CL(V3D_CL_ROOF_B) | CL(V3D_CL_REAR_R) | CL(V3D_CL_REAR_L)));
+    CHECK(v3d_carlight_lit(r, 68) == (CL(V3D_CL_ROOF_A) | CL(V3D_CL_ROOF_B) | CL(V3D_CL_REAR_R) | CL(V3D_CL_REAR_L)));
     CHECK(v3d_carlight_not_light(19) == (CL(V3D_CL_ROOF_A) | CL(V3D_CL_ROOF_B) | CL(V3D_CL_REAR_R) | CL(V3D_CL_REAR_L)));
     CHECK(v3d_carlight_not_light(67) == CL(V3D_CL_ROOF_A));
     CHECK(v3d_carlight_not_light(12) == 0 && v3d_carlight_not_light(-1) == 0 && v3d_carlight_not_light(256) == 0);
@@ -111,6 +110,22 @@ static void test_point_missing(void) {
     CHECK(v3d_carlight_point(&m, V3D_CL_HEAD_R, 0, p) == 0 && v3d_carlight_point(&m, V3D_CL_BRAKE_R, 1, p) == 0);
 }
 
+/* a lamp's corona intensity: the frame's brightness times the car's fade, the brake's times its gain; 0 (nothing
+ * queued, nothing counted) for a faded-out car, a dark frame, a bad number or a light that is not a head or brake */
+static void test_intensity(void) {
+    CHECK(NEAR(v3d_carlight_intensity(V3D_CL_HEAD_L, 0.5f, 0.8f), 0.4f));
+    CHECK(NEAR(v3d_carlight_intensity(V3D_CL_HEAD_R, 1.0f, 1.0f), 1.0f));
+    CHECK(NEAR(v3d_carlight_intensity(V3D_CL_BRAKE_L, 0.5f, 0.8f), 0.4f * V3D_CL_BRAKE_GAIN));
+    CHECK(NEAR(v3d_carlight_intensity(V3D_CL_BRAKE_R, 0.3f, 1.0f), 0.3f * V3D_CL_BRAKE_GAIN));
+    CHECK(v3d_carlight_intensity(V3D_CL_HEAD_L, 0.3f, 0.0f) == 0);   /* outside the draw rectangle: alpha 0 */
+    CHECK(v3d_carlight_intensity(V3D_CL_BRAKE_L, 0.3f, 0.0f) == 0);
+    CHECK(v3d_carlight_intensity(V3D_CL_HEAD_L, 0.0f, 1.0f) == 0);
+    CHECK(v3d_carlight_intensity(V3D_CL_HEAD_L, 0.3f, -0.5f) == 0);
+    CHECK(v3d_carlight_intensity(V3D_CL_HEAD_L, NAN, 1.0f) == 0 && v3d_carlight_intensity(V3D_CL_HEAD_L, 1.0f, NAN) == 0);
+    CHECK(v3d_carlight_intensity(V3D_CL_ROOF_A, 1.0f, 1.0f) == 0 && v3d_carlight_intensity(-1, 1, 1) == 0 &&
+          v3d_carlight_intensity(V3D_CL_N, 1, 1) == 0);
+}
+
 int main(void) {
     test_lit_bits();
     test_lit_popup();
@@ -119,6 +134,7 @@ int main(void) {
     test_point_side();
     test_point_flip();
     test_point_missing();
+    test_intensity();
     if (failures) fprintf(stderr, "gta2_view3d_carlight: %d failures\n", failures);
     return failures ? 1 : 0;
 }

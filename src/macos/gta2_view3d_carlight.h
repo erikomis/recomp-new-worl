@@ -43,11 +43,11 @@ enum { V3D_CL_HEAD_L, V3D_CL_HEAD_R, V3D_CL_BRAKE_L, V3D_CL_BRAKE_R, V3D_CL_ROOF
 #define V3D_CL_BRAKE_GAIN 1.5f
 
 /* The car's lit lamps, a mask of 1u << V3D_CL_*, from its delta mask: HEAD_L/R bits 6/23, BRAKE_L/R 5/22, ROOF_A/B
- * 15/16, REAR_R/L 17/18. popup: the model's CARI +0x0D & 2; by the trace (CD1) a pop-up model's lit lamp is 6/23 as
- * every model's, so it changes nothing here: 11..14/28..31 are never a light, rising lamp or door frame. model: the
- * car's key when it is under 256 (its GTA2 model), else -1; a model of V3D_CARLIGHT_NOT_LIGHT[] never has those of its
- * ROOF and REAR bits lit that are no light (v3d_carlight_not_light), which the caller counts as "not a light". */
-uint32_t v3d_carlight_lit(uint32_t deltas, int popup, int model);
+ * 15/16, REAR_R/L 17/18. A pop-up model's lit lamp is 6/23 as every model's (the trace, CD1), so no pop-up flag is
+ * taken: 11..14/28..31 are never a light, rising lamp or door frame. model: the car's key when it is under 256 (its
+ * GTA2 model), else -1; a model of V3D_CARLIGHT_NOT_LIGHT[] never has those of its ROOF and REAR bits lit that are no
+ * light (v3d_carlight_not_light), which the caller counts as "not a light". */
+uint32_t v3d_carlight_lit(uint32_t deltas, int model);
 
 /* The V3D_CARLIGHT_NOT_LIGHT[] entry of model, a mask of 1u << V3D_CL_* (0 for any other model or -1): model 19's
  * 11..20 are a display (its creation leaves it out of the decal rule, 0x004217D0; the script command 0x0047D1E0
@@ -60,5 +60,10 @@ uint32_t v3d_carlight_not_light(int model);
  * +|x|. flip: the table entry turns the model half a turn, so the car's front lamps are the model's taillights, its
  * brake lights the model's headlights, and its left the model's +x. */
 int v3d_carlight_point(const g3c_model_t *m, int light, int flip, float out[3]);
+
+/* A HEAD_* or BRAKE_* lamp's corona intensity: bright (the frame's corona brightness, gta2_view3d_corona_bright())
+ * times alpha (the car's fade), times V3D_CL_BRAKE_GAIN for a brake. 0 when that is not above 0 (a car faded out at the
+ * view's edge, alpha 0; a dark frame; NaN) or for any other light: the caller then queues and counts no corona. */
+float v3d_carlight_intensity(int light, float bright, float alpha);
 
 #endif
