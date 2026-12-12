@@ -40,6 +40,7 @@
 #include "gta2_diagnostics.h"
 #include "gta2_metal_present.h"
 #include "gta2_hle_extensions.h"
+#include "gta2_controls3d_host.h"
 #include "../remaster/remaster.h"   /* g_rm: the menu's settings */
 #include "pe_loader.h"
 #include "host.h"
@@ -334,6 +335,8 @@ void gta_menu_gta2_toggle_radar(void);                           /* gta_menu.c: 
 void gta_menu_gta2_toggle_water3d(void);                         /* gta_menu.c: F10's "3D water" */
 void gta2_view3d_sky_start(void), gta2_view3d_sky_exit(void);     /* gta2_view3d_sky.m */
 void gta_menu_gta2_toggle_sky3d(void);                           /* gta_menu.c: F10's "3D sky" */
+void gta_menu_gta2_set_controls3d(int on), gta_menu_gta2_toggle_controls3d(void);   /* ...F10's "3D controls" */
+static int g_controls3d_arg = -1;        /* --controls3d gta3|gta2; else GTA2_CONTROLS3D, else F10's "3D controls" */
 void gta_menu_gta2_toggle_cars3d(void);                          /* gta_menu.c */
 void gta_menu_gta2_toggle_fx3d(void);                            /* ...F10's "3D effects" */
 static int cli_3d;
@@ -530,9 +533,11 @@ static const char *g_win_why = "start";
 
 /* The scripted hand (host-mouse=DX,DY, host-mouseabs=X,Y, host-click=l|m|r,
  * host-wheel=N, host-keydown=NAME, host-keyup=NAME): what a physical mouse or
- * key gives after SDL. The script's thread (GTA_KEYS's, or the tick's) queues
- * the item; the pump gives it on the game's thread, as screen.c gives SDL's.
- * A key NAME is an SDL scancode name (Up, W, Home, CapsLock, F10), or one of
+ * key gives after SDL. host-controls3d (F10's "3D controls" flipped) and
+ * host-camyaw=DEG (gta2_controls3d_host.c) take the same queue (C2), so they
+ * run on the game's thread in the order the script gave them. The script's
+ * thread (GTA_KEYS's, or the tick's) queues the item; the pump gives it on
+ * the game's thread, as screen.c gives SDL's. A key NAME is an SDL scancode name (Up, W, Home, CapsLock, F10), or one of
  * gta_keys' names below; it goes to the host's key hook first, as a physical
  * key does, and to the game (gta_keys_lookup's vk and scan) unless the hook
  * takes it. A key neither knows is not guessed. */
@@ -543,7 +548,7 @@ static const char *g_win_why = "start";
 #define WM_RBUTTONUP   0x0205u
 #define WM_MBUTTONDOWN 0x0207u
 #define WM_MBUTTONUP   0x0208u
-enum { HAND_MOUSE, HAND_MOUSEABS, HAND_CLICK, HAND_WHEEL, HAND_KEY };
+enum { HAND_MOUSE, HAND_MOUSEABS, HAND_CLICK, HAND_WHEEL, HAND_KEY, HAND_CONTROLS3D, HAND_CAMYAW };
 typedef struct { int kind, a, b, sc, vk, scan; char cmd[48]; } hand_t;   /* a, b: dx, dy / x, y / button 0-2 / notches / down */
 static hand_t g_hand[32];
 static int g_nhand;
@@ -564,6 +569,13 @@ static int hand_parse(const char *cmd, hand_t *it) {
     else if (sscanf(cmd, "click=%c%n", &c, &n) == 1 && !cmd[n] && strchr("lmr", tolower((unsigned char)c)))
         it->kind = HAND_CLICK, it->a = (int)(strchr("lmr", tolower((unsigned char)c)) - "lmr");
     else if (sscanf(cmd, "wheel=%d%n", &it->a, &n) == 1 && !cmd[n] && it->a >= -100 && it->a <= 100) it->kind = HAND_WHEEL;
+    else if (!strcasecmp(cmd, "controls3d")) it->kind = HAND_CONTROLS3D;
+    else if (!strncasecmp(cmd, "camyaw=", 7)) {      /* degrees: 0 north, clockwise */
+        char *end;
+        double deg = strtod(cmd + 7, &end);
+        if (end == cmd + 7 || *end || !isfinite(deg)) return 0;
+        it->kind = HAND_CAMYAW;
+    }
     else if (!strncasecmp(cmd, "keydown=", 8) || !strncasecmp(cmd, "keyup=", 6)) {
         it->kind = HAND_KEY, it->b = !strncasecmp(cmd, "keydown=", 8);
         const char *name = cmd + (it->b ? 8 : 6), *sdl = name, *keys = name;
@@ -614,6 +626,8 @@ static void hand_pump(void) {
             if (it->vk) hle_input_key(it->b, (uint32_t)it->vk, (uint32_t)it->scan);
             else fprintf(stderr, "[window] no host command '%s'\n", it->cmd);
             break;
+        case HAND_CONTROLS3D: gta_menu_gta2_toggle_controls3d(); break;   /* as F10 would; logged by gta2_controls3d_frame */
+        case HAND_CAMYAW: gta2_controls3d_host(it->cmd); break;
         }
     }
 }
@@ -690,6 +704,7 @@ static void frame_pump(void) {
     int w, h, pitch, bpp;
     hle_screen_pump();
     if (!g_scripted_input_only) gta_pad_pump();
+    gta2_controls3d_frame();                         /* audit mode too (C4): the key hook's camera, the mouse, the pause */
     uint32_t now = hle_ticks_ms();
     static int reported;
     if (!reported && hle_screen_sdl_window()) reported = 1, g_win_report_at = now + 1000;
@@ -748,6 +763,11 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--3d")) g_gta2_3d_want = cli_3d = 1;   /* the third-person view (gta2_view3d.m) */
         else if (!strcmp(argv[i], "--widescreen")) g_gta2_ws = 1;   /* Hor+ (gta2_widescreen.c) */
+        else if (!strcmp(argv[i], "--controls3d") && i + 1 < argc) {   /* GTA III's controls in the 3D view, or GTA2's */
+            const char *v = argv[++i];
+            g_controls3d_arg = !strcmp(v, "gta3") ? 1 : !strcmp(v, "gta2") ? 0 : -1;
+            if (g_controls3d_arg < 0) { fprintf(stderr, "--controls3d gta3 or gta2\n"); return 1; }
+        }
         else if (!strcmp(argv[i], "--ui-scale") && i + 1 < argc) {   /* the HUD's size: 0.5 .. 1.5 of the original's */
             char *end;
             g_ui_arg = strtod(argv[++i], &end);
@@ -808,7 +828,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--autotap") && i + 1 < argc) g_autotap = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace")) win32hle_trace = 1;
         else {
-            printf("usage: gta2 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer] [--res WxH] [--widescreen] [--3d] [--view 1.0..1.5] [--ui-scale 0.5..1.5] [--fps 30|60|120] [--hd-pack DIR] [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--lut FILE.cube[:0..1]] [--bloom 0..2[:0..1]] [--lighting vertex|pixel] [--shadows soft|original] [--aniso 0|2..16] [--ao 0..1[:blocks]] [--scaler off|lanczos|metalfx] [--gamma 0.5..3.0]\n"
+            printf("usage: gta2 [--run] [--headless | --fullscreen] [--scale sharp|smooth|crt|nearest|integer] [--res WxH] [--widescreen] [--3d] [--controls3d gta3|gta2] [--view 1.0..1.5] [--ui-scale 0.5..1.5] [--fps 30|60|120] [--hd-pack DIR] [--preset classic|enhanced|remastered] [--aa off|fxaa|smaa] [--lut FILE.cube[:0..1]] [--bloom 0..2[:0..1]] [--lighting vertex|pixel] [--shadows soft|original] [--aniso 0|2..16] [--ao 0..1[:blocks]] [--scaler off|lanczos|metalfx] [--gamma 0.5..3.0]\n"
                    "            [--game DIR] [--mute] [--watchdog S] [--trace]\n"
                    "\n"
                    "--game DIR is the game's install folder (default ./gta2-game/extracted).\n");
@@ -890,6 +910,11 @@ int main(int argc, char **argv) {
         else if (e) fprintf(stderr, "[3d] GTA2_3D=%s is not 0 or 1; ignored\n", e);
         if (cli_3d) g_gta2_3d_want = 1;
     }
+    {   const char *e = getenv("GTA2_CONTROLS3D");   /* GTA2_CONTROLS3D=gta3 or gta2 over the ini, --controls3d over both */
+        if (e && (!strcmp(e, "gta3") || !strcmp(e, "gta2"))) gta_menu_gta2_set_controls3d(e[3] == '3');
+        else if (e) fprintf(stderr, "[3d] controls: GTA2_CONTROLS3D=%s is not gta3 or gta2; ignored\n", e);
+        if (g_controls3d_arg >= 0) gta_menu_gta2_set_controls3d(g_controls3d_arg);
+    }
     gta2_view3d_cars_start();            /* 3D on and [game] cars3d=gta3: the GTA III models read now (else at F9) */
     gta2_view3d_peds_start();            /* ...and [game] peds3d=gta3: the GTA III people */
     gta2_view3d_props_start();           /* ...and [game] props3d=gta3: the GTA III street props */
@@ -953,6 +978,7 @@ int main(int argc, char **argv) {
     hle_set_pump_hook(frame_pump);
     gta_pad_profile_gta2();              /* a controller on GTA2's keys */
     if (!g_scripted_input_only) gta_pad_start();
+    gta2_controls3d_start();             /* audit mode too (C4): the key hook after F10's, the pad's camera, the relative mouse */
     gta2_gamma_start();                 /* display ramp; never changes guest pixels */
     if (g_preset_arg < 0 && getenv("GTA2_PRESET")) g_preset_arg = gta2_present_preset_of(getenv("GTA2_PRESET"));
     if (g_preset_arg >= 0) gta_menu_gta2_set_picture(g_preset_arg);   /* this run's (the pump applies it), and F10 shows it */

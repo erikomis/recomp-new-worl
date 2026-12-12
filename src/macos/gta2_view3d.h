@@ -36,6 +36,7 @@ void gta2_view3d_shutdown(void);    /* the process is leaving (hle_on_exit, any 
 void gta2_view3d_pass(void *cmdbuf, void *color);  /* hle_metal_at_target's callback when gta2_view3d_active() (latched per frame): the city */
 int  gta2_view3d_active(void);      /* 1: the 3D pass has work this frame (on at its start, the map and tiles ready): the city or the check */
 int  gta2_view3d_drawn(void);       /* 1: the 3D pass draws the world this frame (on, ready, not the top-down check) */
+int  gta2_view3d_cam_yaw(float *yaw);   /* 1 and the shown camera's heading (radians, 0 north, clockwise: gta2_view3d_cam.h) when the last frame drawn had GTA III's camera on the ped on foot */
 int  gta2_view3d_check_word(const char *w);   /* 1: GTA2_3D_CHECK holds w as a whole comma-separated word ("peds" is not in "peds2") */
 const char *v3d_style_name(void);  /* the style the game loaded: "wil", "ste", "bil" (wil.sty, ste.sty, bil.sty, the path at [0x5EC070+0x100]) or NULL */
 struct surf;

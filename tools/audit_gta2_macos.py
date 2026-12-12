@@ -194,6 +194,9 @@ def main():
                         help="the GTA III sky's fixed hour, and where the 3D clock starts (into the session's gta2-macos.ini)")
     parser.add_argument("--sky3d-weather", choices=("sunny", "cloudy", "rain", "fog"),
                         help="the GTA III sky's weather (into the session's gta2-macos.ini)")
+    parser.add_argument("--controls3d", choices=("gta3", "gta2"),
+                        help="the 3D view's controls: GTA III's camera (mouse, right stick) or GTA2's own "
+                             "(the binary's --controls3d; without it the session's ini says, GTA 2 by default)")
     parser.add_argument("--eager-locks", action="store_true",
                         help="read GPU pixels back at every DirectDraw lock (the earlier behaviour), for comparison")
     args = parser.parse_args()
@@ -329,6 +332,8 @@ def main():
                "--watchdog", str(args.seconds)]
     if args.widescreen:
         command += ["--widescreen"]
+    if args.controls3d:
+        command += ["--controls3d", args.controls3d]
     if args.fps != 30:
         command += ["--fps", str(args.fps)]
     if args.hd_pack:
@@ -481,6 +486,7 @@ def main():
         "requested_presentation": args.present if args.renderer == "metal" else "readback",
         "eager_locks": args.eager_locks,
         "widescreen": args.widescreen,
+        "controls3d": args.controls3d,
         "hd_pack": str(args.hd_pack) if args.hd_pack else None,
         "preset": args.preset or "classic",
         "aa": args.aa or "off",

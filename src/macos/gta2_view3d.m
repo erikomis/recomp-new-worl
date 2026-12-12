@@ -88,6 +88,7 @@
 #include "gta2_view3d.h"
 #include "gta2_view3d_arrow.h"
 #include "gta2_view3d_cam.h"
+#include "gta2_controls3d_host.h"                /* GTA III's controls: the camera's input (gta2_controls3d_cam_input) */
 #include "gta2_view3d_carfit.h"
 #include "gta2_view3d_corona.h"
 #include "gta2_view3d_cars.h"
@@ -781,6 +782,8 @@ static int g_city_live;                              /* the level's map, tiles o
  * sets no hook), and the 3D pass does nothing. */
 static int city_ready(void) { return g_city > 0 && g_map_live && g_tiles; }
 static v3d_cam_t g_cam;
+static int g_cam3_ok;                                /* the last frame's camera was GTA III's, on the ped on foot */
+static float g_cam3_yaw;                             /* ...and the heading it showed (g_cam.yaw), for the translator */
 static double g_cam_t = -1;                          /* the game time the camera was last moved at (s), -1 none */
 /* The view rectangle the game drew this frame by (blocks: x0, x1, y0, y1),
  * widened or not, for the sprites' fade (see "the live camera" below). */
@@ -2496,7 +2499,29 @@ static void live_camera(void) {
     double now = g_game_t, dt = g_cam_t >= 0 ? now - g_cam_t : 0;   /* the game's time (game_time) */
     if (dt < 0) dt = 0;
     if (dt > 0.25) dt = 0.25;                        /* a long stall eases on, not in one step */
-    if (v3d_cam_update(&g_cam, &t, dt, g_map_live ? solid_cb : NULL, &g_map)) {
+    /* GTA III's camera with F10's "3D controls" at GTA III, on the player in control (mode 0) on foot or in a car;
+     * otherwise today's, which a later GTA III update starts from as it is. */
+    int c3 = gta2_controls3d_wanted() && in.mode == 0 && (src == V3D_SRC_PED || src == V3D_SRC_CAR), snapped;
+    static v3d_cam_in_t ci_held = { .dist = 1 };     /* the looks and the distance of the last drain */
+    if (c3) {
+        v3d_cam_in_t ci;
+        if (dt > 0 || !g_cam.have) gta2_controls3d_cam_input(src == V3D_SRC_CAR, &ci), ci_held = ci;
+        else {                                       /* the game time stands: the turn and the presses wait for it */
+            ci = ci_held;
+            ci.d_yaw = ci.d_pitch = 0, ci.centre = ci.set_yaw = 0;
+        }
+        snapped = v3d_cam_update_gta3(&g_cam, &t, &ci, dt, g_map_live ? solid_cb : NULL, &g_map);
+    } else {
+        if (gta2_controls3d_wanted()) {              /* a death, a bust, a cut scene: the player's turn meanwhile is dropped */
+            v3d_cam_in_t drop;
+            gta2_controls3d_cam_input(src == V3D_SRC_CAR, &drop);
+        }
+        g_cam.gta3 = 0;
+        snapped = v3d_cam_update(&g_cam, &t, dt, g_map_live ? solid_cb : NULL, &g_map);
+    }
+    g_cam3_ok = c3 && src == V3D_SRC_PED;
+    g_cam3_yaw = g_cam.yaw;
+    if (snapped) {
         static int n;
         if (n++ < 200)
             fprintf(stderr, "[3d] camera snapped: %s at %.1f %.1f %.1f, %s (tick %u)\n", v3d_src_name[src], t.x, t.y, t.z,
@@ -2514,9 +2539,11 @@ static void live_camera(void) {
     if (log) {
         uint32_t phys = ped ? MEM32(ped + 0x168) : 0;
         int ang = spr ? (int)MEM16(spr) : phys ? (int)MEM16(phys + 0x40) : -1;
-        fprintf(stderr, "[cam3d] t %llu tick %u eye %.4f %.4f %.4f tgt %.4f %.4f %.4f seen %d src %d ang %d head %.4f yaw %.4f\n",
+        fprintf(stderr, "[cam3d] t %llu tick %u eye %.4f %.4f %.4f tgt %.4f %.4f %.4f seen %d src %d ang %d head %.4f yaw %.4f"
+                " c3 %d orbit %.4f pitch %.4f dist %d\n",
                 (unsigned long long)(g_draw_t * 1e9), TICK16(),
-                g_cam.eye[0], g_cam.eye[1], g_cam.eye[2], t.x, t.y, t.z, g_tgt_seen, src, ang, t.heading, g_cam.yaw);
+                g_cam.eye[0], g_cam.eye[1], g_cam.eye[2], t.x, t.y, t.z, g_tgt_seen, src, ang, t.heading, g_cam.yaw,
+                c3, g_cam.orbit, g_cam.pitch, ci_held.dist);
         fprintf(stderr, "[cam] x %d %d %d a %.4f t %llu n %u\n", (int)(g_cam.eye[0] * 16384.0f), (int)(g_cam.eye[1] * 16384.0f),
                 (int)(g_cam.eye[2] * 16384.0f), (double)g_game_a, (unsigned long long)(g_draw_t * 1e6), g_game_n - 1);
     }
@@ -3100,6 +3127,11 @@ void gta2_view3d_pass(void *cmdbuf, void *color) {
 
 /* The 3D pass draws the frame's world (not the check, which only compares). */
 int gta2_view3d_drawn(void) { return g_frame_on && city_ready() && !topdown_on(); }
+int gta2_view3d_cam_yaw(float *yaw) {
+    if (!g_cam3_ok || !gta2_view3d_drawn()) return 0;
+    *yaw = g_cam3_yaw;
+    return 1;
+}
 /* The 3D pass has work this frame: the city drawn, or the check. */
 int gta2_view3d_active(void) { return g_frame_on && city_ready(); }
 

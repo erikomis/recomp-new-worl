@@ -32,6 +32,11 @@
  * which happens before its first input report) is mapped by hand from its
  * USB vendor and product ids, the way SDL's own database does. And a pad
  * that goes away mid-game is picked up again: the pump re-opens it.
+ *
+ * GTA2's 3D controls (gta2_controls3d_host.c) may hook two parts, NULL
+ * otherwise (GTA1 never sets them): the left stick and the dpad
+ * (gta_pad_move_hook) and the right stick, R3, L3 and Back, read only while
+ * gta_pad_cam_hook is set. Every other button keeps the map above.
  */
 #include <stdio.h>
 #include <string.h>
@@ -70,6 +75,15 @@ static const gta_key_t *k_map[BTN_COUNT] = {
     [BTN_DPAD_UP] = &k_up, [BTN_DPAD_DOWN] = &k_down, [BTN_DPAD_LEFT] = &k_left, [BTN_DPAD_RIGHT] = &k_right,
 };
 static int g_held[BTN_COUNT];
+
+/* The left stick (SDL's -32768..32767, y down) and the dpad (1 up, 2 down,
+ * 4 left, 8 right) each pump: nonzero takes them, and they send no keys.
+ * All zero once when the pad goes away. */
+int (*gta_pad_move_hook)(int16_t lx, int16_t ly, unsigned dpad);
+/* The right stick and the buttons 1 R3, 2 L3, 4 Back each pump; all zero
+ * once when the pad goes away. */
+void (*gta_pad_cam_hook)(int16_t rx, int16_t ry, unsigned buttons);
+static int g_moved;                             /* the move hook took the stick and the dpad last pump */
 static const char *g_help = "A/cross the vehicle, B/circle attacks, X/square brakes, Y/triangle special, shoulders weapons";
 
 /* GTA2's bindings: the left Ctrl attacks, the triggers are Special 2 and 3. */
@@ -166,6 +180,8 @@ void gta_pad_pump(void) {
             SDL_GameControllerClose(g_pad);
             g_pad = NULL;
             fprintf(stderr, "[pad] disconnected\n");
+            if (gta_pad_move_hook) gta_pad_move_hook(0, 0, 0);   /* nothing held on a pad that is gone */
+            if (gta_pad_cam_hook) gta_pad_cam_hook(0, 0, 0);
         }
         static uint32_t last_look;                  /* a pad plugged in is found within a second */
         uint32_t now = SDL_GetTicks();
@@ -174,10 +190,23 @@ void gta_pad_pump(void) {
         pad_connect();
         if (!g_pad) return;
     }
-    pad_axis(SDL_CONTROLLER_AXIS_LEFTX, SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTX),
-             BTN_STICK_LEFT, BTN_STICK_RIGHT);
-    pad_axis(SDL_CONTROLLER_AXIS_LEFTY, SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTY),
-             BTN_STICK_UP, BTN_STICK_DOWN);
+    int16_t lx = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTX);
+    int16_t ly = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_LEFTY);
+    int moved = 0;
+    if (gta_pad_move_hook) {
+        unsigned dpad = (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_UP) ? 1u : 0)
+                      | (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN) ? 2u : 0)
+                      | (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT) ? 4u : 0)
+                      | (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) ? 8u : 0);
+        moved = gta_pad_move_hook(lx, ly, dpad) != 0;
+    }
+    if (moved && !g_moved)                          /* taken: the keys the stick and the dpad hold go up, once */
+        for (int idx = BTN_STICK_UP; idx <= BTN_DPAD_RIGHT; idx++) pad_button(idx, 0);
+    g_moved = moved;                                /* given back: today's rule, from nothing held */
+    if (!moved) {
+        pad_axis(SDL_CONTROLLER_AXIS_LEFTX, lx, BTN_STICK_LEFT, BTN_STICK_RIGHT);
+        pad_axis(SDL_CONTROLLER_AXIS_LEFTY, ly, BTN_STICK_UP, BTN_STICK_DOWN);
+    }
     pad_button(BTN_A, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_A));
     pad_button(BTN_B, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_B));
     pad_button(BTN_X, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_X));
@@ -185,14 +214,22 @@ void gta_pad_pump(void) {
     pad_button(BTN_LB, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER));
     pad_button(BTN_RB, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER));
     pad_button(BTN_START, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_START));
-    pad_button(BTN_DPAD_UP, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_UP));
-    pad_button(BTN_DPAD_DOWN, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN));
-    pad_button(BTN_DPAD_LEFT, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT));
-    pad_button(BTN_DPAD_RIGHT, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT));
+    if (!moved) {
+        pad_button(BTN_DPAD_UP, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_UP));
+        pad_button(BTN_DPAD_DOWN, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN));
+        pad_button(BTN_DPAD_LEFT, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT));
+        pad_button(BTN_DPAD_RIGHT, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT));
+    }
     pad_button(BTN_TOUCH, SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_TOUCHPAD));
     /* the triggers as buttons, with hysteresis (they are 0..32767) */
     int lt = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT);
     int rt = SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
     pad_button(BTN_LT, g_held[BTN_LT] ? lt > 8000 : lt > 16000);
     pad_button(BTN_RT, g_held[BTN_RT] ? rt > 8000 : rt > 16000);
+    if (gta_pad_cam_hook)
+        gta_pad_cam_hook(SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTX),
+                         SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_RIGHTY),
+                         (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_RIGHTSTICK) ? 1u : 0)
+                         | (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_LEFTSTICK) ? 2u : 0)
+                         | (SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_BACK) ? 4u : 0));
 }

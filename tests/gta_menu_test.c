@@ -44,6 +44,9 @@ void gta_menu_gta2_toggle_radar(void);
 int gta_menu_gta2_sky3d(void), gta_menu_gta2_sky3d_time(void), gta_menu_gta2_sky3d_hour(void), gta_menu_gta2_sky3d_weather(void);
 void gta_menu_gta2_toggle_sky3d(void);
 const char *gta_menu_gta2_sky3d_dir(char *buf, size_t n);
+int gta_menu_gta2_controls3d(void);
+void gta_menu_gta2_set_controls3d(int on), gta_menu_gta2_toggle_controls3d(void);
+void gta_menu_gta2_cam3d(float *mouse_deg, float *stick_deg_s, int *invert_y);
 
 static const hle_menu_item_t *item(const char *label) {
     for (int i = 0; i < g_n; i++) if (!strcmp(g_items[i].label, label)) return &g_items[i];
@@ -189,6 +192,13 @@ int main(void) {
     CHECK(gta_menu_gta2_radar() == 0);                 /* not GTA2: no radar */
     CHECK(!item("3D sky") && !item("3D sky time") && !item("3D sky hour") && !item("3D weather"));
     CHECK(gta_menu_gta2_sky3d() == 0);                 /* not GTA2: no GTA III sky */
+    CHECK(!item("3D controls"));
+    CHECK(gta_menu_gta2_controls3d() == 0);            /* not GTA2: no GTA III controls */
+    CHECK(g_n == 16);                                  /* GTA1's items */
+    {   char gta1[4096];                               /* GTA1's saved ini has none of GTA2's controls (C12) */
+        g_chosen(0);
+        ini_now(gta1, sizeof gta1);
+        CHECK(gta1[0] && !strstr(gta1, "controls3d") && !strstr(gta1, "cam3d_")); }
     gta_menu_start_gta2();
     snprintf(g_ini, sizeof g_ini, "%s/gta2-macos.ini", d);
     remove(g_ini);
@@ -352,13 +362,74 @@ int main(void) {
         CHECK(gta_menu_gta2_sky3d_dir(got, sizeof got) && !strcmp(got, want));
         ini_is("[game]\nsky3d_dir=/tmp/s\n"), gta_menu_start_gta2();
         CHECK(gta_menu_gta2_sky3d_dir(got, sizeof got) && !strcmp(got, "/tmp/s")); }
+    remove(g_ini);
+
+    /* GTA2 in 3D's controls: "3D controls" GTA III / GTA 2, right after "3D weather", GTA 2 ticked with no ini (ids 938
+     * and 939, C1); GTA III saved as [game] controls3d=gta3, with cam3d_mouse, cam3d_stick and cam3d_invert_y, and read
+     * back; a bad value is GTA 2, said; the camera's settings 0.15 degrees a pixel, 180 a second and not inverted by
+     * default, out of range (0.01..2, 30..720, 0 or 1) the default, said; the key script's toggle flips it and saves */
+    gta_menu_gta2_set_controls3d(0);
+    gta_menu_start_gta2(), gta_menu_open();
+    CHECK(gta_menu_gta2_controls3d() == 0);
+    {   float m = 0, st = 0;
+        int inv = -1;
+        gta_menu_gta2_cam3d(&m, &st, &inv);
+        CHECK(fabsf(m - 0.15f) < 1e-6f && st == 180.0f && inv == 0); }
+    CHECK(item("3D controls") && item("3D controls")->nsub == 2 && ticked("3D controls") == 1);
+    CHECK(item("3D controls") && !strcmp(item("3D controls")->sub[0].label, "GTA III")
+          && !strcmp(item("3D controls")->sub[1].label, "GTA 2") && item("3D controls")->hint
+          && !strcmp(item("3D controls")->hint, "with the 3D view"));
+    CHECK(item("3D weather") && item("3D controls") == item("3D weather") + 1);
+    CHECK(item("3D controls") && item("3D controls")->sub[0].id == 938 && item("3D controls")->sub[1].id == 939);
+    choose("3D controls", 0);
+    CHECK(gta_menu_gta2_controls3d() == 1 && ticked("3D controls") == 0);
+    ini_now(saved, sizeof saved);
+    CHECK(strstr(saved, "controls3d=gta3\n") && strstr(saved, "cam3d_mouse=0.15\n") && strstr(saved, "cam3d_stick=180\n")
+          && strstr(saved, "cam3d_invert_y=0\n"));
+    gta_menu_gta2_set_controls3d(0);
+    ini_is(saved), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_controls3d() == 1);            /* controls3d=gta3 read back */
+    choose("3D controls", 1);
+    CHECK(gta_menu_gta2_controls3d() == 0 && ticked("3D controls") == 1
+          && strstr(ini_now(saved, sizeof saved), "controls3d=gta2\n") != NULL);
+    gta_menu_gta2_set_controls3d(1);
+    ini_is("[game]\ncontrols3d=x\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_controls3d() == 0);            /* not gta3 or gta2: GTA 2, said */
+    gta_menu_gta2_toggle_controls3d();
+    CHECK(gta_menu_gta2_controls3d() == 1 && strstr(ini_now(saved, sizeof saved), "controls3d=gta3\n") != NULL);
+    gta_menu_gta2_toggle_controls3d();
+    CHECK(gta_menu_gta2_controls3d() == 0 && strstr(ini_now(saved, sizeof saved), "controls3d=gta2\n") != NULL);
+    {   float m = 0, st = 0;
+        int inv = -1;
+        ini_is("[game]\ncam3d_mouse=0.5\ncam3d_stick=360\ncam3d_invert_y=1\n"), gta_menu_start_gta2();
+        gta_menu_gta2_cam3d(&m, &st, &inv);
+        CHECK(fabsf(m - 0.5f) < 1e-6f && st == 360.0f && inv == 1);   /* read back */
+        gta_menu_gta2_toggle_controls3d();                            /* and saved as read */
+        ini_now(saved, sizeof saved);
+        CHECK(strstr(saved, "cam3d_mouse=0.5\n") && strstr(saved, "cam3d_stick=360\n") && strstr(saved, "cam3d_invert_y=1\n"));
+        ini_is("[game]\ncam3d_mouse=0.01\ncam3d_stick=720\n"), gta_menu_start_gta2();
+        gta_menu_gta2_cam3d(&m, &st, &inv);
+        CHECK(fabsf(m - 0.01f) < 1e-6f && st == 720.0f);               /* the ranges' ends */
+        ini_is("[game]\ncam3d_mouse=2\ncam3d_stick=30\n"), gta_menu_start_gta2();
+        gta_menu_gta2_cam3d(&m, &st, &inv);
+        CHECK(fabsf(m - 2.0f) < 1e-6f && st == 30.0f);
+        ini_is("[game]\ncam3d_mouse=2.5\ncam3d_stick=29\ncam3d_invert_y=2\n"), gta_menu_start_gta2();
+        gta_menu_gta2_cam3d(&m, &st, &inv);
+        CHECK(fabsf(m - 0.15f) < 1e-6f && st == 180.0f && inv == 0);  /* out of range: the defaults, said */
+        ini_is("[game]\ncam3d_mouse=0.5\ncam3d_stick=360\ncam3d_invert_y=1\n"), gta_menu_start_gta2();
+        ini_is("[game]\ncam3d_mouse=0.009\ncam3d_stick=721\ncam3d_invert_y=yes\n"), gta_menu_start_gta2();
+        gta_menu_gta2_cam3d(&m, &st, &inv);
+        CHECK(fabsf(m - 0.15f) < 1e-6f && st == 180.0f && inv == 0);
+        ini_is("[game]\ncam3d_mouse=0.2x\ncam3d_stick=nan\n"), gta_menu_start_gta2();
+        gta_menu_gta2_cam3d(&m, &st, &inv);
+        CHECK(fabsf(m - 0.15f) < 1e-6f && st == 180.0f); }        /* not a number: the defaults */
     gta_menu_open();
-    CHECK(g_n <= 24);                                  /* g_main's room */
+    CHECK(g_n == 23 && g_n <= 24);                     /* GTA2's items, within g_main's room */
     remove(g_ini);
 
     remove(g_ini);
     rmdir(d);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
-    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water, 3D markers, Radar and 3D sky chosen, saved and read back\n");
+    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water, 3D markers, Radar, 3D sky and 3D controls chosen, saved and read back\n");
     return 0;
 }
