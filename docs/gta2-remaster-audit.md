@@ -3904,7 +3904,7 @@ falhou nem divergiu.
   ladrilho e entra na parede de um prédio (818 de 820 e 301 de 301). O par
   espelhado de 203 é uma luminária só: a carcaça atravessa a borda comum.
 - Nenhum lado "flat" embaixo de um ladrilho de poste é o poste do GTA 2:
-  o 194 de wil é uma grade (sob 14 de 820); o 832 de bil e o 990 e o 112 de
+  o 194 de wil é uma grade (sob 7 de 820); o 832 de bil e o 990 e o 112 de
   ste ficam sob fios (tábuas, uma moldura, uma treliça). O poste do GTA 2
   existe, como dois lados flat em X, mas na coluna vizinha, do outro lado da
   borda em que o braço termina: wil 757, ste 97, bil 577. Em ste e bil um
@@ -4707,12 +4707,37 @@ o jogo em si não mudou nenhum em 30 minutos. Um primeiro soak deu os mesmos
 `leaks` mas não trocou a opção (as trocas estavam fora de ordem no roteiro de
 teclas) e foi refeito.
 
+**Correções da revisão final (12 de dezembro de 2026).**
+- *Coletáveis com tamanho firme.* Os coletáveis do GTA 2 giram em 8 quadros no
+  plano da imagem (a arma em pé, na diagonal, deitada), e o lado maior da
+  carta oscila 20 a 30% de um quadro a outro; escalado quadro a quadro, o
+  modelo crescia e encolhia várias vezes por volta. Agora cada tipo guarda a
+  maior carta vista no nível (`g3o_spin_side`, zerada a cada nível novo) e o
+  modelo é escalado a ela. No parque de ste, com a câmera parada, a pistola
+  mantém o tamanho do tique 100 ao 145
+  (`work/o10/final/pickup-spin-00100-00145-x2.png`).
+- *A mina solta.* Um modelo sem prelight no disco (todos os vértices pretos,
+  o preenchimento do conversor: `g3o_atomic_t.prelit` 0) que não é coletável,
+  a mina que um carro solta (tipo 10), toma a luz que o GTA 2 dá à carta que
+  ele substitui (a sombra do próprio sprite), em vez da regra dos carros sobre
+  um prelight preto. Fica tão clara quanto o GTA 2 a desenha, inclusive à
+  noite. Nenhuma mina foi solta nas rotas; a regra é fixada por
+  `test_unlit_object`.
+- *Cartas atrás de copas.* As folhas são desenhadas depois da passada sólida
+  das cartas do GTA 2 (ainda depois das sombras), e uma carta atrás de uma
+  copa não aparece mais por cima dela
+  (`work/o10/final/card-behind-crown-00255-00260-x6.png`). As cartas
+  misturadas (as que somem na borda da vista) ainda passam por cima.
+- *O conversor.* Um modelo só com o átomo danificado é pulado, com o motivo
+  na linha de resumo, e `write_prop` recusa gravar um sem átomo inteiro (o
+  leitor em C recusaria o arquivo e, com ele, o cache inteiro).
+
 **Limites.** Ainda sem luzes: os postes e o semáforo (fora a lente acesa) não
 iluminam nada; as 25 luzes 2dfx que o conversor lê ficam no cache para o
 trabalho da noite. Os postes altos de ste e bil e os 18 pendurados em viga,
 pórtico ou piso ficam ladrilhos do GTA 2. Os semáforos das avenidas largas de
 bil são cabeças penduradas sem poste, vistas só de longe. A luz dos
-coletáveis é fixa (não segue a tampa nem a noite); a mina solta (tipo 10)
-continua escura.
-Balas em voo e impactos (tipos 254, 265, 120) ficam com o plano dos tiros.
+coletáveis é fixa (não segue a tampa nem a noite).
+Balas em voo (tipos 254 e 265) são do traçador do plano dos tiros com "3D
+effects" em GTA III; os impactos (tipo 120) ficam cartas do GTA 2.
 Postes e árvores sem sombra; a câmera pode entrar numa copa.

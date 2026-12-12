@@ -1629,11 +1629,16 @@ phones, the traffic light, the pickups) GTA III models.
     `g3o_head_tris`: 399 of `trafficlight1`'s 657 indices). Weapons,
     power-ups, the token (`package1`), the kill-frenzy skull and the
     briefcase spin (a turn in 2.048 s, bobbing 0.05 block), each scaled so
-    that its model's longer side across matches the longer side of GTA2's
-    image it replaces as drawn (`g3o_spin_scale`); the car mine lies still; oil, flat
+    that its model's longer side across matches the longest side of GTA2's
+    image for its kind seen this level (`g3o_spin_side`, `g3o_spin_scale`):
+    GTA2's pickups are 8-frame spins in the image's plane, the weapon upright,
+    diagonal and across, so each frame's own card would make the model grow
+    and shrink 20-30% several times a turn; the car mine lies still; oil, flat
     remains, the bollard, the gang signs and kind 149 are GTA2's own sprite
-    laid flat on the ground (a decal). Bullets in flight and their hits
-    (kinds 254, 265, 120) are left to the shots work. Every 3D object but a
+    laid flat on the ground (a decal). Bullets in flight (kinds 254 and 265)
+    are the shots work's: its tracer draws them with "3D effects" on GTA III;
+    their hits (kind 120), and every bullet with "3D effects" on sprites,
+    stay GTA2's cards. Every 3D object but a
     decal has GTA III's `shad_ped` blob under it (with "3D effects" on),
     laid on each block's ground, ramps included.
   - Light: the model's prelight with the cars' ambient rule, times the scene
@@ -1641,11 +1646,17 @@ phones, the traffic light, the pickups) GTA III models.
     (a `spin` line) takes a fixed light of its own instead
     (`G3O_PICKUP_LIGHT`, 1.0: its texture as it is), so that the weapons and
     the car-mines pickup (217, `mine`), which have no prelight on the disc,
-    are not near black. The mine a car drops (kind 10, `whole`) is not a
-    pickup and keeps the rule above.
+    are not near black. Any other object whose model has no prelight (all
+    its vertices black, the converter's fill: the mine a car drops, kind 10,
+    `whole`) takes the light GTA2 gives the card it replaces, the sprite's
+    own shade (`g3o_object_lit`), so it is as bright as GTA2 draws it, at
+    night too, and not the cars' rule on a black prelight.
   - Draw order: the props' solid materials after the city's faces; their
-    see-through ones (the trees' leaves) after the blob shadows, so that a
-    shadow behind a crown does not darken its leaves.
+    see-through ones (the trees' leaves) after the blob shadows and after
+    the GTA2 cards' solid pass, so that a shadow behind a crown does not
+    darken its leaves and a card behind a crown does not show through them.
+    The blended cards (a fading or see-through one) still draw over leaves
+    in front of them.
 - **Measured** (`work/o10/`, local evidence, not committed: the scripts, logs,
   captures and the owner's folder `work/o10/owner/` with its `INDEX.txt`; the
   props and cars caches converted from the owner's disc into a scratch
@@ -1736,6 +1747,12 @@ phones, the traffic light, the pickups) GTA III models.
     now covers the people behind it; before, they (and their blobs) were
     drawn over its leaves, which write no depth
     (`crown-order-00180-*.png`).
+  - *The final review's fixes* (`work/o10/final/`, its `INDEX.txt`; the
+    people as GTA2's cards in that run): the park's pistol holds its size
+    from tick 100 to 145 with the camera still, and a dead person's card
+    behind the near crown is covered by its leaves (tick 255), where before
+    the cards' solid pass drew over them. No car dropped a mine on the
+    routes; its light is pinned by the unit test.
   - *The ste cone route* (Task 9's, `city-ste`, `work/o10/conerp.sh`): the
     player knocks a cone at tick 1490 (kind 3 to 155, lying, 53, from 1506);
     the replay of the whole route, 3D off against 3D on with the GTA III
@@ -1804,9 +1821,10 @@ phones, the traffic light, the pickups) GTA III models.
     are GTA III's heads hung with no pole, seen from a distance only; a
     fitted one's blob shadow is the box of pole and arm, a strip under the
     arm, not a pole's shadow.
-  - The pickups' light is fixed: they take no lid level, tint or night. The
-    mine a car drops (kind 10, not a pickup) keeps the props' rule and stays
-    near black. The token is `package1`, GTA III's hidden package; GTA III's
+  - The pickups' light is fixed: they take no lid level, tint or night. A
+    pickup's size grows to its kind's largest card the first time the kind
+    is seen turning in a level (after a frame or two of its spin), then holds.
+    The token is `package1`, GTA III's hidden package; GTA III's
     `bonus` (its logo) was compared offline and the table left as it is.
   - Only the props' see-through materials wait for the blob shadows; a loose
     object's own (few have any) are still drawn before them.
@@ -1814,8 +1832,8 @@ phones, the traffic light, the pickups) GTA III models.
     stopped short of a red light), so it rides with a car; it is not
     identified, and is drawn as its own card laid flat (a decal), as the
     bollard (kind 2) is; neither was captured close.
-  - Bullets in flight and their hits (kinds 254, 265, 120) stay GTA2's cards,
-    left to the shots work.
+  - Bullets in flight (kinds 254, 265) are the shots work's tracer with "3D
+    effects" on GTA III; their hits (kind 120) stay GTA2's cards.
   - The camera can pass through a GTA III crown (the leaves then fill the
     view); lamp posts and trees have no shadow.
 
