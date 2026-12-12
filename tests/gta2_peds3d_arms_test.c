@@ -276,6 +276,35 @@ static void test_weapon_reason(void)
     CHECK(G3PA_W_NO_GPU < G3PA_W_REASONS && G3PA_W_DRAWN == 0);
 }
 
+static void test_upper(void)
+{
+    static g3p_key_t key = { 0.0f, { 0, 0, 0, 1 }, { 0, 0, 0 } };
+    static g3p_track_t tr[3];
+    static g3p_anim_t a = { "WEAPON_pump", 1.0f, 3, tr }, legs = { "legs", 1.0f, 1, tr + 2 };
+    static const char *const bones[5] = { "Swaist", "Smid", "Shead", "SRhand", "SLthigh" };
+    static const int parent[5] = { -1, 0, 1, 1, 0 };
+    const char *names[G3PA_MAX_CLIPS];
+    int i, n, nup = 0;
+    memset(&model, 0, sizeof model);
+    model.nbones = 5;
+    for (i = 0; i < 5; i++) strcpy(model.bones[i].name, bones[i]), model.bones[i].parent = parent[i];
+    strcpy(tr[0].bone, "smid"), strcpy(tr[1].bone, "Shead"), strcpy(tr[2].bone, "SLthigh");
+    for (i = 0; i < 3; i++) tr[i].nkeys = 1, tr[i].keys = &key;
+    CHECK(g3pa_upper_mask(&model, &a) == ((1u << 1) | (1u << 2)));   /* the clip's bones under Smid: not the leg */
+    CHECK(g3pa_upper_mask(&model, &legs) == 0);                       /* a clip with no upper-body track */
+    CHECK(g3pa_upper_mask(NULL, &a) == 0 && g3pa_upper_mask(&model, NULL) == 0);
+    strcpy(model.bones[1].name, "Sspine");                            /* no Smid: no upper body */
+    CHECK(g3pa_upper_mask(&model, &a) == 0);
+    /* the upper clips: every weapon's and the moving punch, not the standing punch or the sets' */
+    CHECK(g3pa_is_upper("WEAPON_hgun_body") && g3pa_is_upper("WEAPON_sniper") && g3pa_is_upper("WEAPON_throw"));
+    CHECK(g3pa_is_upper("WEAPON_pump") && g3pa_is_upper("WEAPON_bat_h") && g3pa_is_upper("FIGHTppunch"));
+    CHECK(!g3pa_is_upper("FIGHTpunch") && !g3pa_is_upper("idle_armed") && !g3pa_is_upper("run_rocket"));
+    CHECK(!g3pa_is_upper(NULL) && !g3pa_is_upper("weapon_pump"));     /* exact names, as g3p_anim */
+    n = g3pa_clip_names(names, G3PA_MAX_CLIPS);
+    for (i = 0; i < n; i++) nup += g3pa_is_upper(names[i]);
+    CHECK(nup == 6);
+}
+
 static int has_index(const char *dir)
 {
     char p[1024];
@@ -317,9 +346,17 @@ static void test_real_hands(const g3p_cache_t *c)
     float world[G3P_MAX_BONES][12], out[12];
     uint32_t i;
     int bad = 0;
+    const char *names[G3PA_MAX_CLIPS];
+    int n = g3pa_clip_names(names, G3PA_MAX_CLIPS), k;
     memset(world, 0, sizeof world);
-    for (i = 0; i < c->nmodels; i++)
+    for (i = 0; i < c->nmodels; i++) {
         if (g3pa_hand_matrix(&c->models[i], world, out)) { printf("no SRhand: %s\n", c->models[i].name); bad++; }
+        for (k = 0; k < n; k++)                             /* every upper clip moves this skeleton's upper body */
+            if (g3pa_is_upper(names[k]) && !g3pa_upper_mask(&c->models[i], g3p_anim(c, names[k]))) {
+                printf("no upper body for %s: %s\n", names[k], c->models[i].name);
+                bad++;
+            }
+    }
     CHECK(bad == 0);
 }
 
@@ -338,6 +375,7 @@ int main(int argc, char **argv)
     test_set_note();
     test_set_carry();
     test_weapon_reason();
+    test_upper();
     if (argc > 1 && has_index(argv[1])) {
         static g3p_cache_t pc;
         char why[256];

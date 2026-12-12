@@ -109,11 +109,12 @@ typedef struct {
     int8_t fall_face[G3PF_ROLES];                    /* ...each one's end facing (g3pf_end_facing), measured once */
     /* Part C's: each armed set's clips (g3pa_set_clip, else the group's), their durations and strides (set GROUP: the
      * group's, as anim, dur and stride); each combat clip's upper-body mask on this skeleton, in g_arm_anim's order
-     * (g3p_anim_mask & Smid's subtree); 1 when the skeleton has an SRhand */
+     * (g3pa_upper_mask; 0 for an upper clip: no upper body for it, said once, counted); 1 when the skeleton has an SRhand */
     const g3p_anim_t *set_anim[G3PA_SETS][G3P_CLIPS];
     float set_dur[G3PA_SETS][G3P_CLIPS], set_stride[G3PA_SETS][G3P_CLIPS];
     uint32_t arm_mask[G3PA_MAX_CLIPS];
     int hand;
+    int hand_said;                                   /* "<model> has no SRhand" said (weapon_note) */
 } pmodel_t;
 
 static g3p_cache_t g_c;
@@ -166,11 +167,13 @@ static uint64_t g_n_door3d, g_n_doorfb, g_n_jacked, g_n_hold, g_n_clipmiss, g_n_
  * the game's clock unread) held at the last 3D pose, by state; and with no pose to hold, the sprite, by state */
 static uint64_t g_n_lying, g_n_dead, g_n_falling, g_n_getup, g_n_nofall, g_n_held[V3D_PED_STATES + 1],
     g_n_nopose[V3D_PED_STATES + 1];
-/* ...Part C: the models with a weapon in the hand (armed: drawn or not), of the combat drawn the gun out (firing:
- * aiming and firing are one drawing), the punches and the throws; the weapons drawn, and not by reason (G3PA_W_*);
- * the armed peds whose GTA2 weapon type has no GTA III model; a combat clip the cache lacks (no layer, or the group's
- * clips under it) */
-static uint64_t g_n_armed, g_n_firing, g_n_punch, g_n_throw, g_n_wdrawn, g_n_wnot[G3PA_W_REASONS], g_n_wunknown, g_n_armclip;
+/* ...Part C: the models with a weapon in the hand (armed: drawn or not), of the combat drawn the weapon's clip looped
+ * (a gun aimed and fired: one drawing; a bat raised), the punches and the throws; the weapons drawn, and not by reason
+ * (G3PA_W_*); the armed peds whose GTA2 weapon type has no GTA III model; a combat clip the cache lacks (no layer, or
+ * the group's clips under it); an upper clip that moves none of the model's upper body (no Smid, or no track under it:
+ * no layer) */
+static uint64_t g_n_armed, g_n_wclip, g_n_punch, g_n_throw, g_n_wdrawn, g_n_wnot[G3PA_W_REASONS], g_n_wunknown, g_n_armclip,
+    g_n_noupper;
 
 /* Part A's memory in a slot's user[0] (a slot reset zeroes it): */
 #define U_PULLED 0x01u       /* the ped pulled a driver out (a pull-out seen in state 6 or 9): state 6's get-in follows one */
@@ -417,8 +420,10 @@ static void fall_roles(const g3p_model_t *m, pmodel_t *g) {
 }
 
 /* Part C's for model m, once, at its make: each armed set's clips (the set's own where the cache has it, else the
- * group's), their durations and strides; each combat clip's upper-body mask (g3p_anim_mask & Smid's subtree, as
- * g3p_act_locals takes it); whether it has an SRhand (g3pa_hand_matrix finds one: the weapon's place). */
+ * group's), their durations and strides; each combat clip's upper-body mask (g3pa_upper_mask, as g3p_act_locals takes
+ * it): an upper clip the cache has whose mask is 0 (the skeleton has no Smid, or the clip no track under it) would mix
+ * nothing, so it is said here once for the model, by clip, and each frame that draws it counted "no upper body";
+ * whether it has an SRhand (g3pa_hand_matrix finds one: the weapon's place). */
 static void arm_make(const g3p_model_t *m, pmodel_t *g) {
     static const float w0[G3P_MAX_BONES][12];
     float h[12];
@@ -430,8 +435,17 @@ static void arm_make(const g3p_model_t *m, pmodel_t *g) {
             g->set_dur[set][k] = a ? a->duration : g->dur[k];
             g->set_stride[set][k] = a ? g3p_anim_stride(a) : g->stride[k];
         }
-    uint32_t smid = g3p_subtree_mask(m, "Smid");
-    for (int k = 0; k < g_arm_n; k++) g->arm_mask[k] = g_arm_anim[k] ? g3p_anim_mask(m, g_arm_anim[k]) & smid : 0;
+    char none[256];
+    size_t at = 0;
+    none[0] = 0;
+    for (int k = 0; k < g_arm_n; k++) {
+        g->arm_mask[k] = g3pa_upper_mask(m, g_arm_anim[k]);
+        if (g_arm_anim[k] && g3pa_is_upper(g_arm_name[k]) && !g->arm_mask[k] && at + 32 < sizeof none)
+            at += (size_t)snprintf(none + at, sizeof none - at, "%s%s", at ? ", " : "", g_arm_name[k]);
+    }
+    if (at)
+        fprintf(stderr, "[3d] peds: %s has no upper body (Smid) for %s; its armed peds are drawn without that clip (no aiming, "
+                "firing, bat or moving punch or throw)\n", m->name, none);
     g->hand = g3pa_hand_matrix(m, w0, h) == 0;
 }
 
@@ -684,13 +698,22 @@ static g3pf_mem_t fall_mem(const pmodel_t *g, const g3p_slot_t *s, int *same) {
     return mem;
 }
 
-/* Part C: a weapon not in the hand, said once by reason (the 5 s line counts each). */
-static void weapon_note(int r, const char *name, const char *model) {
-    static uint8_t said[G3PA_W_REASONS];
+/* Part C: a weapon not in the hand (the 5 s line counts each), said once: no cache or an old one once each; a weapon not
+ * in the cache or not made on the GPU once a weapon type (type, 0..10); no SRhand once a ped model (pmodel_t.hand_said). */
+static void weapon_note(int r, int type, const char *name, int mi) {
+    static uint8_t said[G3PA_W_REASONS][16];
     const g3c_cache_t *c = gta2_view3d_cars_cache();
+    const char *model = g_c.models[mi].name;
     char why[128];
-    if (r <= G3PA_W_DRAWN || r >= G3PA_W_REASONS || said[r]) return;
-    said[r] = 1;
+    if (r <= G3PA_W_DRAWN || r >= G3PA_W_REASONS) return;
+    if (r == G3PA_W_NO_HAND) {
+        if (g_pm[mi].hand_said) return;
+        g_pm[mi].hand_said = 1;
+    } else {
+        int k = r == G3PA_W_NO_MODEL || r == G3PA_W_NO_GPU ? (type >= 0 && type < 16 ? type : 15) : 0;
+        if (said[r][k]) return;
+        said[r][k] = 1;
+    }
     if (r == G3PA_W_NO_CACHE) snprintf(why, sizeof why, "no cars cache");
     else if (r == G3PA_W_OLD_CACHE) snprintf(why, sizeof why, "a v%u cars cache, convert again", c ? c->version : 0u);
     else if (r == G3PA_W_NO_MODEL) snprintf(why, sizeof why, "no %s in it", name);
@@ -721,17 +744,17 @@ static void weapon_in_hand(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, in
         r = G3PA_W_NO_GPU;
     }
     g_n_wnot[r]++;
-    weapon_note(r, name, m->name);
+    weapon_note(r, p->weapon, name, mi);
 }
 
 /* Part C: an armed ped whose GTA2 weapon type has no GTA III model (-2 the car's own, -3 unreadable, 11 and up):
- * counted, said once; drawn as if unarmed. */
+ * counted, said once; drawn unarmed (states 0, 1, 2), or held at its last 3D pose (3). */
 static void unknown_note(int type) {
     static int said;
     g_n_wunknown++;
     if (!said++)
         fprintf(stderr, "[3d] peds: armed peds drawn without the weapon in hand: a GTA2 weapon type with no GTA III match (%d; "
-                "-2 the car's own, -3 unreadable); drawn with the group's clips\n", type);
+                "-2 the car's own, -3 unreadable); drawn unarmed, or held\n", type);
 }
 
 /* The index of a combat clip (g3pa_action's base or upper) in g_arm_name; -1 none. */
@@ -803,23 +826,29 @@ static int draw_loco(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi, 
             g3p_locals_t ul;
             g3p_locals(m, upper, arm_time(upper, arm->up_phase, s->act_age), G3P_HOLD, &ul);
             g3p_locals_mix(m, &l, &ul, 1.0f, g->arm_mask[ui]);
+            if (!g->arm_mask[ui]) g_n_noupper++;     /* no upper body for it (said once at the make): nothing mixed */
         }
-        s->user[1] = 0;                              /* standing: no fall to remember */
         if (p->state == 4) {
             if (arm->model) g_n_throw++;
             else g_n_punch++;
-        } else if (arm->upper) g_n_firing++;
+        } else if (arm->upper) g_n_wclip++;
     } else {
         g3p_act_step(s, G3P_ACT_LOCO, g_dt);
         g3p_slot_locals(m, s, g->set_anim[set], &l);
-        s->user[1] = 0;                              /* standing: no fall to remember */
     }
+    if (up_role < 0) s->user[1] = 0;                 /* standing: no fall to remember */
     /* model to world: GTA III's +X right, +Y forward, +Z up onto the ped's right, its heading and up (as
      * v3d_car_matrix maps a car), scaled, its feet on the ped's z */
     float wn[12], w[12], pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12];
     g3p_world_matrix(p->heading + V3D_PED_YAW, p->pos, g->foot, sc, wn);
     g3p_act_finish(m, s, &l, G3P_ROOT_DROP_XY, wn, pal, world, w);
-    s->user[0] = 0;                                  /* off any car */
+    /* Off any car: Part A's memory cleared, as a walk always did; but states 3 and 4 keep it, as when they were sprites
+     * (before Part C): the trace has a cop pulling a driver out (9) and then punching (4), and U_PULLED, the door side
+     * and the seat must reach a get-in (6) after it, or state 6 would open the door again and phase its get-in as a
+     * plain one (g3pc_door_phase's pulled: frames 4..8 the get-in after a pull-out, else 0..4 the open, 5..8 the
+     * get-in); U_SEATED, U_ST18 and U_JACKED, kept likewise, give state 8 the jacked clip as they did across a sprite
+     * frame. */
+    if (p->state != 3 && p->state != 4) s->user[0] = 0;
     ped_submit(e, mi, pal, world, w, p->shade, p->alpha, p->pos, p->heading);
     if (arm && arm->model) weapon_in_hand(e, p, mi, world, w, arm->model);
     g_n_model++;
@@ -1125,20 +1154,21 @@ void gta2_view3d_peds_end(void) {
             "%.1f, no scale %.1f, not read %.1f); seated %.1f drivers, %.1f passengers (shuffles %.1f); not seated: no seat "
             "%.1f, past 3 %.1f, the car not a model %.1f, no model or clip %.1f; armed %.1f (weapons drawn %.1f; not drawn: "
             "no cars cache %.1f, an old cars cache %.1f, not in it %.1f, no SRhand %.1f, not made on the GPU %.1f), firing "
-            "%.1f, punching %.1f, throwing %.1f, unknown weapon types %.1f, combat clip missing %.1f\n",
+            "or a bat raised (the weapon's clip) %.1f, punching %.1f, throwing %.1f, unknown weapon types %.1f, combat clip "
+            "missing %.1f, no upper body %.1f\n",
             (unsigned long long)g_rep_frames, g_n_model / f, g_n_door3d / f, g_n_doorfb / f, g_n_jacked / f, g_n_hold / f,
             g_n_lying / f, g_n_dead / f, g_n_falling / f, g_n_getup / f, g_n_nofall / f, nheld / f, held,
             kept / f, st, nopose, g_n_hidden / f, g_n_car / f, g_n_nokey / f, g_n_missing / f, g_n_nogpu / f,
             g_n_full / f, g_n_clipmiss / f, g_n_noscale / f, g_n_unread / f, g_n_seat_drv / f, g_n_seat_pas / f,
             g_n_shuffle / f, g_n_seat_none / f, g_n_seat_past / f, g_n_seat_nocar / f, g_n_seat_nomodel / f,
             g_n_armed / f, g_n_wdrawn / f, g_n_wnot[G3PA_W_NO_CACHE] / f, g_n_wnot[G3PA_W_OLD_CACHE] / f,
-            g_n_wnot[G3PA_W_NO_MODEL] / f, g_n_wnot[G3PA_W_NO_HAND] / f, g_n_wnot[G3PA_W_NO_GPU] / f, g_n_firing / f,
-            g_n_punch / f, g_n_throw / f, g_n_wunknown / f, g_n_armclip / f);
+            g_n_wnot[G3PA_W_NO_MODEL] / f, g_n_wnot[G3PA_W_NO_HAND] / f, g_n_wnot[G3PA_W_NO_GPU] / f, g_n_wclip / f,
+            g_n_punch / f, g_n_throw / f, g_n_wunknown / f, g_n_armclip / f, g_n_noupper / f);
     g_rep_t0 = t, g_rep_frames = g_n_model = g_n_hidden = g_n_car = g_n_nokey = g_n_missing = g_n_nogpu = g_n_full = g_n_unread = 0;
     g_n_door3d = g_n_doorfb = g_n_jacked = g_n_hold = g_n_clipmiss = g_n_noscale = 0;
     g_n_seat_drv = g_n_seat_pas = g_n_shuffle = g_n_seat_none = g_n_seat_past = g_n_seat_nocar = g_n_seat_nomodel = 0;
     g_n_lying = g_n_dead = g_n_falling = g_n_getup = g_n_nofall = 0;
-    g_n_armed = g_n_firing = g_n_punch = g_n_throw = g_n_wdrawn = g_n_wunknown = g_n_armclip = 0;
+    g_n_armed = g_n_wclip = g_n_punch = g_n_throw = g_n_wdrawn = g_n_wunknown = g_n_armclip = g_n_noupper = 0;
     memset(g_n_wnot, 0, sizeof g_n_wnot);
     memset(g_n_state, 0, sizeof g_n_state);
     memset(g_n_held, 0, sizeof g_n_held);

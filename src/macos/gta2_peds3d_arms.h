@@ -65,6 +65,15 @@ int g3pa_hand_matrix(const g3p_model_t *m, const float world[G3P_MAX_BONES][12],
 #define G3PA_MAX_CLIPS 16
 int g3pa_clip_names(const char *names[], int max);
 
+/* 1 when name (exactly) is one of the upper-body clips g3pa_action can give (each weapon's upper, the moving punch),
+ * 0 for the standing punch, the sets' clips, anything else and NULL. */
+int g3pa_is_upper(const char *name);
+
+/* The bones an upper clip a moves on model m: g3p_anim_mask(m, a) & g3p_subtree_mask(m, "Smid"), the mask the drawing
+ * mixes it over. 0 when m has no Smid, when a has no track under it, or for a NULL m or a: the layer would mix nothing
+ * (the drawing says so once per model and counts it). */
+uint32_t g3pa_upper_mask(const g3p_model_t *m, const g3p_anim_t *a);
+
 /* The action key of a ped combat draws (Ruling C2): g3p_act_key(act) with the set folded in, as
  * key ^ (set + 1) * 0x9E3779B1, kept off 0 and G3P_ACT_LOCO (then 2). So a change of set, of base or of upper clip
  * (starting or stopping fire, a punch) fades over the action layer's 0.15 s. The group's plain locomotion (no base, no

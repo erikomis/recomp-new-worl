@@ -126,6 +126,23 @@ int g3pa_clip_names(const char *names[], int max)
     return n;
 }
 
+int g3pa_is_upper(const char *name)
+{
+    const g3pa_weapon_t *w;
+    int t;
+    if (!name) return 0;
+    if (!strcmp(name, punch_up)) return 1;
+    for (t = 0; (w = g3pa_weapon(t)) != NULL; t++)
+        if (w->upper && !strcmp(name, w->upper)) return 1;
+    return 0;
+}
+
+uint32_t g3pa_upper_mask(const g3p_model_t *m, const g3p_anim_t *a)
+{
+    if (!m || !a) return 0;
+    return g3p_anim_mask(m, a) & g3p_subtree_mask(m, "Smid");
+}
+
 uint32_t g3pa_key(const g3p_act_t *act, int set)
 {
     static const g3p_act_t none;

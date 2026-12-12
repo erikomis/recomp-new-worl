@@ -51,8 +51,9 @@
  * body moving) or throws a molotov or grenade (WEAPON_throw), phased by the
  * game. The weapon is the GTA III model in the right hand (SRhand), from the
  * cars' cache, which "3D people" opens too; one not drawn (no cars cache, an
- * old one, a name not in it, no SRhand, a GTA2 type with no GTA III model) is
- * said once by reason and counted, and the ped is drawn with its clips. Every
+ * old one, a name not in it, no SRhand, one the GPU could not make, a GTA2
+ * type with no GTA III model) is said once by reason and counted, and the ped
+ * is drawn with its clips. Every
  * state is now drawn, held at the last 3D pose, or counted.
  *
  * Only what is drawn changes: the game's memory is read, never written.
