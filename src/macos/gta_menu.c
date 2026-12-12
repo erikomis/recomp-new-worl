@@ -24,7 +24,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_PEDS3D = 967, ID_PROPS3D = 930, ID_MARKS3D = 932, ID_WATER3D = 936, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_PEDS3D = 967, ID_PROPS3D = 930, ID_MARKS3D = 932, ID_RADAR = 934, ID_WATER3D = 936, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -155,6 +155,9 @@ static hle_menu_item_t g_props3dm[2];
 static int g_marks3d = 1;
 static char g_marks3d_dir[PATH_MAX];
 static hle_menu_item_t g_marks3dm[2];
+/* GTA2 in 3D: GTA III's radar in the bottom-left corner, its map GTA2's city from above (gta2_view3d.m), or none. */
+static int g_radar = 1;
+static hle_menu_item_t g_radarm[2];
 /* GTA2 in 3D: the water drawn with GTA III's water_old (gta2_view3d_water.m) or as the map's animated tile, at once (no
  * mesh is made again); the texture comes from the same converted folder as the cars. */
 static int g_water3d = 1;
@@ -200,6 +203,11 @@ void gta_menu_gta2_toggle_props3d(void) {  /* the "3D objects" item flipped from
 int gta_menu_gta2_marks3d(void) { return g_gta2 && g_marks3d; }
 void gta_menu_gta2_toggle_marks3d(void) {  /* the "3D markers" item flipped from a key script (host-marks3d), as the menu would */
     g_marks3d = !g_marks3d;
+    save_all();
+}
+int gta_menu_gta2_radar(void) { return g_gta2 && g_radar; }
+void gta_menu_gta2_toggle_radar(void) {    /* the "Radar" item flipped from a key script (host-radar), as the menu would */
+    g_radar = !g_radar;
     save_all();
 }
 int gta_menu_gta2_water3d(void) { return g_gta2 && g_water3d; }
@@ -316,6 +324,7 @@ static void save_all(void) {
     if (g_gta2) ini_set("game", "peds3d", g_peds3d ? "gta3" : "sprites");
     if (g_gta2) ini_set("game", "props3d", g_props3d ? "gta3" : "tiles");
     if (g_gta2) ini_set("game", "marks3d", g_marks3d ? "gta3" : "simple");
+    if (g_gta2) ini_set("game", "radar", g_radar ? "gta3" : "off");
     if (g_gta2) ini_set("game", "water3d", g_water3d ? "gta3" : "tiles");
     if (g_gta2) { snprintf(v, sizeof v, "%d", g_gview); ini_set("game", "camera", v); }
     snprintf(v, sizeof v, "%d", g_fps); ini_set("game", "fps", v);
@@ -362,6 +371,7 @@ static void menu_chosen(int id) {
     else if (id == ID_PEDS3D || id == ID_PEDS3D + 1) g_peds3d = id - ID_PEDS3D == 0;
     else if (id == ID_PROPS3D || id == ID_PROPS3D + 1) g_props3d = id - ID_PROPS3D == 0;
     else if (id == ID_MARKS3D || id == ID_MARKS3D + 1) g_marks3d = id - ID_MARKS3D == 0;
+    else if (id == ID_RADAR || id == ID_RADAR + 1) g_radar = id - ID_RADAR == 0;
     else if (id == ID_WATER3D || id == ID_WATER3D + 1) g_water3d = id - ID_WATER3D == 0;
     else if (id >= ID_GVIEW && id < ID_GVIEW + 4) g_gview = k_gview[id - ID_GVIEW];
     else if (id >= ID_FPS && id < ID_FPS + 3) g_fps = k_fps[id - ID_FPS];
@@ -492,6 +502,10 @@ static void menu_open(void) {
         g_marks3dm[1].label = "Simple", g_marks3dm[1].id = ID_MARKS3D + 1, g_marks3dm[1].checked = !g_marks3d;
         g_main[n].label = "3D markers"; g_main[n].hint = "with the 3D view";   /* the mission arrows: GTA III's arrow from your own disc, converted */
         g_main[n].sub = g_marks3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+        g_radarm[0].label = "GTA III", g_radarm[0].id = ID_RADAR, g_radarm[0].checked = g_radar;
+        g_radarm[1].label = "Off", g_radarm[1].id = ID_RADAR + 1, g_radarm[1].checked = !g_radar;
+        g_main[n].label = "Radar"; g_main[n].hint = "with the 3D view";   /* GTA III's radar, its map GTA2's city from above */
+        g_main[n].sub = g_radarm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
         g_water3dm[0].label = "GTA III", g_water3dm[0].id = ID_WATER3D, g_water3dm[0].checked = g_water3d;
         g_water3dm[1].label = "Tiles", g_water3dm[1].id = ID_WATER3D + 1, g_water3dm[1].checked = !g_water3d;
         g_main[n].label = "3D water"; g_main[n].hint = "with the 3D view";   /* GTA III's water texture from your own disc, converted */
@@ -610,6 +624,14 @@ void gta_menu_start(void) {
             }
         }
         if (g_gta2) ini_get("game", "marks3d_dir", g_marks3d_dir, sizeof g_marks3d_dir);
+        if (g_gta2 && ini_get("game", "radar", v, sizeof v)) {
+            if (!strcasecmp(v, "off")) g_radar = 0;
+            else if (!strcasecmp(v, "gta3")) g_radar = 1;
+            else {
+                fprintf(stderr, "[3d] radar: radar=%s is not gta3 or off; using gta3\n", v);
+                g_radar = 1;
+            }
+        }
         if (g_gta2 && ini_get("game", "water3d", v, sizeof v)) {
             if (!strcasecmp(v, "tiles")) g_water3d = 0;
             else if (!strcasecmp(v, "gta3")) g_water3d = 1;

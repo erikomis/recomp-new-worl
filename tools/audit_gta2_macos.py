@@ -178,6 +178,9 @@ def main():
     parser.add_argument("--marks3d-dir", type=Path,
                         help="the GTA III markers' folder (default: gta3-marks beside --binary, if it is there; "
                              "given or found, it goes into the session's gta2-macos.ini)")
+    parser.add_argument("--radar", choices=("gta3", "off"),
+                        help="the 3D view's radar in the bottom-left corner: GTA III's, with GTA2's city from above as its "
+                             "map, or none (into the session's gta2-macos.ini)")
     parser.add_argument("--eager-locks", action="store_true",
                         help="read GPU pixels back at every DirectDraw lock (the earlier behaviour), for comparison")
     args = parser.parse_args()
@@ -251,6 +254,8 @@ def main():
         ini += "props3d=%s\nprops3d_dir=%s\n" % (args.props3d or "gta3", props_dir)
     if args.marks3d or args.marks3d_dir or marks_dir.is_dir():
         ini += "marks3d=%s\nmarks3d_dir=%s\n" % (args.marks3d or "gta3", marks_dir)
+    if args.radar:
+        ini += "radar=%s\n" % args.radar
     if ini:
         (session_host / "gta2-macos.ini").write_text("[game]\n" + ini)
     binary_hash = hashlib.sha256(session_binary.read_bytes()).hexdigest()

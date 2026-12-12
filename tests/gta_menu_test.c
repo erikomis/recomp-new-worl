@@ -39,6 +39,8 @@ void gta_menu_gta2_toggle_water3d(void);
 int gta_menu_gta2_marks3d(void);
 void gta_menu_gta2_toggle_marks3d(void);
 const char *gta_menu_gta2_marks3d_dir(char *buf, size_t n);
+int gta_menu_gta2_radar(void);
+void gta_menu_gta2_toggle_radar(void);
 
 static const hle_menu_item_t *item(const char *label) {
     for (int i = 0; i < g_n; i++) if (!strcmp(g_items[i].label, label)) return &g_items[i];
@@ -180,6 +182,8 @@ int main(void) {
     CHECK(!item("3D view"));                           /* GTA1's menu */
     CHECK(!item("3D water"));
     CHECK(!item("3D markers"));
+    CHECK(!item("Radar"));
+    CHECK(gta_menu_gta2_radar() == 0);                 /* not GTA2: no radar */
     gta_menu_start_gta2();
     snprintf(g_ini, sizeof g_ini, "%s/gta2-macos.ini", d);
     remove(g_ini);
@@ -250,9 +254,32 @@ int main(void) {
         CHECK(gta_menu_gta2_marks3d_dir(got, sizeof got) && !strcmp(got, "/tmp/m")); }
     remove(g_ini);
 
+    /* GTA2 in 3D's radar: "Radar" GTA III / Off, right after "3D markers", GTA III ticked with no ini; Off saved as
+     * [game] radar=off and read back; a bad value is GTA III; the key script's toggle flips it and saves */
+    gta_menu_start_gta2(), gta_menu_open();
+    CHECK(gta_menu_gta2_radar() == 1);
+    CHECK(item("Radar") && item("Radar")->nsub == 2 && ticked("Radar") == 0);
+    CHECK(item("Radar") && !strcmp(item("Radar")->sub[0].label, "GTA III") && !strcmp(item("Radar")->sub[1].label, "Off"));
+    CHECK(item("3D markers") && item("Radar") == item("3D markers") + 1);
+    choose("Radar", 1);
+    CHECK(gta_menu_gta2_radar() == 0 && ticked("Radar") == 1);
+    CHECK(strstr(ini_now(saved, sizeof saved), "radar=off\n") != NULL);
+    choose("Radar", 0);
+    CHECK(gta_menu_gta2_radar() == 1 && ticked("Radar") == 0);
+    CHECK(strstr(ini_now(saved, sizeof saved), "radar=gta3\n") != NULL);
+    ini_is("[game]\nradar=off\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_radar() == 0);                 /* radar=off read back */
+    ini_is("[game]\nradar=round\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_radar() == 1);                 /* not gta3 or off: GTA III, said */
+    gta_menu_gta2_toggle_radar();
+    CHECK(gta_menu_gta2_radar() == 0 && strstr(ini_now(saved, sizeof saved), "radar=off\n") != NULL);
+    gta_menu_gta2_toggle_radar();
+    CHECK(gta_menu_gta2_radar() == 1 && strstr(ini_now(saved, sizeof saved), "radar=gta3\n") != NULL);
+    remove(g_ini);
+
     remove(g_ini);
     rmdir(d);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
-    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water and 3D markers chosen, saved and read back\n");
+    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water, 3D markers and Radar chosen, saved and read back\n");
     return 0;
 }

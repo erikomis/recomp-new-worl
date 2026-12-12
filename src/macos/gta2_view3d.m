@@ -101,6 +101,7 @@
 #include "gta2_view3d_peds.h"
 #include "gta2_view3d_shadow.h"
 #include "gta2_view3d_props.h"
+#include "gta2_view3d_radar.h"
 #include "gta2_view3d_shaders.metal.h"
 #include "gta2_view3d_spr.h"
 #include "gta2_view3d_tiles.h"
@@ -793,10 +794,15 @@ static const char *level_name(char *buf, size_t n) {
     return buf;
 }
 
+/* GTA III's radar: its map, GTA2's city from above (spec stage 4, gta2_view3d_radar.h). The squares to draw again are
+ * marked here, by map_free (all) and map_update (each chunk made again); radar_map_update draws them. */
+static v3d_radar_dirty_t g_radar_dirty;
+
 /* ---- the map's chunks ---- */
 static void chunk_free(chunk_t *c) { [c->vb release]; memset(c, 0, sizeof *c); }
 static void map_free(void) {
     for (int i = 0; i < NCHUNK; i++) chunk_free(&g_ch[i]);
+    v3d_radar_dirty_all(&g_radar_dirty);             /* another map: the radar's hidden until every square is drawn anew */
     memset(&g_map, 0, sizeof g_map);
     g_dmap_va = 0, g_level = -1, g_map_live = 0, g_map_faces = 0;
     memset(&g_sweep, 0, sizeof g_sweep);
@@ -1045,6 +1051,7 @@ static void map_update(void) {
         if (need[i]) {
             if (chunk_build(i) != 0) failed++;
             rebuilt++;
+            v3d_radar_dirty_mark(&g_radar_dirty, i);   /* its square of the radar's map drawn again */
         }
     if (failed) {
         static int said;
@@ -2828,12 +2835,229 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     [e endEncoding];
 }
 
+/* ---- GTA III's radar: its map, GTA2's city from above (spec stage 4, gta2_view3d_radar.h) ----
+ * While "Radar" is GTA III, every chunk's mesh is drawn straight down into its 128x128 square of g_radar_map, as the
+ * city is drawn: today's pipelines and tiles, the animated tiles at the frame of the draw, the water as its tile, the
+ * lids' light levels kept, but no fog, no scene tint and no corner shading (the map does not darken at night). A
+ * square is one small pass into g_radar_scratch (cleared opaque black, the memoryless depth cleared, Less: the highest
+ * lid of a column wins) and a copy into the map; then the map's mip levels. A new map (map_free) hides the radar
+ * (radar_map_ready 0) until every square is drawn anew; the old texture is drawn over, never released meanwhile, and
+ * never shown half done. "Radar" off releases the textures; one that cannot be made keeps the radar off (said once).
+ * GTA2_3D_RADAR_DUMP=FILE.ppm: the first finished map, its level 0, written once (a diagnostic). */
+int gta_menu_gta2_radar(void);                       /* gta_menu.c: 1 GTA III's radar, 0 off */
+static id<MTLTexture> g_radar_map;                   /* 2048x2048, the colour pipelines' format, mipmapped, private */
+static id<MTLTexture> g_radar_scratch;               /* one square's colour target */
+static id<MTLTexture> g_radar_depth;                 /* ...and its depth, memoryless */
+static id<MTLSamplerState> g_radar_smp;              /* the map's (Task 7): linear, mip linear, opaque black outside it */
+static uint32_t g_radar_tiles_key[5];                /* the tiles (g_tiles_key) the map was drawn with */
+static int g_radar_failed;                           /* a texture could not be made: no radar this run (said) */
+static int g_radar_squares;                          /* the squares drawn toward the map not yet whole */
+static double g_radar_t0;                            /* ...since then (s) */
+static uint32_t g_radar_rep_t0;                      /* the 5 s line: its start (ms) */
+static int g_radar_changed[24], g_radar_nchanged;    /* ...and the squares drawn again in it, the map whole */
+
+static int radar_map_ready(void) { return g_radar_map && g_radar_dirty.ready; }
+
+static void radar_map_free(void) {
+    [g_radar_map release], g_radar_map = nil;
+    [g_radar_scratch release], g_radar_scratch = nil;
+    [g_radar_depth release], g_radar_depth = nil;
+    [g_radar_smp release], g_radar_smp = nil;
+    v3d_radar_dirty_all(&g_radar_dirty);             /* made again later: every square anew */
+    g_radar_squares = 0, g_radar_nchanged = 0;
+}
+
+static int radar_map_make(id<MTLDevice> dev) {
+    const char *why = NULL;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                 width:V3D_RADAR_TEX height:V3D_RADAR_TEX mipmapped:YES];
+    d.usage = MTLTextureUsageShaderRead, d.storageMode = MTLStorageModePrivate;
+    g_radar_map = [dev newTextureWithDescriptor:d];
+    if (!g_radar_map) why = "2048x2048 BGRA8 with mipmaps";
+    d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                           width:V3D_RADAR_SQUARE height:V3D_RADAR_SQUARE mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget, d.storageMode = MTLStorageModePrivate;
+    if (!why && !(g_radar_scratch = [dev newTextureWithDescriptor:d])) why = "its 128x128 square";
+    d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                           width:V3D_RADAR_SQUARE height:V3D_RADAR_SQUARE mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget, d.storageMode = MTLStorageModeMemoryless;
+    if (!why && !(g_radar_depth = [dev newTextureWithDescriptor:d])) why = "its 128x128 memoryless depth";
+    if (!why) {
+        MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+        sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear, sd.mipFilter = MTLSamplerMipFilterLinear;
+        sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToBorderColor;
+        sd.borderColor = MTLSamplerBorderColorOpaqueBlack;
+        g_radar_smp = [dev newSamplerStateWithDescriptor:sd];
+        [sd release];
+        if (!g_radar_smp) why = "its border sampler";
+    }
+    if (why) {
+        fprintf(stderr, "[3d] radar: no map texture (%s); the edge arrows stay\n", why);
+        radar_map_free();
+        g_radar_failed = 1;
+        return -1;
+    }
+    v3d_radar_dirty_all(&g_radar_dirty);
+    memcpy(g_radar_tiles_key, g_tiles_key, sizeof g_radar_tiles_key);
+    return 0;
+}
+
+/* Chunk ci's faces into a square's pass, as draw_city draws them (cull none: the map is seen from above only). */
+static void radar_draw_chunk(id<MTLRenderCommandEncoder> e, int ci, const v3d_uni_t *u) {
+    const chunk_t *ch = &g_ch[ci];
+    if (!ch->vb) return;                             /* nothing in it (or not made): the square stays black */
+    [e setDepthStencilState:g_ds_on];
+    [e setCullMode:MTLCullModeNone];
+    [e setVertexBytes:u length:sizeof *u atIndex:1];
+    [e setFragmentBytes:u length:sizeof *u atIndex:0];
+    [e setVertexBytes:g_anim length:sizeof g_anim atIndex:2];
+    [e setVertexBytes:g_hd_slice length:sizeof g_hd_slice atIndex:3];
+    [e setFragmentTexture:g_tiles atIndex:0];
+    [e setFragmentTexture:g_tiles_hd ? g_tiles_hd : g_tiles atIndex:1];
+    [e setFragmentSamplerState:g_smp[g_tile_bilinear != 0][1] atIndex:0];
+    const uint32_t n[4] = { ch->nopaque, ch->none, ch->nalpha, ch->nwater };   /* the buffer's order */
+    NSUInteger first = 0;
+    for (int a = 0; a < 4; a++) {                    /* opaque; flat one-sided, both sides (cut); the water as its tile */
+        if (n[a]) {
+            [e setRenderPipelineState:g_pp[0][a == 1 || a == 2]];
+            [e setVertexBuffer:ch->vb offset:first * sizeof(v3d_vert_t) atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:n[a]];
+        }
+        first += n[a];
+    }
+}
+
+/* GTA2_3D_RADAR_DUMP=FILE.ppm: the finished map's level 0, read back after this command buffer, written once. */
+static void radar_dump(id<MTLCommandBuffer> c) {
+    static int done;
+    const char *path = getenv("GTA2_3D_RADAR_DUMP");
+    if (done || !path || !radar_map_ready()) return;
+    done = 1;
+    const NSUInteger side = V3D_RADAR_TEX, row = side * 4;
+    id<MTLBuffer> buf = [c.device newBufferWithLength:row * side options:MTLResourceStorageModeShared];
+    if (!buf) { fprintf(stderr, "[3d] radar dump: no %lu-byte buffer; not written\n", (unsigned long)(row * side)); return; }
+    id<MTLBlitCommandEncoder> b = [c blitCommandEncoder];
+    [b copyFromTexture:g_radar_map sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(side, side, 1)
+              toBuffer:buf destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:row * side];
+    [b endEncoding];
+    char name[64];
+    char *file = strdup(path), *level = strdup(level_name(name, sizeof name));
+    [c addCompletedHandler:^(id<MTLCommandBuffer> done_cb) {
+        (void)done_cb;
+        FILE *f = file ? fopen(file, "wb") : NULL;
+        if (f) {
+            const uint8_t *px = buf.contents;
+            fprintf(f, "P6\n%lu %lu\n255\n", (unsigned long)side, (unsigned long)side);
+            for (size_t i = 0; i < (size_t)side * side; i++) {
+                const uint8_t *q = px + 4 * i;                   /* B G R A, opaque */
+                uint8_t rgb[3] = { q[2], q[1], q[0] };
+                fwrite(rgb, 1, 3, f);
+            }
+            fclose(f);
+            fprintf(stderr, "[3d] radar dump: the map of %s written to %s\n", level ? level : "?", file);
+        } else {
+            fprintf(stderr, "[3d] radar dump: %s could not be opened; not written\n", file ? file : "?");
+        }
+        [buf release];
+        free(file), free(level);
+    }];
+}
+
+/* The 5 s line: the squares drawn again (chunks made again, a garage door, say) with the map whole. */
+static void radar_report(void) {
+    uint32_t t = hle_ticks_ms();
+    if (!g_radar_rep_t0) g_radar_rep_t0 = t;
+    if (t - g_radar_rep_t0 < 5000) return;
+    if (g_radar_nchanged) {
+        int listed = g_radar_nchanged < (int)(sizeof g_radar_changed / sizeof g_radar_changed[0])
+                   ? g_radar_nchanged : (int)(sizeof g_radar_changed / sizeof g_radar_changed[0]);
+        char list[24 * 5 + 1];
+        int k = 0;
+        list[0] = 0;
+        for (int i = 0; i < listed && k < (int)sizeof list - 5; i++) k += snprintf(list + k, sizeof list - (size_t)k, " %d", g_radar_changed[i]);
+        fprintf(stderr, "[3d] radar: %d square%s of the map drawn again in 5 s (chunks%s%s)\n", g_radar_nchanged,
+                g_radar_nchanged == 1 ? "" : "s", list, g_radar_nchanged > listed ? " ..." : "");
+    }
+    g_radar_rep_t0 = t, g_radar_nchanged = 0;
+}
+
+/* In the pass, after tiles_blit: the dirty squares of the radar's map drawn, while the radar is wanted. */
+static void radar_map_update(id<MTLCommandBuffer> c) {
+    if (!gta_menu_gta2_radar()) {                    /* off: nothing kept */
+        if (g_radar_map) radar_map_free();
+        return;
+    }
+    if (g_radar_failed) return;
+    if (!g_radar_map && radar_map_make(c.device) != 0) return;
+    radar_report();
+    if (memcmp(g_radar_tiles_key, g_tiles_key, sizeof g_radar_tiles_key)) {   /* other tiles, the same map: drawn anew */
+        memcpy(g_radar_tiles_key, g_tiles_key, sizeof g_radar_tiles_key);
+        v3d_radar_dirty_all(&g_radar_dirty);
+    }
+    int whole = g_radar_dirty.ready, take[NCHUNK];
+    int n = v3d_radar_dirty_take(&g_radar_dirty, NCHUNK, take);
+    if (!n) return;
+    if (!whole && !g_radar_squares) g_radar_t0 = now_s();
+    MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
+    pd.colorAttachments[0].texture = g_radar_scratch;
+    pd.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    pd.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pd.depthAttachment.texture = g_radar_depth;
+    pd.depthAttachment.loadAction = MTLLoadActionClear, pd.depthAttachment.clearDepth = 1.0;
+    pd.depthAttachment.storeAction = MTLStoreActionDontCare;
+    int drawn = 0;
+    for (; drawn < n; drawn++) {
+        int ci = take[drawn], px[4];
+        float vp[16], eye[3] = { (float)(ci % 16) * 16 + 8, (float)(ci / 16) * 16 + 8, 8 };
+        v3d_radar_chunk_matrix(ci, vp);
+        v3d_uni_t u;
+        uniforms(&u, vp, eye, 0, 1);
+        /* The radar keeps tint 1 (no scene tint); when v3d_uni_t has the sky's tone and fog3, it keeps tone 1 and fog3.z 0. */
+        u.tint[0] = u.tint[1] = u.tint[2] = 1;
+        memset(u.ao, 0, sizeof u.ao);                /* a flat map: no corner shading */
+        id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:pd];
+        if (!e) break;
+        radar_draw_chunk(e, ci, &u);
+        [e endEncoding];
+        id<MTLBlitCommandEncoder> b = [c blitCommandEncoder];
+        if (!b) break;
+        v3d_radar_square(ci, px);
+        [b copyFromTexture:g_radar_scratch sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                sourceSize:MTLSizeMake(V3D_RADAR_SQUARE, V3D_RADAR_SQUARE, 1) toTexture:g_radar_map destinationSlice:0
+          destinationLevel:0 destinationOrigin:MTLOriginMake((NSUInteger)px[0], (NSUInteger)px[1], 0)];
+        [b endEncoding];
+        if (whole && g_radar_nchanged < (int)(sizeof g_radar_changed / sizeof g_radar_changed[0])) g_radar_changed[g_radar_nchanged] = ci;
+        if (whole) g_radar_nchanged++;
+    }
+    if (drawn < n) {                                 /* an encoder not given: the rest tried again next frame */
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] radar: %d squares of the map could not be drawn this frame; tried again\n", n - drawn);
+        for (int k = drawn; k < n; k++) v3d_radar_dirty_mark(&g_radar_dirty, take[k]);
+        g_radar_dirty.ready = whole;                 /* a map not whole stays hidden */
+    }
+    if (drawn) {
+        id<MTLBlitCommandEncoder> b = [c blitCommandEncoder];
+        [b generateMipmapsForTexture:g_radar_map];
+        [b endEncoding];
+    }
+    if (whole) return;
+    g_radar_squares += drawn;
+    if (!g_radar_dirty.ready) return;
+    char name[64];
+    fprintf(stderr, "[3d] radar: map drawn for %s: %d squares, %.1f ms\n", level_name(name, sizeof name), g_radar_squares,
+            (now_s() - g_radar_t0) * 1000.0);
+    g_radar_squares = 0;
+    radar_dump(c);
+}
+
 /* hle_metal_at_target's callback (gta2_present_hle.m's world_cb), with the 3D view on. */
 void gta2_view3d_pass(void *cmdbuf, void *color) {
     id<MTLCommandBuffer> c = (id<MTLCommandBuffer>)cmdbuf;
     id<MTLTexture> t = (id<MTLTexture>)color;
     if (!city_ready() || !c || !t) return;            /* the 2D world was drawn: kept */
     tiles_blit(c);
+    radar_map_update(c);                             /* the radar's map: its dirty squares, while "Radar" is GTA III */
     if (topdown_on()) { topdown_check(c, t); td_report(); return; }
     city_pass(c, t);
 }
@@ -2850,6 +3074,7 @@ static void city_free(void) {
     free(g_verts), g_verts = NULL, g_verts_cap = 0;
     tiles_free();
     [g_tiles_stage release], g_tiles_stage = nil, g_tiles_mips = 0;
+    radar_map_free();                                /* the radar's map too: made again with the view */
     [g_depth release], g_depth = nil;
     [g_ck_color release], [g_ck_id release], [g_ck_depth release], [g_ck_shade release], [g_ck_shade_b release];
     g_ck_color = g_ck_id = g_ck_depth = g_ck_shade = g_ck_shade_b = nil;
