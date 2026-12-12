@@ -35,9 +35,25 @@
  *    measured the piece stays the game's sprite (counted): no colour is
  *    invented. It needs the shot textures streek and coronastar (the cars
  *    converter keeps them by name); without them it stays the game's and
- *    "convert again for GTA III shots" is said once.
- * Anything else (other type-8 frames: bullets, debris, the rocket's trail)
- * is the game's sprite as before, counted in the 5 s line.
+ *    "convert again for GTA III shots" is said once;
+ *  - a bullet in flight (a type 4 code object of kind 254 or 265, 0.1875
+ *    block a tick: gta2_view3d.m's bullet field): a streek tracer
+ *    (G3SH_BULLET_W wide, added) from where it was a tick before to where it
+ *    is, by its move since then (the table below); newborn or not moving, its
+ *    image's length behind it along its axis. At the height of the card the
+ *    3D view draws for it, its place's z plus half its drawn height (Ruling
+ *    S16: no lift). No gravity or speed is added: the move is the game's;
+ *  - a spark (0x7F..0x82; a bullet's impact or a car scraping, the same
+ *    rels and the same skin, Ruling S13): moving, a streek trail
+ *    (G3SH_SPARK_W wide) by its move; still or newborn, a white quad facing
+ *    the camera, the corners' larger side; both added.
+ *    The bullets and sparks are followed by their sprite's address in a fixed
+ *    table (g3sh_track_note, gta2_shots3d.h), emptied with the pool and aged
+ *    once a world tick (at the tick's first sprite). Without streek (and
+ *    white, for the sparks) they stay the game's sprites.
+ * Anything else (other type-8 frames: debris, the rocket's trail; GTA2's
+ * muzzle flash, 0xC6..0xC8) is the game's sprite as before, counted in the
+ * 5 s line.
  *
  * The engine particles (gta2_fx3d.h's fixed pool of G3FX_POOL) are emitted
  * by the cars' draw at g3fx_emit_rate a second, spread over the frame's time
@@ -96,6 +112,7 @@ static const char *const k_role[4] = { "smoke", "fire", "explosion", "flame" };
 #define ELECTRO_ALPHA 0.9f                           /* the electro ribbon's, at t 0, falling to 0 at 1 */
 #define ELECTRO_STAR 1.5f                            /* the coronastar's side, times the piece's width */
 #define ELECTRO_STAR_ALPHA 0.45f
+#define SHOT_MOVE_MIN 1e-4f                          /* block: a tick's move shorter than this is no move (a still spark) */
 
 #define MAX_Q (2048 + G3FX_POOL)                     /* the sprites a frame (gta2_view3d.m's MAX_SPRITES) and the pool */
 /* A quad: camera-facing (c its middle, w x h turned by rot), or with corners set, the four corners p (p[0] the image's
@@ -123,6 +140,9 @@ static int g_shot[G3SH_TEXS];                        /* the shot textures' indic
 static float g_electro_rgb[3];                       /* the electro gun's colour (gta2_view3d_fx_electro_colour) */
 static int g_electro_n;                              /* ...over this many texels; 0 not measured */
 static uint32_t g_electro_seq, g_electro_said;       /* said once a measure */
+static g3sh_track_t g_track;                         /* the bullets and sparks followed by address (emptied with the pool) */
+static uint32_t g_track_tick;                        /* the world tick the table was last aged at... */
+static int g_track_have;                             /* ...if it was since it was emptied */
 static int g_exit;
 static pthread_t g_draw_thread;
 static int g_draw_thread_set;
@@ -135,7 +155,7 @@ static int g_gpu;                                    /* 1 made, -1 could not be 
 /* The 5 s line. */
 static uint32_t g_rep_t0, g_live_max;
 static uint64_t g_rep_frames, g_n_kind[G3FX_KINDS], g_n_unknown, g_n_live, g_n_electro_wait;
-static uint32_t g_replaced0;
+static uint32_t g_replaced0, g_track_replaced0;
 
 static uint32_t ntex(int role) {
     if (!g_c || g_c->version < 2) return 0;
@@ -215,9 +235,11 @@ static void shots_say(void) {
         size_t *n = have ? &nf : &na;
         if (*n + 32 < sizeof found) *n += (size_t)snprintf(b + *n, sizeof found - *n, "%s%s", *n ? ", " : "", g3sh_tex_name[k]);
     }
-    fprintf(stderr, "[3d] fx: GTA III shot textures: %s; the jet %s, the electro gun %s\n", nf ? found : "none",
-            ntex(ROLE_FLAME) ? "from the flames" : "the game's (no flames)",
-            g3sh_have(g_shot, G3FX_ELECTRO) ? "streek and coronastar" : "the game's");
+    fprintf(stderr, "[3d] fx: GTA III shot textures: %s; the jet %s, the electro gun %s, the bullets %s, the sparks %s\n",
+            nf ? found : "none", ntex(ROLE_FLAME) ? "from the flames" : "the game's (no flames)",
+            g3sh_have(g_shot, G3FX_ELECTRO) ? "streek and coronastar" : "the game's",
+            g3sh_have(g_shot, G3FX_BULLET) ? "a streek tracer" : "the game's",
+            g3sh_have(g_shot, G3FX_SPARK) ? "streek and white" : "the game's");
     if (na) fprintf(stderr, "[3d] fx: convert again for GTA III shots (the cars folder has no %s)\n", absent);
 }
 
@@ -237,7 +259,10 @@ int gta2_view3d_fx_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t 
     if (g_vb) [g_vb release], g_vb = nil;            /* a frame that did not reach its end */
     if (g_exit) return 0;
     if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
-    if (reset || !g_have_t || level_t < g_now) g3fx_init(&g_pool), g_now = g_prev = level_t, g_have_t = 1, g_replaced0 = 0;
+    if (reset || !g_have_t || level_t < g_now) {
+        g3fx_init(&g_pool), g_now = g_prev = level_t, g_have_t = 1, g_replaced0 = 0;
+        g3sh_track_init(&g_track), g_track_have = 0, g_track_replaced0 = 0;
+    }
     else g_prev = g_now, g_now = level_t;
     int want = gta_menu_gta2_fx3d();
     if (want != g_want_said) {
@@ -314,13 +339,70 @@ static int electro(const v3d_fx_sprite_t *s, float t) {
     return 1;
 }
 
+/* The table slot's move since the tick before, if it has one at least SHOT_MOVE_MIN long. */
+static int moved(const g3sh_slot_t *tr) {
+    return tr->has_motion && hypotf(hypotf(tr->motion[0], tr->motion[1]), tr->motion[2]) >= SHOT_MOVE_MIN;
+}
+
+/* A bullet in flight: a streek tracer to its place from where it was the tick before (tr: its table slot), or, newborn
+ * or not moving, from its image's length behind it along its axis; at the height of its card's middle (h: its drawn
+ * height; Ruling S16), added. 1 taken; 0 the game's sprite. */
+static int bullet(const v3d_fx_sprite_t *s, const g3sh_slot_t *tr, float h) {
+    if (!g3sh_have(g_shot, G3FX_BULLET)) return 0;   /* said once: convert again */
+    fxq_t *q = q_add(s->d);
+    if (!q) return 0;
+    const float *eye = (const float *)(const void *)(g_u + 64);   /* U.eye */
+    int moving = moved(tr);
+    float a[3], b[3] = { s->pos[0], s->pos[1], s->pos[2] + 0.5f * h };
+    for (int k = 0; k < 3; k++) a[k] = b[k] - (moving ? tr->motion[k] : s->axis[k] * s->len);
+    g3sh_ribbon(a, b, G3SH_BULLET_W, eye, g_right, q->p);
+    q->corners = 1, q->tex = (uint32_t)g_shot[G3SH_STREEK], q->add = 1;
+    for (int k = 0; k < 3; k++) q->c[k] = 0.5f * (a[k] + b[k]), q->col[k] = 1;
+    q->col[3] = s->fade;
+    g_n_kind[G3FX_BULLET]++;
+    return 1;
+}
+
+/* A spark (a bullet's impact or a car's scrape): moving, a thin streek trail to its place from where it was the tick
+ * before; still or newborn, a white quad facing the camera of side its corners' larger (side); both standing on its
+ * place as its card does (their middle side / 2 up), added. 1 taken; 0 the game's sprite. */
+static int spark(const v3d_fx_sprite_t *s, const g3sh_slot_t *tr, float side) {
+    if (!g3sh_have(g_shot, G3FX_SPARK)) return 0;    /* said once: convert again */
+    fxq_t *q = q_add(s->d);
+    if (!q) return 0;
+    const float *eye = (const float *)(const void *)(g_u + 64);   /* U.eye */
+    float b[3] = { s->pos[0], s->pos[1], s->pos[2] + 0.5f * side };
+    if (moved(tr)) {
+        float a[3];
+        for (int k = 0; k < 3; k++) a[k] = b[k] - tr->motion[k];
+        g3sh_ribbon(a, b, G3SH_SPARK_W, eye, g_right, q->p);
+        q->corners = 1, q->tex = (uint32_t)g_shot[G3SH_STREEK];
+        for (int k = 0; k < 3; k++) q->c[k] = 0.5f * (a[k] + b[k]);
+    } else {
+        memcpy(q->c, b, sizeof q->c);
+        q->w = q->h = side, q->tex = (uint32_t)g_shot[G3SH_WHITE];
+    }
+    q->add = 1;
+    for (int k = 0; k < 3; k++) q->col[k] = 1;
+    q->col[3] = s->fade;
+    g_n_kind[G3FX_SPARK]++;
+    return 1;
+}
+
 int gta2_view3d_fx_sprite(const v3d_fx_sprite_t *s) {
     if (!g_on || g_built) return 0;
-    int phase = 0, len = 0, kind = s->flame ? G3FX_PED_FLAME : g3fx_classify(s->rel, &phase, &len);
+    if (!g_track_have || s->tick != g_track_tick)    /* the first sprite of a new world tick: the table aged */
+        g3sh_track_age(&g_track, s->tick), g_track_tick = s->tick, g_track_have = 1;
+    int phase = 0, len = 0, kind = s->bullet ? G3FX_BULLET : s->flame ? G3FX_PED_FLAME : g3fx_classify(s->rel, &phase, &len);
     if (kind == G3FX_NONE) { g_n_unknown += s->rel >= 0; return 0; }
     float t = len ? ((float)phase + 0.5f) / (float)len : 0, grow = 1, w = s->w, h = s->h;
     if (kind == G3FX_ELECTRO) return electro(s, t);
     if (!(w > 1e-4f && h > 1e-4f)) w = s->px_w / V3D_PX_PER_BLOCK, h = s->px_h / V3D_PX_PER_BLOCK;
+    if (kind == G3FX_BULLET || kind == G3FX_SPARK) { /* followed by address, drawn or not */
+        int born;
+        const g3sh_slot_t *tr = g3sh_track_note(&g_track, s->addr, kind, kind == G3FX_BULLET ? -1 : s->rel, s->pos, s->tick, &born);
+        return kind == G3FX_BULLET ? bullet(s, tr, h) : spark(s, tr, fmaxf(w, h));
+    }
     if (kind != G3FX_PED_FLAME) w = h = fmaxf(w, h); /* GTA III's particle images are square */
     float col[4] = { 1, 1, 1, 1 };
     uint32_t tex;
@@ -362,7 +444,7 @@ int gta2_view3d_fx_sprite(const v3d_fx_sprite_t *s) {
                  (t < EXPLO_FADE ? 1 : 1 - (1 - EXPLO_ALPHA_END) * (t - EXPLO_FADE) / (1 - EXPLO_FADE));
         if (kind == G3FX_RING) w *= RING_SCALE, h *= RING_SCALE;
         break;
-    default:                                         /* a class the classifier gives no type-8 rel yet */
+    default:                                         /* a class the classifier gives no type-8 rel yet (the flash) */
         return 0;
     }
     fxq_t *q = q_add(s->d);
@@ -509,14 +591,16 @@ void gta2_view3d_fx_end(id<MTLRenderCommandEncoder> e) {
     if (g_n_electro_wait)
         snprintf(wait, sizeof wait, "; %.1f electro pieces the game's (electro: colour not measured yet)", g_n_electro_wait / f);
     fprintf(stderr, "[3d] fx: a frame over %llu frames: %.1f sprites drawn as GTA III's (smoke %.1f, fire %.1f, explosion %.1f, "
-            "ring %.1f, flames %.1f, jets %.1f, electro pieces %.1f), %.1f particles not recognized (the game's sprites), engine "
-            "particles %.1f live (most %u), %u replaced (the pool full)%s%s\n", (unsigned long long)g_rep_frames, taken / f,
-            g_n_kind[G3FX_SMOKE] / f, g_n_kind[G3FX_FIRE] / f, g_n_kind[G3FX_EXPLOSION] / f, g_n_kind[G3FX_RING] / f,
-            g_n_kind[G3FX_PED_FLAME] / f, g_n_kind[G3FX_JET] / f, g_n_kind[G3FX_ELECTRO] / f, g_n_unknown / f, g_n_live / f,
-            g_live_max, g_pool.replaced - g_replaced0, wait, g_lost ? "; quads left out (too many)" : "");
+            "ring %.1f, flames %.1f, jets %.1f, electro pieces %.1f, bullets %.1f, sparks %.1f), %.1f particles not recognized (the "
+            "game's sprites), engine particles %.1f live (most %u), %u replaced (the pool full), %u shots followed replaced (the "
+            "table full)%s%s\n", (unsigned long long)g_rep_frames, taken / f, g_n_kind[G3FX_SMOKE] / f, g_n_kind[G3FX_FIRE] / f,
+            g_n_kind[G3FX_EXPLOSION] / f, g_n_kind[G3FX_RING] / f, g_n_kind[G3FX_PED_FLAME] / f, g_n_kind[G3FX_JET] / f,
+            g_n_kind[G3FX_ELECTRO] / f, g_n_kind[G3FX_BULLET] / f, g_n_kind[G3FX_SPARK] / f, g_n_unknown / f, g_n_live / f,
+            g_live_max, g_pool.replaced - g_replaced0, g_track.replaced - g_track_replaced0, wait,
+            g_lost ? "; quads left out (too many)" : "");
     g_rep_t0 = t, g_rep_frames = g_n_unknown = g_n_live = g_n_electro_wait = 0, g_live_max = 0, g_lost = 0;
     memset(g_n_kind, 0, sizeof g_n_kind);
-    g_replaced0 = g_pool.replaced;
+    g_replaced0 = g_pool.replaced, g_track_replaced0 = g_track.replaced;
 }
 
 void gta2_view3d_fx_electro_colour(const float rgb[3], int texels) {

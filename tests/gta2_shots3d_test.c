@@ -193,6 +193,134 @@ static void test_have_kinds(void)
     CHECK(!strcmp(g3sh_tex_name[G3SH_CORONASTAR], "coronastar") && !strcmp(g3sh_tex_name[G3SH_SMOKE], "bullethitsmoke"));
 }
 
+/* The bullets in flight are type 4 code objects of kinds 254 (machine guns) and 265 (pistols), shots-findings 2;
+ * their neighbours, the signal lamp's bar (255), the thrown grenade (183) and the flames (0xC5) are not. */
+static void test_bullet_kind(void)
+{
+    CHECK(G3SH_KIND_MG == 254 && G3SH_KIND_PISTOL == 265);
+    CHECK(g3sh_bullet_kind(254) == 1 && g3sh_bullet_kind(265) == 1);
+    CHECK(g3sh_bullet_kind(253) == 0 && g3sh_bullet_kind(255) == 0);
+    CHECK(g3sh_bullet_kind(264) == 0 && g3sh_bullet_kind(266) == 0);
+    CHECK(g3sh_bullet_kind(183) == 0 && g3sh_bullet_kind(0xC5) == 0);
+    CHECK(g3sh_bullet_kind(0) == 0 && g3sh_bullet_kind(-1) == 0);
+}
+
+static g3sh_track_t track;          /* 1024 slots: static, as the effects keep it */
+
+static int track_holds(const g3sh_track_t *t, uint32_t addr)
+{
+    int i;
+    for (i = 0; i < G3SH_TRACK; i++)
+        if (t->s[i].used && t->s[i].addr == addr) return 1;
+    return 0;
+}
+
+/* One address seen twice in tick 10 (a frame drawn again), then in tick 11 one bullet step on: born once, its
+ * motion the step from tick 10's first place. */
+static void test_track_same(void)
+{
+    const float p0[3] = { 10, 20, 2 }, p0b[3] = { 10.05f, 20, 2 }, p1[3] = { 10.1875f, 20, 2 };
+    const g3sh_slot_t *s;
+    int born = -1;
+    g3sh_track_init(&track);
+    s = g3sh_track_note(&track, 0x1000, G3FX_BULLET, -1, p0, 10, &born);
+    CHECK(s && born == 1 && s->tick0 == 10 && s->has_motion == 0 && s->addr == 0x1000 && s->cls == G3FX_BULLET);
+    s = g3sh_track_note(&track, 0x1000, G3FX_BULLET, -1, p0b, 10, &born);   /* the same tick: nothing changes */
+    CHECK(s && born == 0 && s->has_motion == 0 && NEAR(s->pos[0], 10));
+    s = g3sh_track_note(&track, 0x1000, G3FX_BULLET, -1, p1, 11, &born);
+    CHECK(s && born == 0 && s->has_motion == 1 && s->tick0 == 10 && s->tick == 11);
+    CHECK(NEAR(s->motion[0], 0.1875f) && NEAR(s->motion[1], 0) && NEAR(s->motion[2], 0));
+    CHECK(NEAR(s->pos[0], 10.1875f));
+    s = g3sh_track_note(&track, 0x1000, G3FX_BULLET, -1, p0, 11, &born);    /* again in tick 11: still nothing */
+    CHECK(s && born == 0 && NEAR(s->motion[0], 0.1875f) && NEAR(s->pos[0], 10.1875f));
+    CHECK(track.replaced == 0);
+}
+
+/* An address reused at once by a new spark: its rel went back (0x82, then 0x7F), so it is born again. */
+static void test_track_reused(void)
+{
+    const float p0[3] = { 1, 1, 2 }, p1[3] = { 3, 1, 2 };
+    const g3sh_slot_t *s;
+    int born = -1;
+    g3sh_track_init(&track);
+    s = g3sh_track_note(&track, 0x2000, G3FX_SPARK, 0x82, p0, 10, &born);
+    CHECK(born == 1);
+    s = g3sh_track_note(&track, 0x2000, G3FX_SPARK, 0x7F, p1, 11, &born);
+    CHECK(s && born == 1 && s->has_motion == 0 && s->tick0 == 11 && s->rel == 0x7F && NEAR(s->pos[0], 3));
+    /* its rel going on is the same spark */
+    s = g3sh_track_note(&track, 0x2000, G3FX_SPARK, 0x80, p0, 12, &born);
+    CHECK(s && born == 0 && s->has_motion == 1 && s->tick0 == 11 && NEAR(s->motion[0], -2));
+}
+
+/* One sprite address shared across kinds (shots-findings 4): a spark's, then a bullet's, then a flash's. */
+static void test_track_class_change(void)
+{
+    const float p0[3] = { 1, 1, 2 }, p1[3] = { 1.5f, 1, 2 }, p2[3] = { 2, 1, 2 };
+    const g3sh_slot_t *s;
+    int born = -1;
+    g3sh_track_init(&track);
+    s = g3sh_track_note(&track, 0x3000, G3FX_SPARK, 0x7F, p0, 10, &born);
+    CHECK(born == 1);
+    s = g3sh_track_note(&track, 0x3000, G3FX_BULLET, -1, p1, 11, &born);
+    CHECK(s && born == 1 && s->has_motion == 0 && s->cls == G3FX_BULLET && s->tick0 == 11);
+    s = g3sh_track_note(&track, 0x3000, G3FX_FLASH, 0xC6, p2, 12, &born);
+    CHECK(s && born == 1 && s->has_motion == 0 && s->cls == G3FX_FLASH && s->tick0 == 12);
+}
+
+/* Gone more than G3SH_STALE ticks: a new particle in the old address. */
+static void test_track_gap(void)
+{
+    const float p[3] = { 1, 1, 2 };
+    const g3sh_slot_t *s;
+    int born = -1;
+    g3sh_track_init(&track);
+    g3sh_track_note(&track, 0x4000, G3FX_BULLET, -1, p, 10, &born);
+    s = g3sh_track_note(&track, 0x4000, G3FX_BULLET, -1, p, 15, &born);
+    CHECK(s && born == 1 && s->has_motion == 0 && s->tick0 == 15);
+    /* within G3SH_STALE: the same one */
+    s = g3sh_track_note(&track, 0x4000, G3FX_BULLET, -1, p, 15 + G3SH_STALE, &born);
+    CHECK(s && born == 0 && s->has_motion == 1);
+    /* aged: freed once unseen more than G3SH_STALE ticks, kept until then */
+    g3sh_track_age(&track, 15 + 2 * G3SH_STALE);
+    CHECK(track_holds(&track, 0x4000));
+    g3sh_track_age(&track, 16 + 2 * G3SH_STALE);
+    CHECK(!track_holds(&track, 0x4000));
+}
+
+/* The effects' reset: every slot empty, the counter 0. */
+static void test_track_reset(void)
+{
+    const float p[3] = { 1, 1, 2 };
+    int born, i, used = 0;
+    g3sh_track_init(&track);
+    for (i = 0; i < 40; i++) g3sh_track_note(&track, 0x5000 + 0x40u * (uint32_t)i, G3FX_SPARK, 0x7F, p, 10, &born);
+    track.replaced = 7;
+    g3sh_track_init(&track);
+    for (i = 0; i < G3SH_TRACK; i++) used += track.s[i].used;
+    CHECK(used == 0 && track.replaced == 0);
+    g3sh_track_note(&track, 0x5000, G3FX_SPARK, 0x80, p, 11, &born);
+    CHECK(born == 1);
+}
+
+/* Full (1025 addresses in one tick): the least recently seen, the first, is replaced and counted; never NULL. */
+static void test_track_full(void)
+{
+    const float p[3] = { 1, 1, 2 };
+    const g3sh_slot_t *s = NULL;
+    int born = 0, i, all = 1;
+    g3sh_track_init(&track);
+    for (i = 0; i <= G3SH_TRACK; i++) {
+        s = g3sh_track_note(&track, 0x10000 + 0x40u * (uint32_t)i, G3FX_BULLET, -1, p, 10, &born);
+        if (!s || born != 1) all = 0;
+    }
+    CHECK(all);
+    CHECK(track.replaced == 1);
+    CHECK(!track_holds(&track, 0x10000));
+    for (i = 1; i <= G3SH_TRACK; i++)
+        if (!track_holds(&track, 0x10000 + 0x40u * (uint32_t)i)) all = 0;
+    CHECK(all);
+}
+
 int main(void)
 {
     test_axis();
@@ -203,6 +331,13 @@ int main(void)
     test_electro_lift();
     test_mean_rgb();
     test_have_kinds();
+    test_bullet_kind();
+    test_track_same();
+    test_track_reused();
+    test_track_class_change();
+    test_track_gap();
+    test_track_reset();
+    test_track_full();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_shots3d: all tests passed\n");
     return 0;

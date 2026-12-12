@@ -143,6 +143,7 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  uint8_t car_door_frame[4]; uint32_t car_driver, car_door_user[4];   /* a car's doors, driver and door users: see car_doors_read */
 
                  uint8_t decal;                            /* the props table lays its card flat (draw_sprites, decal_geom) */
+                 uint16_t bullet;                          /* a bullet in flight's object kind, else 0: see obj_read */
                } v3d_sprite_t;
 enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
 /* flags: the image is mirrored on screen (the game's corners map it with the
@@ -191,7 +192,9 @@ enum { K_OBJECT, K_CAR, K_PED, K_KINDS };
  * one not read; obj_frame, a traffic light's lamp bar's (kind 0xFF) frame
  * ([sprite+0x22]: 549 red, 550 green, 551 amber), -1 for any other or not
  * read. The lamp bar's roof and roof_ok are its image's commonest colour, as
- * a car's (opaque_part): the colour its lit lamp is drawn in. */
+ * a car's (opaque_part): the colour its lit lamp is drawn in. bullet: a type
+ * 4 sprite's obj_model when it is a bullet in flight (g3sh_bullet_kind: 254,
+ * 265), else 0; the effects draw it as a tracer (gta2_view3d_fx.h). */
 #define V3D_MIRRORED 1u
 #define V3D_KEYED 2u
 #define V3D_OVERLAID 4u
@@ -1654,10 +1657,11 @@ static double g_fx_t0;
 /* The people renderer (gta2_view3d_peds_frame) takes this flag as its own level-or-view-restart signal too: a later
  * change of what sets or clears it for the effects changes the people as well. */
 static int g_fx_reset = 1;
-/* A sprite the effects may take: a particle frame (type 8) or a burning ped's flame, with its size as the game draws it. */
+/* A sprite the effects may take: a particle frame (type 8), a burning ped's flame or a bullet in flight, with its size as
+ * the game draws it. */
 static int fx_take(const v3d_sprite_t *s, int i, const float eye[3]) {
     v3d_fx_sprite_t f;
-    f.rel = s->fx_rel, f.flame = s->flame;
+    f.rel = s->fx_rel, f.flame = s->flame, f.bullet = s->bullet;
     memcpy(f.pos, s->pos, sizeof f.pos);
     f.w = hypotf(s->corner[1][0] - s->corner[0][0], s->corner[1][1] - s->corner[0][1]);   /* the image's top edge, */
     f.h = hypotf(s->corner[3][0] - s->corner[0][0], s->corner[3][1] - s->corner[0][1]);   /* its left: as the game draws it */
@@ -1709,8 +1713,9 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     if (gta2_view3d_props_objects_begin(u, sizeof *u, g_map_live ? &g_map : NULL)) {
         for (int i = 0; i < g_nspr; i++) {
             v3d_sprite_t *s = &g_spr[i];
-            if (model[i] || s->kind != K_OBJECT || !s->obj || s->obj_model < 0 || s->obj_model == V3D_SIGNAL_LAMP_KIND || s->flame)
-                continue;                            /* a burning thing's flame (code object 0xC5) is the effects' */
+            if (model[i] || s->kind != K_OBJECT || !s->obj || s->obj_model < 0 || s->obj_model == V3D_SIGNAL_LAMP_KIND || s->flame ||
+                s->bullet)
+                continue;                            /* a burning thing's flame (code object 0xC5) and a bullet are the effects' */
             v3d_obj_t o = { s->obj, s->obj_model, { s->pos[0], s->pos[1], s->pos[2] }, s->heading, g_fade[i] };
             int r = gta2_view3d_props_object(e, &o);
             s->decal = r == 2;                       /* the card stays, laid flat (spr_geom) */
@@ -1730,7 +1735,8 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
     if (shadows) gta2_view3d_shadow_flush(e);
     if (fx)
         for (int i = 0; i < g_nspr; i++)
-            if (!model[i] && (g_spr[i].fx_rel >= 0 || g_spr[i].flame)) model[i] = (uint8_t)fx_take(&g_spr[i], i, eye);
+            if (!model[i] && (g_spr[i].fx_rel >= 0 || g_spr[i].flame || g_spr[i].bullet))
+                model[i] = (uint8_t)fx_take(&g_spr[i], i, eye);
     id<MTLBuffer> vb = nil;
     int ncar = 0;
     for (int i = 0; i < g_nspr; i++) ncar += g_spr[i].kind == K_CAR;
@@ -4685,6 +4691,7 @@ void gta2_view3d_sprite(uint32_t spr) {
     g_pend.kind = kind_of_type(type);
     fx_read(spr, type, &g_pend);                     /* the fire's fields (reads only) */
     obj_read(spr, type, &g_pend);                    /* a loose object's (types 4 and 5 only; reads only) */
+    g_pend.bullet = type == 4 && g3sh_bullet_kind(g_pend.obj_model) ? (uint16_t)g_pend.obj_model : 0;   /* nothing new read */
     props_note(spr, type, &g_pend);                  /* GTA2_3D_CHECK=props (reads only) */
     g_pend_va = spr;
     target_note(spr, type, g_pend.pos, g_pend.heading);

@@ -1,7 +1,7 @@
 /* GTA3 shots for GTA2's 3D view: what is new and testable in drawing GTA2's
  * weapon particles with GTA III's textures (the flamethrower's jet, the
- * electro gun's pieces; later the bullet's tracer, the sparks, the puff and
- * the flash). Pure C: no game data, no drawing, no allocation. Nothing here
+ * electro gun's pieces, the bullet's tracer and the sparks; later the puff
+ * and the flash). Pure C: no game data, no drawing, no allocation. Nothing here
  * is written to the game. The facts are the shots trace's
  * (.superpowers/sdd/fx2-research/shots-findings.md). */
 #ifndef GTA2_SHOTS3D_H
@@ -56,6 +56,54 @@ void g3sh_electro_ends(const float pos[3], const float axis[3], float len, float
  * colour key cuts, may be NULL) that show as the atlas copy shows them: not
  * keyed, alpha at least half (0x80). Returns how many; 0 leaves rgb untouched. */
 int g3sh_mean_rgb(const uint32_t *argb, const uint8_t *keyed, int stride, int x0, int y0, int w, int h, float rgb[3]);
+
+/* ---- the bullets in flight and their sparks ------------------------------- */
+
+/* A bullet in flight is a type 4 code object of one of these kinds ([obj+0x18],
+ * read by gta2_view3d.m's obj_read), 0.1875 block a tick, straight; the
+ * silenced machine gun and the dual pistol use them too (shots-findings 2). */
+#define G3SH_KIND_MG 254
+#define G3SH_KIND_PISTOL 265
+int g3sh_bullet_kind(int obj_kind);          /* 1 for those two kinds, else 0 */
+
+/* By eye, the ribbons' widths (block): the tracer within the spec's 0.03..0.06,
+ * a spark's trail thinner. */
+#define G3SH_BULLET_W 0.045f
+#define G3SH_SPARK_W 0.02f
+
+/* The table of the particles followed by their sprite's address (shots-findings
+ * 4: one sprite keeps one particle for its life, its rel never going back; an
+ * address is reused at once, across kinds, restarting at its new kind's birth).
+ * Fixed: G3SH_TRACK slots, a slot freed when unseen more than G3SH_STALE ticks. */
+#define G3SH_TRACK 1024
+#define G3SH_STALE 3                /* world ticks */
+typedef struct {
+    uint32_t addr, tick0, tick;     /* the sprite's address; the tick it was born and the one it was last seen */
+    int cls, rel;                   /* its G3FX_* class and rel (-1 a bullet) */
+    float pos[3], motion[3];        /* its place at tick's first sighting; the move from the sighting before (has_motion) */
+    uint8_t used, has_motion;
+} g3sh_slot_t;
+typedef struct {
+    g3sh_slot_t s[G3SH_TRACK];
+    uint32_t replaced;              /* slots taken from a live particle (the table full) since init: the 5 s line */
+} g3sh_track_t;
+
+void g3sh_track_init(g3sh_track_t *t);       /* empty, counters 0; also the effects' reset */
+
+/* A sighting of the sprite at addr, of class cls (G3FX_*) and rel (-1 for a
+ * bullet), at pos in world tick `tick`. *born is 1 when it is a new particle:
+ * the address not held, its class changed, its rel went back (rel < the
+ * slot's), or last seen more than G3SH_STALE ticks ago; a newborn has tick0 =
+ * tick, its pos, and has_motion 0. Else, on a later tick, motion = pos less
+ * the place noted at its last tick's first sighting, has_motion 1, and the
+ * place, rel and tick become this sighting's; a further sighting in the same
+ * tick changes nothing. When every slot is live, the one least recently seen
+ * (the first such on a tie) is replaced and counted in replaced. Never NULL. */
+const g3sh_slot_t *g3sh_track_note(g3sh_track_t *t, uint32_t addr, int cls, int rel, const float pos[3], uint32_t tick, int *born);
+
+/* Frees the slots unseen for more than G3SH_STALE ticks (or seen "after"
+ * tick: time went back). */
+void g3sh_track_age(g3sh_track_t *t, uint32_t tick);
 
 /* ---- the textures ------------------------------------------------------- */
 

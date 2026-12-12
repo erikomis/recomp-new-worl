@@ -1,9 +1,11 @@
-/* GTA3 shots for GTA2's 3D view: the axis, the ribbon, the mean colour and
- * the textures each kind needs. See gta2_shots3d.h. */
+/* GTA3 shots for GTA2's 3D view: the axis, the ribbon, the mean colour, the
+ * bullets' kinds, the table of followed particles and the textures each kind
+ * needs. See gta2_shots3d.h. */
 #include "gta2_shots3d.h"
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "gta2_fx3d.h"
 
@@ -109,6 +111,55 @@ int g3sh_mean_rgb(const uint32_t *argb, const uint8_t *keyed, int stride, int x0
     if (!n) return 0;
     for (x = 0; x < 3; x++) rgb[x] = (float)((double)sum[x] / (double)n / 255.0);
     return n;
+}
+
+int g3sh_bullet_kind(int obj_kind)
+{
+    return obj_kind == G3SH_KIND_MG || obj_kind == G3SH_KIND_PISTOL;
+}
+
+void g3sh_track_init(g3sh_track_t *t)
+{
+    memset(t, 0, sizeof *t);
+}
+
+const g3sh_slot_t *g3sh_track_note(g3sh_track_t *t, uint32_t addr, int cls, int rel, const float pos[3], uint32_t tick, int *born)
+{
+    g3sh_slot_t *s = NULL, *free_s = NULL, *old = NULL;
+    int i, k;
+    for (i = 0; i < G3SH_TRACK; i++) {
+        g3sh_slot_t *c = &t->s[i];
+        if (!c->used) {
+            if (!free_s) free_s = c;
+            continue;
+        }
+        if (c->addr == addr) { s = c; break; }
+        if (!old || tick - c->tick > tick - old->tick) old = c;   /* the least recently seen, the first on a tie */
+    }
+    if (s && s->cls == cls && rel >= s->rel && tick - s->tick <= G3SH_STALE) {   /* the same particle */
+        *born = 0;
+        if (tick != s->tick) {                      /* a later tick: its move since the last tick's first sighting */
+            for (k = 0; k < 3; k++) s->motion[k] = pos[k] - s->pos[k], s->pos[k] = pos[k];
+            s->has_motion = 1, s->rel = rel, s->tick = tick;
+        }
+        return s;
+    }
+    if (!s) {
+        s = free_s;
+        if (!s) s = old, t->replaced++;              /* full: the least recently seen gives way */
+    }
+    memset(s, 0, sizeof *s);
+    s->addr = addr, s->tick0 = s->tick = tick, s->cls = cls, s->rel = rel, s->used = 1;
+    for (k = 0; k < 3; k++) s->pos[k] = pos[k];
+    *born = 1;
+    return s;
+}
+
+void g3sh_track_age(g3sh_track_t *t, uint32_t tick)
+{
+    int i;
+    for (i = 0; i < G3SH_TRACK; i++)
+        if (t->s[i].used && tick - t->s[i].tick > G3SH_STALE) t->s[i].used = 0;
 }
 
 int g3sh_have(const int tex[G3SH_TEXS], int kind)

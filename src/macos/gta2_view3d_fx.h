@@ -22,8 +22,13 @@
  * (rel 0x49..0x58) is a GTA III flame, as the fire's; the electro gun's
  * pieces (0xAF..0xBE) are a streek ribbon along the piece's own axis, in the
  * colour measured from GTA2's own frame (gta2_view3d_fx_electro_colour), with
- * a fainter coronastar at its middle. A cache without the shot textures keeps
- * the electro gun's sprites (and says so once); the jet needs only the flames.
+ * a fainter coronastar at its middle. The bullets in flight (type 4 code
+ * objects of kinds 254 and 265) are a streek tracer along their move, and the
+ * sparks (0x7F..0x82, a bullet's impact or a car's scrape) a thin streek
+ * trail while they move, else a small white quad; both followed by their
+ * sprite's address (g3sh_track_note) for their move from tick to tick. A
+ * cache without the shot textures keeps the electro gun's, the bullets' and
+ * the sparks' sprites (and says so once); the jet needs only the flames.
  *
  * Only what is drawn changes: the game's memory is read, never written.
  */
@@ -36,6 +41,7 @@
 typedef struct {
     int rel;                 /* a type-8 sprite's frame less BASE, -1 none */
     int flame;               /* 0, else 1 + its frame within code object 0xC5's (a burning ped's flames) */
+    int bullet;              /* 0, else a bullet in flight's object kind (254 or 265: g3sh_bullet_kind) */
     float pos[3];            /* its place (blocks): the quad's bottom middle */
     float w, h;              /* its size as the game draws it: the corners' sides (blocks), 0 unknown */
     float px_w, px_h;        /* its image's size (pixels), when the corners give none */
