@@ -41,7 +41,8 @@ const g3p_anim_t *g3pf_pick(const g3p_model_t *m, const g3p_anim_t *stand, int w
 typedef struct {
     int st;                             /* the ped's state */
     int f;                              /* its animation frame */
-    int tk;                             /* ticks in the state (ticks in the frame for state 8 and 12: see tk below) */
+    int tk;                             /* the Char's ticks (+0x70): in the frame for states 8 and 12, in the whole fall
+                                           for 15, 16 and the lying ones */
     int per;                            /* ticks per frame (0: none) */
     uint32_t flags;
     int psub;                           /* the sub-state (26: burning; 15: run over) */
@@ -66,5 +67,29 @@ int g3pf_dead(int pst, int hp);
 
 /* The get-up clip for a ped that lay with facing (g3pf_end_facing): Getup_front for face down, else Getup. */
 int g3pf_getup_role(int facing);
+
+/* The lying and dead states: 10, 13, 14, 19, 20 and 21. */
+int g3pf_lying(int st);
+
+/* Part B's memory of a ped between frames (the drawing keeps it packed in its animation slot's user[1]; a slot reset
+ * zeroes it, which unpacks as no memory). */
+typedef struct {
+    int role;                           /* the last fall role played (G3PF_*, the get-up included), -1 none */
+    int done;                           /* it reached its end: G3P_HOLD at phase >= 0.99 */
+    int lay;                            /* the ped ended it on the ground: a lying state, or a fall role but the
+                                           cowering and the get-ups played to its end */
+    int facing;                         /* the role's end facing for the ped's model (g3pf_end_facing): -1, 0, +1 */
+} g3pf_mem_t;
+
+uint32_t g3pf_mem_pack(const g3pf_mem_t *m);    /* 0 for a NULL m or role -1 */
+g3pf_mem_t g3pf_mem_unpack(uint32_t u);         /* 0: role -1, the rest 0 */
+/* The memory after a fall drawn in state st: g3pf_action's out, and facing, the end facing of out's role. */
+g3pf_mem_t g3pf_mem_after(int st, const g3pf_out_t *out, int facing);
+
+/* What locomotion draws for a ped with memory mem; same: the slot's last action is mem's role's clip (its action key),
+ * age: that action's age, seconds. G3PF_UP_GOING: the get-up mem names goes on (age under G3PF_GETUP_S);
+ * G3PF_UP_START: the ped lay, so g3pf_getup_role(mem->facing) starts; G3PF_UP_NONE: locomotion. */
+enum { G3PF_UP_NONE = 0, G3PF_UP_START = 1, G3PF_UP_GOING = 2 };
+int g3pf_getup_next(const g3pf_mem_t *mem, int same, float age);
 
 #endif

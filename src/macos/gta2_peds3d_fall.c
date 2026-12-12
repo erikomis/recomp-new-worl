@@ -114,3 +114,43 @@ int g3pf_action(const g3pf_in_t *in, g3pf_out_t *out)
 int g3pf_dead(int pst, int hp) { return pst == 9 && hp == 0; }
 
 int g3pf_getup_role(int facing) { return facing < 0 ? G3PF_GETUP_FRONT : G3PF_GETUP; }
+
+int g3pf_lying(int st) { return st == 10 || st == 13 || st == 14 || st == 19 || st == 20 || st == 21; }
+
+/* user[1]: bits 0..3 the role + 1 (0: none), bit 4 done, bit 5 lay, bits 6..7 the facing + 1 */
+uint32_t g3pf_mem_pack(const g3pf_mem_t *m)
+{
+    int f;
+    if (!m || m->role < 0 || m->role >= G3PF_ROLES) return 0;
+    f = m->facing < 0 ? 0 : m->facing > 0 ? 2 : 1;
+    return (uint32_t)(m->role + 1) | (m->done ? 0x10u : 0u) | (m->lay ? 0x20u : 0u) | (uint32_t)f << 6;
+}
+
+g3pf_mem_t g3pf_mem_unpack(uint32_t u)
+{
+    g3pf_mem_t m = { -1, 0, 0, 0 };
+    int r = (int)(u & 0xFu) - 1;
+    if (r < 0 || r >= G3PF_ROLES) return m;
+    m.role = r, m.done = (u & 0x10u) != 0, m.lay = (u & 0x20u) != 0, m.facing = (int)(u >> 6 & 3u) - 1;
+    return m;
+}
+
+static int upright_role(int role) { return role == G3PF_COWER || role == G3PF_GETUP || role == G3PF_GETUP_FRONT; }
+
+g3pf_mem_t g3pf_mem_after(int st, const g3pf_out_t *out, int facing)
+{
+    g3pf_mem_t m = { -1, 0, 0, 0 };
+    if (!out || out->role < 0 || out->role >= G3PF_ROLES) return m;
+    m.role = out->role;
+    m.done = out->mode == G3P_HOLD && out->phase >= 0.99f;
+    m.lay = !upright_role(out->role) && (g3pf_lying(st) || m.done);
+    m.facing = facing < 0 ? -1 : facing > 0 ? 1 : 0;
+    return m;
+}
+
+int g3pf_getup_next(const g3pf_mem_t *mem, int same, float age)
+{
+    if (!mem || !same || mem->role < 0 || mem->role >= G3PF_ROLES) return G3PF_UP_NONE;
+    if (mem->role == G3PF_GETUP || mem->role == G3PF_GETUP_FRONT) return age < G3PF_GETUP_S ? G3PF_UP_GOING : G3PF_UP_NONE;
+    return mem->lay ? G3PF_UP_START : G3PF_UP_NONE;
+}

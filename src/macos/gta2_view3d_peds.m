@@ -28,13 +28,15 @@
  *
  * People stage 2, Part A (gta2_view3d_peds.h): each ped goes through one
  * dispatch, in this order: 1. the car states (a door: draw_door; the jacked:
- * draw_jacked), 2. the falls (Part B), 3. the combat (Part C), 4. locomotion
- * (draw_loco: stage 1's clips above), 5. anything else, the sprite, counted
- * by state. Every branch poses through the action layer (g3p_act_step, a
- * pose, g3p_act_finish, or g3p_act_hold for the last known pose) and draws
- * with ped_submit; Part A keeps its memory in the slot's user[0] (U_*). The
- * seated (gta2_view3d_peds_seated) sit in the GTA III car the cars drew this
- * frame (gta2_view3d_cars_pose), at its scale, with no shadow.
+ * draw_jacked), 2. the falls (Part B: draw_fall), 3. the combat (Part C),
+ * 4. locomotion (draw_loco: stage 1's clips above, after a get-up when the
+ * ped lay), 5. anything else: the last 3D pose (draw_held), or with none the
+ * sprite, both counted by state. Every branch poses through the action layer
+ * (g3p_act_step, a pose, g3p_act_finish, or g3p_act_hold for the last known
+ * pose) and draws with ped_submit; Part A keeps its memory in the slot's
+ * user[0] (U_*), Part B in user[1] (g3pf_mem_t). The seated
+ * (gta2_view3d_peds_seated) sit in the GTA III car the cars drew this frame
+ * (gta2_view3d_cars_pose), at its scale, with no shadow.
  *
  * Resources: the cache (CPU) is read at start (gta2_main.c) or when the
  * option is turned on, and freed when it is turned off, all on the drawing
@@ -54,6 +56,7 @@
 #include "win32hle.h"
 #include "gta2_peds3d.h"
 #include "gta2_peds3d_car.h"
+#include "gta2_peds3d_fall.h"
 #include "gta2_view3d.h"
 #include "gta2_view3d_carfit.h"
 #include "gta2_view3d_cars.h"
@@ -94,6 +97,9 @@ typedef struct {
     const g3p_anim_t *anim[G3P_CLIPS];               /* the group's clips (sprint may be NULL) */
     float dur[G3P_CLIPS], stride[G3P_CLIPS];
     float foot;                                      /* GTA III units from the origin (the waist) down to the feet */
+    const g3p_anim_t *fall[G3PF_ROLES];              /* Part B's role clips: the five fixed, FWD and BACK picked for this
+                                                       model (g3pf_pick, its idle as the stand); NULL: none, the state holds */
+    int8_t fall_face[G3PF_ROLES];                    /* ...each one's end facing (g3pf_end_facing), measured once */
 } pmodel_t;
 
 static g3p_cache_t g_c;
@@ -136,6 +142,11 @@ static uint64_t g_rep_frames, g_n_model, g_n_state[V3D_PED_STATES + 1], g_n_hidd
  * past 3, the car not a model, no model or clip for the ped) */
 static uint64_t g_n_door3d, g_n_doorfb, g_n_jacked, g_n_hold, g_n_clipmiss, g_n_noscale, g_n_seat_drv, g_n_seat_pas,
     g_n_shuffle, g_n_seat_none, g_n_seat_past, g_n_seat_nocar, g_n_seat_nomodel;
+/* ...Part B: the models lying (of them dead: g3pf_dead), falling (knocked down, diving, burning, falling), getting up;
+ * a fall state held because its model or the cache has no clip for the role; an unnamed state (or a fall frame with
+ * the game's clock unread) held at the last 3D pose, by state; and with no pose to hold, the sprite, by state */
+static uint64_t g_n_lying, g_n_dead, g_n_falling, g_n_getup, g_n_nofall, g_n_held[V3D_PED_STATES + 1],
+    g_n_nopose[V3D_PED_STATES + 1];
 
 /* Part A's memory in a slot's user[0] (a slot reset zeroes it): */
 #define U_PULLED 0x01u       /* the ped pulled a driver out (a pull-out seen in state 6 or 9): state 6's get-in follows one */
@@ -177,25 +188,33 @@ static void config_path(const char *dir, const char *name, char *out, size_t n) 
     if (!exists(out) && gta_menu_gta2_dir(idir, sizeof idir)) snprintf(out, n, "%s/%s", idir, name);
 }
 
-/* People stage 2's clips (final review, Important 2): Part A's are every g3pc_clip_name (Parts B and C add their own
- * lists here). A cache converted before they joined pedclips.txt lacks them: said once, by name, with "convert again";
- * a state whose clip is missing then keeps its sprite (counted "clip missing"), never another clip. */
+/* name joins names[0..*n) unless it is there already. */
+static void name_add(const char *names[], int *n, const char *name) {
+    for (int k = 0; k < *n; k++) if (!strcmp(names[k], name)) return;
+    names[(*n)++] = name;
+}
+
+/* People stage 2's clips (final review, Important 2): Part A's are every g3pc_clip_name, Part B's the five fixed fall
+ * roles and every FWD and BACK candidate (Part C adds its own list here). A cache converted before they joined
+ * pedclips.txt lacks them (no EV_dive: converted before Part B's Task 1): said once, by name, with "convert again"; a
+ * car state whose clip is missing then keeps its sprite (counted "clip missing"), a fall its last 3D pose (counted
+ * "no fall clip"), never another clip. */
 static void stage2_clips(const char *dir) {
     static int said;
-    const char *names[2 * G3PC_CLIPS];
+    const char *names[2 * G3PC_CLIPS + G3PF_ROLES + 16];
     char buf[512];
     int n = 0;
     for (int c = 0; c < G3PC_CLIPS; c++)
         for (int r = 0; r < 2; r++) {
-            const char *nm = g3pc_clip_name(c, r);
-            int dup = 0;
-            for (int k = 0; k < n; k++) dup |= !strcmp(names[k], nm);   /* CAR_sit, CAR_sitp, CAR_shuffle_RHS: one side */
-            if (!dup) names[n++] = nm;
-            g_car_anim[c][r] = g3p_anim(&g_c, nm);
+            name_add(names, &n, g3pc_clip_name(c, r));   /* CAR_sit, CAR_sitp, CAR_shuffle_RHS: one side */
+            g_car_anim[c][r] = g3p_anim(&g_c, g3pc_clip_name(c, r));
         }
+    for (int r = 0; r < G3PF_ROLES; r++) if (g3pf_role_clip(r)) name_add(names, &n, g3pf_role_clip(r));
+    for (int k = 0; k < g3pf_fwd_ncand && n < (int)(sizeof names / sizeof names[0]); k++) name_add(names, &n, g3pf_fwd_cand[k]);
+    for (int k = 0; k < g3pf_back_ncand && n < (int)(sizeof names / sizeof names[0]); k++) name_add(names, &n, g3pf_back_cand[k]);
     if (g3p_missing(&g_c, names, n, buf, sizeof buf) > 0 && !said++)
         fprintf(stderr, "[3d] peds: the cache lacks %s; convert again for people stage 2 (python3 tools/gta3_xbox_peds.py "
-                "convert <iso> %s); those states keep their sprites\n", buf, dir);
+                "convert <iso> %s); those states keep their sprites, a fall its last 3D pose\n", buf, dir);
 }
 
 static void cache_open(void) {
@@ -343,6 +362,28 @@ static float posed_min_z(const g3p_model_t *m, const g3p_anim_t *a, float t) {
     return lo;
 }
 
+/* Part B's clips for model m, once, at its make: the five fixed roles by name, FWD (ends face down) and BACK (face up)
+ * the first candidate of each list that ends so on this skeleton (g3pf_pick, its idle's first pose as the stand), and
+ * each role's end facing. A model with no FWD or BACK holds those states' last pose (counted "no fall clip"), said
+ * here once. */
+static void fall_roles(const g3p_model_t *m, pmodel_t *g) {
+    const g3p_anim_t *stand = g->anim[G3P_IDLE], *fc[8], *bc[8];
+    int nf = g3pf_fwd_ncand < 8 ? g3pf_fwd_ncand : 8, nb = g3pf_back_ncand < 8 ? g3pf_back_ncand : 8;
+    for (int r = 0; r < G3PF_ROLES; r++) {
+        const char *name = g3pf_role_clip(r);
+        g->fall[r] = name ? g3p_anim(&g_c, name) : NULL;
+        g->fall_face[r] = (int8_t)g3pf_end_facing(m, stand, g->fall[r]);
+    }
+    for (int k = 0; k < nf; k++) fc[k] = g3p_anim(&g_c, g3pf_fwd_cand[k]);
+    for (int k = 0; k < nb; k++) bc[k] = g3p_anim(&g_c, g3pf_back_cand[k]);
+    g->fall[G3PF_FWD] = g3pf_pick(m, stand, -1, fc, nf), g->fall_face[G3PF_FWD] = g->fall[G3PF_FWD] ? -1 : 0;
+    g->fall[G3PF_BACK] = g3pf_pick(m, stand, 1, bc, nb), g->fall_face[G3PF_BACK] = g->fall[G3PF_BACK] ? 1 : 0;
+    if (!g->fall[G3PF_FWD] || !g->fall[G3PF_BACK])
+        fprintf(stderr, "[3d] peds: %s has no fall clip ending face %s in the cache; its falls %s hold the last 3D pose\n",
+                m->name, !g->fall[G3PF_FWD] && !g->fall[G3PF_BACK] ? "down or up" : !g->fall[G3PF_FWD] ? "down" : "up",
+                !g->fall[G3PF_FWD] && !g->fall[G3PF_BACK] ? "forward and backward" : !g->fall[G3PF_FWD] ? "forward" : "backward");
+}
+
 /* Models sharing one .g3p (g3p_open read it once) share the GPU buffers too: the first of them. */
 static int gpu_index(int mi) {
     const g3p_model_t *m = &g_c.models[mi];
@@ -390,6 +431,7 @@ static int model_make(id<MTLDevice> dev, int mi) {
                 m->name, g->foot);
         return -1;
     }
+    fall_roles(m, g);
     if (src != mi) {                                 /* the same file as an earlier model: its buffers */
         if (model_make(dev, src) != 0) return -1;
         pmodel_t *s = &g_pm[src];
@@ -565,11 +607,38 @@ static void car_place(const v3d_car_pose_t *pose, const float at[3], float k, fl
     m34_mul(c, ts, w);
 }
 
+/* One ped of state st counted by state in n (the 5 s line's lists; a state outside 0..21 is "other"). */
+static void count_in(uint64_t n[V3D_PED_STATES + 1], int st) { n[st >= 0 && st < V3D_PED_STATES ? st : V3D_PED_STATES]++; }
 /* One sprite of state st kept, counted by state (as stage 1). */
-static void count_state(int st) { g_n_state[st >= 0 && st < V3D_PED_STATES ? st : V3D_PED_STATES]++; }
+static void count_state(int st) { count_in(g_n_state, st); }
+
+/* Part B's action for a fall role's clip a: the clip at t in mode, the root's x and y dropped (decision 10). Its key is
+ * the same whatever t and mode (g3p_act_key), so a fall held at its end in the lying state that follows is the same
+ * action: no fade, and the get-up sees the lying was the last thing drawn. */
+static g3p_act_t fall_act(const g3p_anim_t *a, float t, int mode) {
+    g3p_act_t act = { a, t, mode, NULL, 0.0f, G3P_HOLD, G3P_ROOT_DROP_XY };
+    return act;
+}
+static uint32_t fall_key(const g3p_anim_t *a) {
+    g3p_act_t act = fall_act(a, 0.0f, G3P_HOLD);
+    return g3p_act_key(&act);
+}
+
+/* Part B's memory in user[1] (g3pf_mem_t) and whether the slot's last action is its role's clip on this model. */
+static g3pf_mem_t fall_mem(const pmodel_t *g, const g3p_slot_t *s, int *same) {
+    g3pf_mem_t mem = g3pf_mem_unpack(s->user[1]);
+    const g3p_anim_t *a = mem.role >= 0 && mem.role < G3PF_ROLES ? g->fall[mem.role] : NULL;
+    *same = a && s->act_have && s->act_key == fall_key(a);
+    return mem;
+}
 
 /* 4. Locomotion (states 0, 1, 2 and 5): stage 1's clip from the speed over the ground, through the action layer
- * (G3P_ACT_LOCO), at the scale off a car (V3D_PED_BLOCKS_PER_UNIT, blended back from a car's). */
+ * (G3P_ACT_LOCO), at the scale off a car (V3D_PED_BLOCKS_PER_UNIT, blended back from a car's). A ped that lay on its
+ * last frame (user[1], the lying the slot's last action) first gets up (Part B): GTA2 has no get-up state (the trace:
+ * 10, 13 and 19 go straight to 0, 14 to 2), so Getup or Getup_front, by the facing it lay with
+ * (g3pf_getup_role), plays over G3PF_GETUP_S on the game's clock from the change, its root's x and y dropped; then
+ * locomotion through the usual 0.15 s fade. Stage 1's clip, speed and scale go on under the get-up, so the walk it
+ * fades into is in step. */
 static int draw_loco(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi, g3p_slot_t *s) {
     const g3p_model_t *m = &g_c.models[mi];
     const pmodel_t *g = &g_pm[mi];
@@ -579,9 +648,31 @@ static int draw_loco(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi, 
     float speed = g3p_speed_note(s, p->tick_pos, g_tick, TICKS_PER_S);
     int clip = g3p_choose_hyst(s->clip, speed, V3D_PED_WALK_MIN, V3D_PED_RUN_MIN, V3D_PED_HYST);
     g3p_step(s, clip, speed, g->stride[clip], sc, g_dt, g->dur);
-    g3p_act_step(s, G3P_ACT_LOCO, g_dt);
+    /* the get-up (Part B) */
+    int same, up_role = -1;
+    g3pf_mem_t mem = fall_mem(g, s, &same);
+    int up = g3pf_getup_next(&mem, same, s->act_age);
+    if (up == G3PF_UP_GOING) up_role = mem.role;
+    else if (up == G3PF_UP_START) {
+        up_role = g3pf_getup_role(mem.facing);
+        if (!g->fall[up_role]) up_role = -1, g_n_nofall++;   /* the cache lacks it (said once): straight to locomotion */
+    }
     g3p_locals_t l;
-    g3p_slot_locals(m, s, g->anim, &l);
+    if (up_role >= 0) {
+        const g3p_anim_t *a = g->fall[up_role];
+        g3p_act_t act = fall_act(a, 0.0f, G3P_HOLD);
+        g3p_act_step(s, g3p_act_key(&act), g_dt);
+        act.t = g3p_once_time(a, s->act_age / G3PF_GETUP_S);
+        g3p_act_locals(m, &act, &l);
+        g3pf_out_t o = { up_role, s->act_age / G3PF_GETUP_S, G3P_HOLD };
+        g3pf_mem_t now = g3pf_mem_after(p->state, &o, g->fall_face[up_role]);
+        s->user[1] = g3pf_mem_pack(&now);
+        g_n_getup++;
+    } else {
+        g3p_act_step(s, G3P_ACT_LOCO, g_dt);
+        g3p_slot_locals(m, s, g->anim, &l);
+        s->user[1] = 0;                              /* standing: no fall to remember */
+    }
     /* model to world: GTA III's +X right, +Y forward, +Z up onto the ped's right, its heading and up (as
      * v3d_car_matrix maps a car), scaled, its feet on the ped's z */
     float wn[12], w[12], pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12];
@@ -690,12 +781,72 @@ static int draw_jacked(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi
     return 1;
 }
 
+/* The last 3D pose (decision 2: g3p_act_hold) at the ped's GTA2 place now, off a car's scale (as a fall's), counted in
+ * held by its state (held NULL: a fall with no clip for its role, counted "no fall clip"); or, with none drawn before,
+ * the sprite, counted in g_n_nopose by state (Part A's memory cleared, as its sprite case did). A hold changes neither
+ * memory (user[0], user[1]): the pose held is still what the ped last did, so a body held in an unnamed state still
+ * gets up after it, and a jacked driver held still lies as B1 says. 1 drawn, 0 the sprite. */
+static int draw_held(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi, g3p_slot_t *s, uint64_t *held) {
+    const g3p_model_t *m = &g_c.models[mi];
+    const pmodel_t *g = &g_pm[mi];
+    if (!s->act_have) { s->user[0] = 0; count_in(g_n_nopose, p->state); return 0; }
+    float sc = g3p_scale_step(s, V3D_PED_BLOCKS_PER_UNIT, g_dt);
+    if (!(sc > 0.0f)) { g_n_noscale++; return 0; }
+    float wn[12], pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12];
+    g3p_world_matrix(p->heading + V3D_PED_YAW, p->pos, g->foot, sc, wn);
+    if (g3p_act_hold(m, s, wn, pal, world) != 0) { count_in(g_n_nopose, p->state); return 0; }
+    if (held) count_in(held, p->state);
+    else g_n_nofall++;
+    ped_submit(e, mi, pal, world, wn, p->shade, p->alpha, p->pos, p->heading);
+    g_n_model++;
+    return 1;
+}
+
+/* 2. The falls (Part B, gta2_peds3d_fall.h): knocked down (8 but the jacked), diving or burning (12), falling (15, 16),
+ * lying and dead (10, 13, 14, 19, 20, 21). g3pf_action gives the role and its phase from the game's frame and ticks
+ * (decision 1); the role's clip for this model (pmodel_t.fall) plays there, held at its end (the cowering looped on the
+ * action's age), its root's x and y dropped, so the body lies at GTA2's place at the height of the clip's root
+ * (decision 10), its feet measured at the idle as stage 1's. The memory (user[1]) says what was played, whether it
+ * ended and how the model lies: a body that already fell lies at that fall's end, one first seen lying at the
+ * state's own at once. A jacked driver (Part A's car_jackedLHS on its last frame) lies as if KNOCK had ended (Ruling
+ * B1). No clip for the role (the model has no FWD or BACK, or the cache lacks it), or the game's clock unread: the last
+ * 3D pose. */
+static int draw_fall(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi, g3p_slot_t *s, const g3pf_out_t *o) {
+    const g3p_model_t *m = &g_c.models[mi];
+    const pmodel_t *g = &g_pm[mi];
+    const g3p_anim_t *a = o->role >= 0 && o->role < G3PF_ROLES ? g->fall[o->role] : NULL;
+    /* the clock read, or a phase that needs none (a body at its fall's end, the cowering's loop) */
+    int clock = (p->frame >= 0 && p->ticks >= 0) || o->mode == G3P_LOOP || o->phase >= 1.0f;
+    if (!a || !clock) return draw_held(e, p, mi, s, a ? g_n_held : NULL);
+    float sc = g3p_scale_step(s, V3D_PED_BLOCKS_PER_UNIT, g_dt);   /* a victim thrown from a car eases back from its scale */
+    if (!(sc > 0.0f)) { g_n_noscale++; return 0; }
+    g3p_act_t act = fall_act(a, 0.0f, o->mode);
+    g3p_act_step(s, g3p_act_key(&act), g_dt);
+    act.t = o->phase < 0.0f ? s->act_age : g3p_once_time(a, o->phase);   /* < 0: on the game's clock since it began */
+    g3p_locals_t l;
+    g3p_act_locals(m, &act, &l);
+    float wn[12], w[12], pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12];
+    g3p_world_matrix(p->heading + V3D_PED_YAW, p->pos, g->foot, sc, wn);
+    g3p_act_finish(m, s, &l, G3P_ROOT_DROP_XY, wn, pal, world, w);
+    g3pf_mem_t now = g3pf_mem_after(p->state, o, g->fall_face[o->role]);
+    s->user[1] = g3pf_mem_pack(&now);
+    s->user[0] = 0;                                  /* off any car: the jack is over */
+    ped_submit(e, mi, pal, world, w, p->shade, p->alpha, p->pos, p->heading);
+    if (g3pf_lying(p->state)) g_n_lying++;
+    else g_n_falling++;
+    if (g3pf_dead(p->pst, p->hp)) g_n_dead++;
+    g_n_model++;
+    return 1;
+}
+
 int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p) {
     if (!g_frame_ok) return 0;
     if (!p->ped) { g_n_unread++; return 0; }
     int st = p->state;
     int loco = v3d_ped_gate(st), door = (st == 6 || st == 7 || st == 9) && p->car, st8 = st == 8, st18 = st == 18;
-    if (!loco && !door && !st8 && !st18) { count_state(st); return 0; }
+    /* The states no branch below takes keep the sprite, counted by state, before a slot: only 3 and 4 now (Part C's
+     * combat, not yet drawn), since "anything else" holds the last pose. A part that takes a state lifts it here too. */
+    if (st == 3 || st == 4) { count_state(st); return 0; }
     if (!st18 && (p->flags & 0x02000000u)) { g_n_hidden++; return 0; }   /* hidden: as sub_004BE060 tests it (0x004BE30B) */
     if (!st18 && !door && p->in_car) { g_n_car++; return 0; }
     const char *name = NULL;
@@ -713,13 +864,18 @@ int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p) {
     if (door) return draw_door(e, p, mi, s);
     if (st8 && ((s->user[0] & (U_SEATED | U_ST18 | U_JACKED)) || !s->act_have)) return draw_jacked(e, p, mi, s);
     if (st18) { s->user[0] = U_ST18; count_state(st); return 0; }   /* noted for the jack that follows; still the sprite */
-    /* 2. the falls (Part B) and 3. the combat (Part C) go here */
+    /* 2. the falls (Part B); its unnamed states (11, 17, outside 0..21) hold below */
+    int same;
+    g3pf_mem_t mem = fall_mem(&g_pm[mi], s, &same);
+    g3pf_in_t in = { st, p->frame, p->ticks, p->per, p->flags, p->psub, same ? mem.role : -1, same && mem.done, !s->act_have };
+    if (g3pf_lying(st) && (s->user[0] & U_JACKED)) in.prev_role = G3PF_KNOCK, in.prev_done = 1;   /* Ruling B1 */
+    g3pf_out_t out;
+    if (g3pf_action(&in, &out) == G3PF_DRAW) return draw_fall(e, p, mi, s, &out);
+    /* 3. the combat (Part C) goes here */
     /* 4. locomotion */
     if (loco) return draw_loco(e, p, mi, s);
-    /* 5. anything else: the sprite, counted by state */
-    s->user[0] = 0;
-    count_state(st);
-    return 0;
+    /* 5. anything else (decision 2): the last 3D pose, counted held by state; with none, the sprite, counted no pose */
+    return draw_held(e, p, mi, s, g_n_held);
 }
 
 /* A seated ped (decisions 3, 5, 9): CAR_sit for the driver, CAR_sitp for a passenger, its root kept, its origin on the
@@ -776,6 +932,21 @@ int gta2_view3d_peds_seated(id<MTLRenderCommandEncoder> e, const v3d_seated_t *q
     return 1;
 }
 
+/* A by-state list of n, a frame each over f frames (" 3 0.5, 17 0.1", or " none"), into buf; its sum. */
+static uint64_t by_state(const uint64_t n[V3D_PED_STATES + 1], double f, char *buf, size_t len) {
+    size_t at = 0;
+    uint64_t sum = 0;
+    buf[0] = 0;
+    for (int k = 0; k <= V3D_PED_STATES; k++) {
+        sum += n[k];
+        if (!n[k] || at + 24 >= len) continue;
+        if (k == V3D_PED_STATES) at += (size_t)snprintf(buf + at, len - at, "%sother %.1f", at ? ", " : " ", n[k] / f);
+        else at += (size_t)snprintf(buf + at, len - at, "%s%d %.1f", at ? ", " : " ", k, n[k] / f);
+    }
+    if (!at) snprintf(buf, len, " none");
+    return sum;
+}
+
 void gta2_view3d_peds_end(void) {
     g_frame_ok = 0;
     if (!g_open) return;
@@ -783,31 +954,29 @@ void gta2_view3d_peds_end(void) {
     if (!g_rep_t0) g_rep_t0 = t;
     if (t - g_rep_t0 < 5000 || !g_rep_frames) return;
     double f = (double)g_rep_frames;
-    char st[256];
-    size_t at = 0;
-    uint64_t gated = 0;
-    st[0] = 0;
-    for (int k = 0; k <= V3D_PED_STATES; k++) {
-        gated += g_n_state[k];
-        if (!g_n_state[k] || at + 24 >= sizeof st) continue;
-        if (k == V3D_PED_STATES) at += (size_t)snprintf(st + at, sizeof st - at, "%sother %.1f", at ? ", " : "", g_n_state[k] / f);
-        else at += (size_t)snprintf(st + at, sizeof st - at, "%s%d %.1f", at ? ", " : "", k, g_n_state[k] / f);
-    }
-    uint64_t kept = gated + g_n_hidden + g_n_car + g_n_nokey + g_n_missing + g_n_nogpu + g_n_full + g_n_clipmiss + g_n_noscale +
-                    g_n_unread;
+    char st[256], held[256], nopose[256];
+    uint64_t gated = by_state(g_n_state, f, st, sizeof st), nheld = by_state(g_n_held, f, held, sizeof held);
+    uint64_t nnopose = by_state(g_n_nopose, f, nopose, sizeof nopose);
+    uint64_t kept = gated + nnopose + g_n_hidden + g_n_car + g_n_nokey + g_n_missing + g_n_nogpu + g_n_full + g_n_clipmiss +
+                    g_n_noscale + g_n_unread;
     fprintf(stderr, "[3d] peds: a frame over %llu frames: %.1f GTA III models (at a door %.1f on the 3D car, %.1f at the GTA2 "
-            "door point (door fallback); victims %.1f; holds %.1f), sprites %.1f (by state:%s%s; hidden %.1f, in a car %.1f, "
-            "no model in the table %.1f, not in the cache %.1f, no GPU model %.1f, pool full %.1f, clip missing %.1f, "
-            "no scale %.1f, not read %.1f); seated %.1f drivers, %.1f passengers (shuffles %.1f); not seated: no seat %.1f, "
-            "past 3 %.1f, the car not a model %.1f, no model or clip %.1f\n",
+            "door point (door fallback); victims %.1f; holds %.1f; lying %.1f (dead %.1f), falling %.1f, getting up %.1f, "
+            "no fall clip %.1f; held %.1f by state:%s), sprites %.1f (by state:%s; no pose to hold by state:%s; hidden %.1f, "
+            "in a car %.1f, no model in the table %.1f, not in the cache %.1f, no GPU model %.1f, pool full %.1f, clip missing "
+            "%.1f, no scale %.1f, not read %.1f); seated %.1f drivers, %.1f passengers (shuffles %.1f); not seated: no seat "
+            "%.1f, past 3 %.1f, the car not a model %.1f, no model or clip %.1f\n",
             (unsigned long long)g_rep_frames, g_n_model / f, g_n_door3d / f, g_n_doorfb / f, g_n_jacked / f, g_n_hold / f,
-            kept / f, at ? " " : " none", st, g_n_hidden / f, g_n_car / f, g_n_nokey / f, g_n_missing / f, g_n_nogpu / f,
+            g_n_lying / f, g_n_dead / f, g_n_falling / f, g_n_getup / f, g_n_nofall / f, nheld / f, held,
+            kept / f, st, nopose, g_n_hidden / f, g_n_car / f, g_n_nokey / f, g_n_missing / f, g_n_nogpu / f,
             g_n_full / f, g_n_clipmiss / f, g_n_noscale / f, g_n_unread / f, g_n_seat_drv / f, g_n_seat_pas / f,
             g_n_shuffle / f, g_n_seat_none / f, g_n_seat_past / f, g_n_seat_nocar / f, g_n_seat_nomodel / f);
     g_rep_t0 = t, g_rep_frames = g_n_model = g_n_hidden = g_n_car = g_n_nokey = g_n_missing = g_n_nogpu = g_n_full = g_n_unread = 0;
     g_n_door3d = g_n_doorfb = g_n_jacked = g_n_hold = g_n_clipmiss = g_n_noscale = 0;
     g_n_seat_drv = g_n_seat_pas = g_n_shuffle = g_n_seat_none = g_n_seat_past = g_n_seat_nocar = g_n_seat_nomodel = 0;
+    g_n_lying = g_n_dead = g_n_falling = g_n_getup = g_n_nofall = 0;
     memset(g_n_state, 0, sizeof g_n_state);
+    memset(g_n_held, 0, sizeof g_n_held);
+    memset(g_n_nopose, 0, sizeof g_n_nopose);
 }
 
 void gta2_view3d_peds_exit(void) {

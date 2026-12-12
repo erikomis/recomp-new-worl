@@ -195,6 +195,79 @@ static void test_getup(void)
     CHECK(g3pf_back_ncand == 4 && !strcmp(g3pf_back_cand[2], "KD_front") && !strcmp(g3pf_back_cand[3], "KO_skid_back"));
 }
 
+static void test_lying(void)
+{
+    static const int yes[] = { 10, 13, 14, 19, 20, 21 }, no[] = { -1, 0, 2, 8, 9, 11, 12, 15, 16, 17, 18, 22 };
+    size_t i;
+    for (i = 0; i < sizeof yes / sizeof yes[0]; i++) CHECK(g3pf_lying(yes[i]));
+    for (i = 0; i < sizeof no / sizeof no[0]; i++) CHECK(!g3pf_lying(no[i]));
+}
+
+static int mem_eq(g3pf_mem_t a, int role, int done, int lay, int facing)
+{
+    return a.role == role && a.done == done && a.lay == lay && a.facing == facing;
+}
+
+static void test_mem(void)
+{
+    static const int facings[] = { -1, 0, 1 };
+    g3pf_mem_t m, r;
+    g3pf_out_t o;
+    int role, f, d, l;
+    /* the round trip, every field */
+    for (role = 0; role < G3PF_ROLES; role++)
+        for (f = 0; f < 3; f++)
+            for (d = 0; d < 2; d++)
+                for (l = 0; l < 2; l++) {
+                    m.role = role, m.done = d, m.lay = l, m.facing = facings[f];
+                    CHECK(g3pf_mem_pack(&m) != 0);
+                    r = g3pf_mem_unpack(g3pf_mem_pack(&m));
+                    CHECK(mem_eq(r, role, d, l, facings[f]));
+                }
+    /* no memory: a reset slot's 0, a NULL, role -1 */
+    CHECK(mem_eq(g3pf_mem_unpack(0), -1, 0, 0, 0));
+    m.role = -1, m.done = 1, m.lay = 1, m.facing = 1;
+    CHECK(g3pf_mem_pack(&m) == 0);
+    CHECK(g3pf_mem_pack(NULL) == 0);
+    /* after a draw */
+    o.role = G3PF_FWD, o.phase = 0.5f, o.mode = G3P_HOLD;
+    CHECK(mem_eq(g3pf_mem_after(15, &o, -1), G3PF_FWD, 0, 0, -1));          /* falling: not down yet */
+    o.phase = 0.99f;
+    CHECK(mem_eq(g3pf_mem_after(15, &o, -1), G3PF_FWD, 1, 1, -1));          /* the fall's end: on the ground */
+    o.role = G3PF_KNOCK, o.phase = 0.3f;
+    CHECK(mem_eq(g3pf_mem_after(10, &o, 1), G3PF_KNOCK, 0, 1, 1));          /* lying, still falling (a run-over) */
+    o.role = G3PF_COWER, o.phase = -1.0f, o.mode = G3P_LOOP;
+    CHECK(mem_eq(g3pf_mem_after(12, &o, 0), G3PF_COWER, 0, 0, 0));          /* burning: upright, never done */
+    o.phase = 1.0f;
+    CHECK(mem_eq(g3pf_mem_after(12, &o, 0), G3PF_COWER, 0, 0, 0));          /* a loop is never done */
+    o.mode = G3P_HOLD;
+    CHECK(mem_eq(g3pf_mem_after(12, &o, 0), G3PF_COWER, 1, 0, 0));          /* ...held, done, but not lying */
+    o.role = G3PF_DIVE, o.phase = 1.0f;
+    CHECK(mem_eq(g3pf_mem_after(12, &o, -1), G3PF_DIVE, 1, 1, -1));         /* the dive's end: down */
+    o.role = G3PF_GETUP;
+    CHECK(mem_eq(g3pf_mem_after(0, &o, 1), G3PF_GETUP, 1, 0, 1));           /* up again */
+    CHECK(mem_eq(g3pf_mem_after(10, NULL, 1), -1, 0, 0, 0));
+}
+
+static void test_getup_next(void)
+{
+    g3pf_mem_t m = { G3PF_KNOCK, 1, 1, 1 };
+    CHECK(g3pf_getup_next(&m, 1, 3.0f) == G3PF_UP_START);                  /* lay, and the lying was the last action */
+    CHECK(g3pf_getup_next(&m, 0, 3.0f) == G3PF_UP_NONE);                   /* something else came between */
+    m.lay = 0;
+    CHECK(g3pf_getup_next(&m, 1, 3.0f) == G3PF_UP_NONE);                   /* not on the ground */
+    m.role = G3PF_GETUP_FRONT, m.done = 0, m.lay = 0, m.facing = -1;
+    CHECK(g3pf_getup_next(&m, 1, 0.0f) == G3PF_UP_GOING);
+    CHECK(g3pf_getup_next(&m, 1, 0.49f) == G3PF_UP_GOING);
+    CHECK(g3pf_getup_next(&m, 1, G3PF_GETUP_S) == G3PF_UP_NONE);           /* played: locomotion */
+    CHECK(g3pf_getup_next(&m, 0, 0.1f) == G3PF_UP_NONE);
+    m.lay = 1;
+    CHECK(g3pf_getup_next(&m, 1, 0.7f) == G3PF_UP_NONE);                   /* a get-up never starts a get-up */
+    m.role = -1;
+    CHECK(g3pf_getup_next(&m, 1, 0.0f) == G3PF_UP_NONE);
+    CHECK(g3pf_getup_next(NULL, 1, 0.0f) == G3PF_UP_NONE);
+}
+
 /* ---- the real cache (optional) ---- */
 
 static const g3p_anim_t *find(const g3p_cache_t *c, const char *name) { return g3p_anim(c, name); }
@@ -245,6 +318,9 @@ int main(int argc, char **argv)
     test_fall_table();
     test_dead();
     test_getup();
+    test_lying();
+    test_mem();
+    test_getup_next();
     if (argc > 1) test_real_fall_roles(argv[1]);
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_peds3d_fall: ok\n");

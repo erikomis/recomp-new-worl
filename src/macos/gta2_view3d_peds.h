@@ -31,6 +31,18 @@
  * (gta2_view3d_peds_seated), at the car's scale (decisions 3, 5, 9). A clip
  * the cache lacks keeps its state's sprite, said once and counted.
  *
+ * Part B, the falls (gta2_peds3d_fall.h): knocked down (8 but the jacked),
+ * diving or burning (12), falling forward or back (15, 16), lying and dead
+ * (10, 13, 14, 19, 20, 21) play GTA III's KD_front, EV_dive, handsCOWER and
+ * the model's own forward and backward falls (chosen by how each ends, face
+ * down or up), phased by the game and held at the end, the root's x and y
+ * dropped: a body lies at GTA2's place, at the height of the clip's root
+ * (decision 10). Dead is ped+0x278 == 9 with hp 0, not the state. A ped that
+ * lay plays Getup or Getup_front before it walks again (GTA2 has no get-up
+ * state). Every other state (11, 17, 6, 7 or 9 off a car, outside 0..21)
+ * holds the last 3D pose (decision 2), or with none keeps the sprite; both
+ * are counted by state. 3 and 4 keep their sprites until Part C (combat).
+ *
  * Only what is drawn changes: the game's memory is read, never written.
  */
 #ifndef GTA2_VIEW3D_PEDS_H
@@ -51,10 +63,10 @@
  *  - 5: the people stage 2 trace (.superpowers/sdd/peds2-research/trace-findings.md, medium confidence) shows a
  *    one-shot hop between running and a stop (the player's run up to a car door passes through it); drawn by speed
  *    as 0..2 (the plan's decision 8).
- * Out (other branches of gta2_view3d_peds_draw, or the sprite): 3 (never seen), 4 (frames 0x73..0x82: aiming and
- * shooting, upright but an attack: GTA III's idle would be the wrong pose; the player is a sprite while firing, a
- * stage-1 limit), 6 (getting into a car), 7, 8 and 9 (thrown, getting out), 10..16 (falling, lying 0x48, getting
- * up), 17 and 18, 19..21 (dead, 0x9B..0x9D). A state outside 0..21 is out too. */
+ * Out (other branches of gta2_view3d_peds_draw): 3 (never seen) and 4 (frames 0x73..0x82: aiming and shooting,
+ * upright but an attack: GTA III's idle would be the wrong pose), the sprite until Part C; 6 (getting into a car), 7,
+ * 8 and 9 (thrown, getting out): Part A's; 8, 10, 12..16 (falling, lying 0x48) and 19..21 (dead, 0x9B..0x9D): Part
+ * B's; 11, 17 and a state outside 0..21: the last 3D pose; 18: Part A notes it, the sprite. */
 #define V3D_PED_STATES 22
 static inline int v3d_ped_gate(int state) {
     static const uint8_t gate[V3D_PED_STATES] = { 1, 1, 1, 0, 0, 1 };
