@@ -394,9 +394,10 @@ static void test_weight(void)
 /* ---- the rain's cover and the change between weathers (Task 8) ---- */
 
 /* A hand-built map, as gta2_props3d_test.c builds one: column (10, 10) all air, (11, 10) a ground block with a lid at
- * level 0, air at 1 and a block with a lid at 2 (its top at 3); (12, 10) the ground block alone. */
+ * level 0, air at 1 and a block with a lid at 2 (its top at 3); (12, 10) the ground block alone; (13, 10) the ground
+ * block under a 45-degree slope up (code 41: its high edge north, -y) at level 1; (14, 10) a field block with no lid. */
 static uint32_t cv_base[256 * 256], cv_colwords[64];
-static uint8_t cv_blocks[12 * 4];
+static uint8_t cv_blocks[12 * 5];
 
 static void cover_map(v3d_dmap_t *m)
 {
@@ -404,13 +405,19 @@ static void cover_map(v3d_dmap_t *m)
     memset(cv_base, 0, sizeof cv_base), memset(cv_colwords, 0, sizeof cv_colwords), memset(cv_blocks, 0, sizeof cv_blocks);
     cv_blocks[12 * 1 + 8] = 5;                          /* block 1: lid tile 5 */
     cv_blocks[12 * 2 + 8] = 7;                          /* block 2: lid tile 7 */
+    cv_blocks[12 * 3 + 8] = 9, cv_blocks[12 * 3 + 11] = (41 << 2) | 1;   /* block 3: lid tile 9, slope 41, road */
+    cv_blocks[12 * 4 + 11] = 3;                         /* block 4: no lid, field */
     cv_base[10 * 256 + 11] = n;
     cv_colwords[n++] = 3;                               /* height 3, offset 0 */
     cv_colwords[n++] = 1, cv_colwords[n++] = 0, cv_colwords[n++] = 2;
     cv_base[10 * 256 + 12] = n;
     cv_colwords[n++] = 1, cv_colwords[n++] = 1;
+    cv_base[10 * 256 + 13] = n;
+    cv_colwords[n++] = 2, cv_colwords[n++] = 1, cv_colwords[n++] = 3;
+    cv_base[10 * 256 + 14] = n;
+    cv_colwords[n++] = 1, cv_colwords[n++] = 4;
     memset(m, 0, sizeof *m);
-    m->base = cv_base, m->colwords = cv_colwords, m->ncol = n, m->blocks = cv_blocks, m->nblocks = 3;
+    m->base = cv_base, m->colwords = cv_colwords, m->ncol = n, m->blocks = cv_blocks, m->nblocks = 5;
 }
 
 static void test_covered(void)
@@ -426,6 +433,22 @@ static void test_covered(void)
     CHECK(g3s_covered(&m, -3.0f, 10.5f, 1.0f) == 0);   /* off the map */
     CHECK(g3s_covered(&m, 11.5f, 10.5f, NAN) == 0);
     CHECK(g3s_covered(NULL, 11.5f, 10.5f, 1.0f) == 0);
+}
+
+static void test_ground_z(void)
+{
+    v3d_dmap_t m;
+    cover_map(&m);
+    CHECK(g3s_ground_z(&m, 10.5f, 10.5f, 9.0f) == 0.0f);   /* an open column falls to 0 */
+    CHECK(g3s_ground_z(&m, 11.5f, 10.5f, 4.0f) == 3.0f);   /* the lid at level 2, one level down: its top */
+    CHECK(g3s_ground_z(&m, 11.5f, 10.5f, 3.0f) == 3.0f);   /* standing on it */
+    CHECK(g3s_ground_z(&m, 11.5f, 10.5f, 2.5f) == 1.0f);   /* under it: the ground lid */
+    CHECK(g3s_ground_z(&m, 12.5f, 10.5f, 9.0f) == 1.0f);
+    CHECK(NEAR(g3s_ground_z(&m, 13.5f, 10.25f, 9.0f), 1.75, 1e-5));   /* the slope's own height, a quarter from its high edge */
+    CHECK(NEAR(g3s_ground_z(&m, 13.5f, 10.75f, 9.0f), 1.25, 1e-5));
+    CHECK(g3s_ground_z(&m, 14.5f, 10.5f, 9.0f) == 1.0f);   /* a solid block without a lid */
+    CHECK(g3s_ground_z(&m, -3.0f, 10.5f, 9.0f) == 0.0f && g3s_ground_z(NULL, 11.5f, 10.5f, 9.0f) == 0.0f);
+    CHECK(g3s_ground_z(&m, 11.5f, 10.5f, NAN) == 0.0f);
 }
 
 static void test_weather_blend(void)
@@ -784,6 +807,7 @@ int main(int argc, char **argv)
     test_game_light();
     test_weight();
     test_covered();
+    test_ground_z();
     test_weather_blend();
     test_weather_change();
     test_rain_place();

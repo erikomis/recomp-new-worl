@@ -198,6 +198,11 @@ float g3s_signal_pool(const g3s_row_t *r);
  * z, k = z - 1) never covers it. A lid is a lid word whose tile is neither 0 (none) nor 1023 (the dummy), as the map's
  * faces count one. 0 for an open column, a point off the map, a NaN z or no map. */
 int g3s_covered(const v3d_dmap_t *m, float x, float y, float z);
+/* The ground of the column under (x, y) below z: the top of the highest block lying wholly under z (its level k with
+ * k + 1 <= z) that has a lid (as g3s_covered counts one) or a solid ground type (road, pavement or field). A slope
+ * (codes 1-44) gives its own height at (x, y) (v3d_slope, the map's formula); any other block its top, k + 1. 0 for an
+ * open column, a point off the map, a NaN z or no map. At most 8 block lookups, nothing allocated. */
+float g3s_ground_z(const v3d_dmap_t *m, float x, float y, float z);
 /* The blend between two weathers, in game seconds: GTA III's (re3 Weather.cpp, CWeather::Update; Clock.cpp). A change
  * mixes over one game hour (the minutes / 60), and the clock runs 1000 ms a game minute: 60 s of the running game. */
 #define V3D_WEATHER_BLEND_S 60.0f

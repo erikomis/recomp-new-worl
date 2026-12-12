@@ -15,7 +15,6 @@
 #include <string.h>
 #include <time.h>
 #include "gta2_view3d.h"                             /* gta2_view3d_check_word */
-#include "gta2_view3d_map.h"                         /* v3d_ground_z */
 #include "gta2_view3d_peds.h"                        /* V3D_PED_BLOCKS_PER_UNIT: GTA III units to blocks */
 #include "gta2_view3d_rain.h"
 #include "gta2_view3d_shaders.metal.h"               /* k_v3d_rain_src */
@@ -149,12 +148,13 @@ void gta2_view3d_rain_draw(id<MTLRenderCommandEncoder> e, const void *u, size_t 
     float rx = view[0], ry = view[4], rl = hypotf(rx, ry);
     if (!(rl > 1e-3f)) rx = 1.0f, ry = 0.0f, rl = 1.0f;
     rx /= rl, ry /= rl;
-    float top = eye[2] + V3D_RAIN_TOP, fall = top - tgt[2];
+    float top = eye[2] + V3D_RAIN_TOP;
     int n = 0;
 
     /* The drops: even indices RAINDROP (a frame of raindrop1-4 a life), odd ones RAINDROP_SMALL; each life falls from
-     * top to the target's z, at a place the LCG draws for that life. */
-    for (int i = 0; i < ndrops && fall > 0.5f; i++) {
+     * top to its own column's ground (g3s_ground_z: the street, a roof, a bridge), at a place the LCG draws for that
+     * life. */
+    for (int i = 0; i < ndrops; i++) {
         int p = (i & 1) ? P_SMALL : P_DROP;
         const g3s_rain_t *r = &c->rain[p];
         if (r->ntex <= 0 || !(r->life > 0.0f)) continue;
@@ -164,6 +164,8 @@ void gta2_view3d_rain_draw(id<MTLRenderCommandEncoder> e, const void *u, size_t 
         float x = g3s_rain_wrap(g3s_rain_rand(&s), tgt[0], V3D_RAIN_HALF);
         float y = g3s_rain_wrap(g3s_rain_rand(&s), tgt[1], V3D_RAIN_HALF);
         int frame = (int)(g3s_rain_rand(&s) * (float)r->ntex);
+        float fall = top - g3s_ground_z(m, x, y, top);
+        if (!(fall > 0.5f)) continue;                    /* a roof just under the start: no room to fall */
         float z = top - fall * f;
         if (g3s_covered(m, x, y, z)) { g_ck_covered++; continue; }
         float h = r->size * V3D_PED_BLOCKS_PER_UNIT * V3D_RAIN_SCALE;
@@ -172,7 +174,7 @@ void gta2_view3d_rain_draw(id<MTLRenderCommandEncoder> e, const void *u, size_t 
     }
     int nd = n;
 
-    /* The splashes: RAIN_SPLASH's frames played over its life, standing on the ground near the target's z. */
+    /* The splashes: RAIN_SPLASH's frames played over its life, standing on their column's ground, where the drops land. */
     const g3s_rain_t *sp = &c->rain[P_SPLASH];
     for (int j = 0; j < nsplash && sp->ntex > 0 && sp->life > 0.0f; j++) {
         float f, g;
@@ -180,7 +182,8 @@ void gta2_view3d_rain_draw(id<MTLRenderCommandEncoder> e, const void *u, size_t 
         uint32_t s = g3s_rain_seed(V3D_RAIN_SEED ^ 0x5A5A5A5Au, (uint32_t)j, life);
         float x = g3s_rain_wrap(g3s_rain_rand(&s), tgt[0], V3D_RAIN_HALF);
         float y = g3s_rain_wrap(g3s_rain_rand(&s), tgt[1], V3D_RAIN_HALF);
-        if (!m || v3d_ground_z(m, x, y, tgt[2], &g) != 0) continue;   /* no street there (water, a drop, off the map) */
+        g = g3s_ground_z(m, x, y, top);
+        if (!(g > 0.0f)) continue;                       /* an open column, off the map or no map: no ground to splash on */
         if (g3s_covered(m, x, y, g)) { g_ck_covered++; continue; }
         int frame = (int)(f * (float)sp->ntex);
         float h = sp->size * V3D_PED_BLOCKS_PER_UNIT * V3D_RAIN_SCALE;

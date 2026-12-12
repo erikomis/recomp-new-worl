@@ -6,11 +6,12 @@
  * coronas' flush and before the arrows:
  *  - the drops: RAINDROP's frames (raindrop1-4) and RAINDROP_SMALL's (rainsmall), taken in turn, upright quads facing
  *    the camera's right, their half side rain.txt's size in GTA III units, in blocks, times V3D_RAIN_SCALE. They
- *    fall from the eye's z + V3D_RAIN_TOP down to the target's z in their particle's life (rain.txt), inside a box of
+ *    fall from the eye's z + V3D_RAIN_TOP down to their own column's ground (g3s_ground_z: the street, a roof, a
+ *    bridge's deck) in their particle's life (rain.txt), inside a box of
  *    +- V3D_RAIN_HALF blocks around the camera's target, fixed in the world (a drop that leaves the box as the player
  *    walks comes in at its other side);
  *  - the splashes: RAIN_SPLASH's frames (splash1-5) played over its life, upright and facing the camera like GTA III's
- *    particles, standing on the ground (v3d_ground_z) near the target's z in the same box, their half side
+ *    particles, standing on their column's ground (g3s_ground_z, where the drops land) in the same box, their half side
  *    rain.txt's size likewise.
  * Both are additive (ONE, ONE), their colour particle.cfg's grey (V3D_RAIN_*_GREY) times the texture's colour and
  * alpha, times the city's tone (rain receives light, as the smoke does), thinned by the city's fog; depth tested, not

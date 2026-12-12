@@ -655,6 +655,34 @@ int g3s_covered(const v3d_dmap_t *m, float x, float y, float z)
     return 0;
 }
 
+float g3s_ground_z(const v3d_dmap_t *m, float x, float y, float z)
+{
+    int bx, by, k;
+    float fx, fy;
+    if (!m || isnan(x) || isnan(y) || isnan(z) || x < 0.0f || y < 0.0f || x >= 256.0f || y >= 256.0f) return 0.0f;
+    bx = (int)x, by = (int)y, fx = x - (float)bx, fy = y - (float)by;
+    k = z >= 8.0f ? 7 : (int)floorf(z) - 1;              /* the highest level wholly under z */
+    for (; k >= 0; k--) {
+        const uint8_t *b = v3d_block(m, bx, by, k);
+        unsigned t;
+        int code;
+        float lo, hi, u;
+        if (!b) continue;
+        t = ((unsigned)b[8] | (unsigned)b[9] << 8) & 0x3FFu;
+        if ((t == 0 || t == 1023) && !(b[11] & 3)) continue;   /* no lid and not solid ground: air or a bare wall */
+        code = b[11] >> 2;
+        switch (v3d_slope(code, &lo, &hi)) {             /* 0 up (high edge -y), 1 down, 2 left (-x), 3 right */
+        case 0: u = 1.0f - fy; break;
+        case 1: u = fy; break;
+        case 2: u = 1.0f - fx; break;
+        case 3: u = fx; break;
+        default: return (float)(k + 1);
+        }
+        return (float)k + lo + (hi - lo) * u;
+    }
+    return 0.0f;
+}
+
 float g3s_weather_step(float mix, float dt)
 {
     float m = mix + fmaxf(dt, 0.0f) / V3D_WEATHER_BLEND_S;   /* fmaxf(NaN, 0) is 0 */
