@@ -652,3 +652,203 @@ Lamp tiles whose column has no ground at all are never judged today (Task 6 defe
   - The spec's "Estado" gets the 2026-12-12 decision.
   - This plan's Table format gets `heads`.
 - [ ] **Step 10: Commit:** "GTA3 street props for GTA2's 3D view: the tall and hanging lamps, GTA III's heads hung at GTA2's place".
+
+### Task 12: The lamps on solid blocks, GTA III's heads hung under the beams
+
+Added on 2026-12-12 after Task 11's review, Important 1. The owner chose "Embaixo da viga" for the 451 lamp tiles that still draw as 2D cards: wil 58, ste 25 and bil 368. These are lamp-rule lids on blocks that are not floating lids, so `floating_word` refuses them and no placement sees them. 314 of them are bil 576. The GTA III head hangs UNDER the beam or block and lights the street, like GTA III's gantry lights. The painted lamp on the block's top becomes the block's plain top, so no 2D lamp is left. This follows the standing rule "nothing stays 2D in the 3D view". BASE is main after sky Task 6 (6a4f5df, "street lamps, their light on the ground ...") has landed on top of 92baec9. If sky Task 6 is not on main, stop and ask the controller.
+
+**What the 451 are.** Measured with a scratch tool linked to `gta2_props3d.c` on the real maps, the shipped table and the scratch cache (`work/o11/nonfloat-*.txt` lists them):
+
+- **Every one of the 451 lamp lids is flat** (bit 12 of the lid word). The pictures are lamps on transparent texels (`work/o5/cmp_*.png`), the same as the 2153 floating lamp lids.
+- **The blocks under them carry no lid of their own.** The side tiles of these structures almost never have a lid anywhere on their map:
+  - bil 21: 743 of 773 blocks have lid 0, the rest are 576;
+  - bil 577: 714 of 834; bil 843: 877 of 901;
+  - wil 194: 982 of 1006; wil 88: 658 of 668; wil 757: 372 of 381;
+  - ste 97: 440 of 445.
+
+  The exception is bil's side 591: all 274 such blocks have lid 576. Every cell of those beams is a lamp.
+
+The shapes, and what is under each head point:
+
+| Class | wil | ste | bil | The block |
+|---|---|---|---|---|
+| Beam over air | 11 | 0 | 274 | It has drawn sides (or a ground type), and the level under the head's cell is empty, or holds side faces only with no lid and no ground type. bil's 274 are the 591 beams, with a block of air down to the ground. |
+| Open lid | 16 | 0 | 16 | No side and ground type 0, slope code 63 (wil 203 and 737, bil 578). It is a floating lid in all but its code byte. |
+| Open slope | 2 | 22 | 0 | No side, slope code 41-43 (ste 96, a 45° sign panel rising away from its crossbar) or code 2 (wil 750). |
+| Pole top | 9 | 3 | 45 | Every drawn side is one of the rule's `below` tiles (wil 750 on 757, ste 98 on 97, bil 576 and 578 on 577). It is GTA2's pole column's own top block, with more pole under it. |
+| Standing on something | 20 | 0 | 33 | It has drawn sides, and the level under it is ground, or a block with a lid (wil 737 at (65, 198, 4)). Every side is a flat picture, or the reverse of one in a flat pair. |
+| In all | 58 | 25 | 368 | |
+
+**Decisions.**
+- **Which hang, and where (the anchor's height).** Every one of the 451 hangs its heads. A lamp of Task 12 never stands: the owner's choice was the hung head, and the standing fit is not tried. A tile hangs one head, or two on a `heads` line, with no pairing, as Task 11's no-ground lids do. The head's top goes at the block's underside at the head point:
+  - **Beam or block:** the block's bottom, z. This is "Embaixo da viga". It needs room: the level z − 1 in the lamp's cell is air, or a block of ground type 0 with no lid tile (0 or 1023), code 0, 62 or 63; and the head passes `through_face`.
+  - **Open lid, and pole top:** the lid, z + 1. This is Task 11's anchor. The block draws nothing over the head but its lid, or GTA2's pole, which stays.
+  - **Open slope:** the lowest height of the slope's lid over the head's footprint: z + the minimum of `slope_h` at the four corners of the turned head box's xy, clamped to the cell. The whole head then stays under the panel. For ste 96 that is about z + 0.17.
+  - **A beam or block with no room under it** (it stands on the ground, on a block with a lid, or the head would cross a face there) hangs under its own top instead, at z + 1, when the block is see-through: ground type 0, and every drawn side is flat or is the opposite word of a flat side. GTA2 draws such a block as pictures on transparent faces, so a head hung inside it is seen through them, and from above through the hidden lid.
+  - **Kept as a tile, counted and listed:**
+    - `nf_noroom`: no room under the block, and the block is not see-through. The reason given to the owner: "a solid block standing on the ground has no underside and no inside to hang a head in." Expected 0. The 9 opaque-sided blocks (wil 203 at (93, 57, 3), (131, 58, 3), (131, 143–144, 2), (100, 219, 3), and the 4 field blocks at (54–58, 36–42, 3)) all have air under them.
+    - `nf_opaque`: the lamp lid is not flat. An opaque painted top has a real surface under the lamp that this task cannot repaint. Expected 0.
+    - `nf_nomodel`: the model is missing, has no lights or no head triangle. This is the cache's honesty rule.
+    - `nf_full`: the pool is full.
+
+    A non-zero count is listed lamp by lamp and goes to the owner.
+- **The anchor's xy and facing.** These are Task 11's, unchanged:
+  - The head's light (the mean of its model's lights) lands on `at`, or on each `heads` point, through `tile_to_block`.
+  - It is turned by `lamp_turn`: the arm along (at − pole) after the face's flip and rotation, plus the rule's `yaw`.
+  - Every head point of the shipped lines lies inside its own cell.
+  - bil 576 on a beam therefore hangs its two heads under the beam, at the crossbar's points (0.30, 0.79) and (0.70, 0.79) of each cell, facing away from the side the tile's stems come from. A 591 beam of n cells hangs 2n heads.
+- **The lid: the plain top is no lid.** Every one of the 451 lids is flat. Outside its lamp picture it is transparent, and the structures under it have no lid of their own (the side-tile counts above). The block's plain top is therefore the lid with the lamp taken out, which draws nothing. The lid is hidden with `V3D_LID` in the skip bitmap, as Task 11's hung lamps and the standing lamps hide theirs. No tile is substituted, and no map-module hook is added. The block's sides are kept. A Task 12 lamp adds no `below` entry and marks its pole point's column in `pole_left` (Ruling L), as Task 11's do.
+- **Light and shadow.**
+  - **Light:** the road's light below. A Task 12 head's `light` is bits 10-11 of the lid word of the ground under its head point, found by `ground_foot` from the anchor's level down. Road, pavement and field all count, and the result is 0 when there is no ground. This matches the hung traffic heads (Task 10's fix round 2). Task 11's heads keep their tile's level, unchanged.
+  - **Drawing:** it is drawn by the props' rule (`misc[0] = light`, the props shader's `o.shade` with sky Task 5's tone).
+  - **Shadow:** none, as for every lamp and hung head.
+- **The night hook.** Sky Task 6 calls `gta2_view3d_night_prop(g_c.models[g->mi].name, gi[i].r)` for every visible instance in `props_draw`'s loop over the groups, and the hung groups are among them. A hung instance carries the whole model's matrix, so its 2dfx light, its corona and its pool land at the head with no new call. Task 12 keeps that one call, makes no `night_lamp` call, and makes the feeding visible:
+  - Task 11's heads and Task 12's are both `hung` instances.
+  - The 5 s line counts the hung heads handed to the night.
+  - The census counts the hung heads whose light is more than two levels above the ground at its point. `v3d_shadow_mesh` looks only that far down, so those heads light a corona but no pool. That count goes to the sky ledger as a hand-off; it does not change the sky module here.
+- **Task 11's review Minors folded in:**
+  - 1: close captures of a ste 96 pole-column lamp and a wil 750 median lamp, in Step 8.
+  - 3: `through_face` in head mode takes its "past" side from the head's light, not from the model's origin. It can only remove false `keep_wall`s, and Task 11's census stays as it is.
+  - 4: a `heads` line hangs two heads on every hung tile, a no-ground lid's included; one comment line says so.
+  - 5: the plan's Table format drops "/`patch`" from the `heads` text.
+  - 6: `g3o_table_free(&hl_table)` in the test.
+  - 7: the 5 s line says "placed and hung".
+  - 8: the fps criterion for the GPU time is "within the run-to-run spread of the same mode", which Task 11 measured at up to 1 ms. It was 0.1 ms.
+
+  Minor 2 (the 0.026 poke) is accepted as it is.
+
+**Files:**
+- Modify:
+  - `src/macos/gta2_props3d.h` and `src/macos/gta2_props3d.c`: the non-floating pass, the anchors, the road light, the `through_face` side, and the new counts.
+  - `tests/gta2_props3d_test.c`.
+  - `src/macos/gta2_view3d_props.m`: the level line, the map-changed line, and the 5 s line with its night count. Nothing else: Task 12's heads are `hung` instances and draw by Task 11's path.
+  - `config/gta2-gta3-props.txt`: the header's lamp paragraph and the 576/578/96/98/203/737/750/895 comments, with the Task 12 counts.
+  - This plan's Table format (Minor 5), and the spec's "Estado" (the owner's decision of 2026-12-12).
+  - Docs: `docs/macos.md` (the lamps paragraph and limits), `docs/gta2-remaster-audit.md`, `README.md` and `docs/PROGRESS.md`.
+- Not touched: `gta2_view3d_map.{c,h}`, the shaders, `gta2_view3d.m`, `gta2_view3d_night.*`, CMake, and the loose objects' path.
+
+**Interfaces:**
+- Consumes:
+  - `hang_lamp`, `lamp_turn`, `g3o_lamp_hang` (it already takes an explicit `top`), `g3o_head_box` and `tile_to_block`;
+  - `through_face` and `G3O_THROUGH`;
+  - `ground_foot`, `slope_h`, `floating_word`, `has_tile_word` and `hide`;
+  - Ruling L's `pole_left`;
+  - sky Task 6's `gta2_view3d_night_prop` call in `props_draw`.
+- Produces:
+  - **`hang_lamp`** takes an anchor and a light: `static void hang_lamp(p, m, r, md, g, int nocol, int anchor, int light)`.
+    - `anchor`: `HANG_LID` (z + 1, Task 11's), `HANG_UNDER` (z), or `HANG_SLOPE` (the footprint's lowest slope height).
+    - `light`: −1 for the tile's own bits 10-11, as Task 11's heads take it, or a level 0..3.
+    - Task 11's callers pass `HANG_LID, -1`, and their results are unchanged.
+  - **`static int nf_lamp(p, m, r, c, x, y, z)`** is called from `g3o_place_map` for a block whose lid has a lamp rule and that `floating_word` refuses. It runs:
+    1. the opaque test;
+    2. the model;
+    3. the class;
+    4. under, then the lid fallback;
+    5. the counts.
+  - **`g3o_place_t` gains** `nf`, `nf_under`, `nf_top`, `nf_heads`, `nf_noroom`, `nf_opaque`, `nf_nomodel`, `nf_full`, and `nf_deep` (the hung heads, Task 11's and Task 12's, whose light is more than 2 levels above the ground at its point; the census and the log only).
+    - The identity: nf = nf_under + nf_top + nf_noroom + nf_opaque + nf_nomodel + nf_full.
+    - n = placed + hung_heads + nf_heads.
+    - The Task 11 counts and their identity are unchanged: Task 12's lamps never touch them.
+  - **`g3o_inst_t.hung`** is 1 for Task 12's heads too. Their `light` is the road's.
+  - **The level line** keeps Task 11's text and adds, before the parenthesis: "; lamp tiles not floating %u: hung under their block %u, under their top %u (%u heads); kept: no room %u, opaque lid %u, no model %u, pool full %u; heads too high for a light pool %u".
+  - **The map-changed line** gives the heads as `hung_heads + nf_heads`.
+  - **The 5 s line:** "%.1f GTA III props drawn (%.1f of them hung lamp heads, handed to the night's lamps) of %u placed and hung".
+
+- [ ] **Step 1: Write the failing tests.** They use hand-made maps and in-memory caches, with Task 11's `headlamp` model: its light at (2, 0, 5), its head top 0.3 unit (0.05664 block) above its light, S = 0.1888. Each lamp lid word has the flat bit and bits 10-11 = 1. The pavement lid under it has bits 10-11 = 2. The line is `tile <st> <t> one headlamp lamp at 0.5 0.79 pole 0.5 1.5 below <pole tile>`, rotation 0, so θ = −π/2.
+  - `test_nf_beam`:
+    - Map: a block at z 3 with a flat T side and its reverse B (a beam), and a headlamp lid. Level 2 is empty, and level 1 is pavement.
+    - Expect:
+      - `nf` 1, `nf_under` 1, `nf_heads` 1, `placed` 0, `hung` 0 and `n` 1;
+      - the instance has `hung` 1 and `light` 2;
+      - its light lands on `tile_point_world`'s point within 1e-4;
+      - its head top's z is 3.0000 and its light's z is 2.94336;
+      - exactly one skip bit is set, the lid. The two sides are drawn.
+  - `test_nf_beam_two_heads`: the same with `heads 0.30 0.79 0.70 0.79` gives 2 instances, each light on its point, `nf_heads` 2, one lid skipped.
+  - `test_nf_open`: a code 63 block with no sides, over pavement 1 below. It gives `nf_top` 1, top 4.0000 for z 3, and `placed` 0, although Task 4's standing fit would accept this place.
+  - `test_nf_slope`:
+    - A code 41 block (`v3d_slope`: up, lo 0, hi 1) at z 4, no sides, with 3 empty levels under it.
+    - The head's footprint in y runs from 0.79 − 0.03776 to 0.79 + 0.03776.
+    - Expect `nf_top` 1, a head top at 4.17224 and a light at 4.11560 within 1e-4.
+    - Every head vertex lies at or under the slope's lid at its xy, within 1e-4.
+    - The slope's lid is the one skipped face.
+  - `test_nf_poletop`: a block whose two flat sides are the line's `below` tile, with the same pole block under it.
+    - It gives `nf_top` 1 and top z + 1.
+    - The pole's sides, here and below, are all drawn.
+    - `pole_left` is set at the pole point's column.
+  - `test_nf_fallback`: the beam of `test_nf_beam` standing directly on pavement at level 2. It gives `nf_under` 0, `nf_top` 1, top z + 1, and light 2 (the pavement under it).
+  - `test_nf_noroom`: the same block with opaque sides (no flat bit) on pavement. It gives `nf_noroom` 1, with no skip and no instance.
+  - `test_nf_opaque`: the beam with a lid word without the flat bit. It gives `nf_opaque` 1, with no skip.
+  - `test_nf_keep`:
+    - a missing model gives `nf_nomodel` 1;
+    - `testlamp`, which has no head, gives `nf_nomodel` 1;
+    - a pool of 1 already holding one instance gives `nf_full` 1.
+
+    No skip in any of them.
+  - `test_through_head_side` (Minor 3):
+    - A hung head whose model origin lies across a wall face from its head, with the head clear of the face by 0.1 block, is not refused.
+    - On BASE it is `keep_wall` 1: RED.
+    - Every existing `test_place_through` and `test_place_hang_*` case still passes as it is.
+  - `test_nf_floating_same`: Task 11's `test_place_hang_reasons` map plus one beam lamp. The floating lamps' instances are `memcmp`-equal, and every Task 11 count is equal. The skip bitmaps differ in exactly the beam's lid. Both identities hold.
+  - `test_real_props_table`: unchanged. Free `hl_table` (Minor 6).
+- [ ] **Step 2: Build and run** `ctest -R gta2_props3d` through `slot.sh`.
+  - Expected: FAIL, with `nf_*` undeclared.
+  - From this tree's game target, which still draws as BASE does, take Step 8's "before" captures and the `--props3d tiles` reference at the bil beam, with Task 11's setup (`work/o11/`).
+- [ ] **Step 3: Implement the pure C.**
+  - `hang_lamp`'s anchor and light.
+  - `nf_lamp` and its call in `g3o_place_map`'s `w < 0` branch, for blocks with a lamp-rule lid.
+  - The head-mode side in `tri_through`/`through_face`: the reference point is the head's light in world.
+  - The counts and their reset.
+  - No allocation outside `g3o_place_init`.
+
+  Expected: Step 1 passes, and ASan and UBSan are clean.
+- [ ] **Step 4: The props pass**, in `gta2_view3d_props.m`:
+  - the three log lines, as in Interfaces;
+  - a counter at sky Task 6's `night_prop` call for the hung instances, feeding the 5 s line.
+
+  Nothing else changes in drawing.
+- [ ] **Step 5: The table's comments.**
+  - The header's lamp paragraph: a lamp tile on a solid block hangs its head under the block, or under its top when nothing is under it, its flat lid hidden.
+  - Per line: the Task 12 counts.
+- [ ] **Step 6: Census on the real maps.** Use a scratch tool linked to `gta2_props3d.c`, which is not committed.
+  - Expected, as measured for this plan:
+
+    | City | nf | under | top | heads | kept |
+    |---|---|---|---|---|---|
+    | wil | 58 | 11 | 47 | 58 | 0 |
+    | ste | 25 | 0 | 25 | 47 | 0 |
+    | bil | 368 | 274 | 94 | 682 | 0 |
+
+    - ste's heads: 2 × 22 for ste 96, plus 3.
+    - bil's heads: 2 × 274 under, 2 × 40 for 576 under its top, 53 for 578 and 1 for 895.
+  - Task 11's figures are unchanged:
+    - `placed`: wil 775, ste 366, bil 182;
+    - `hung`: wil 210, ste 434, bil 334;
+    - `hung_heads`: wil 210, ste 851, bil 542;
+    - `keep_*` and `full`: 0.
+  - Also report `nf_deep` by city, and list every Task 12 head with its place, class, top and light.
+  - A `through_face` refusal may move a beam lamp to its top or keep it. Any count off the table is listed and goes to the owner; stop if any tile is kept.
+- [ ] **Step 7: The full build gate**, through `slot.sh`. Expected: every target builds, `gta1` included, and the full `ctest --test-dir build-macos` passes.
+- [ ] **Step 8: One game check**, with Task 11's setup, `GTA_AUDIO_MUTE=1` and the slot. "Before" comes from Step 2 and "after" from this build, at the same frame of the same route, from the street camera and from above. Captures go to `work/o12/`.
+  - **The places:**
+    - the bil 591 beams with 576 at (23–25, 32, 4), and a second beam from the census list;
+    - a bil 576 under its top, at (125, 3, 2);
+    - a ste 96 sign panel, at (59, 23, 5);
+    - a wil 750 pole top, at (56, 18, 5);
+    - Task 11's Minor 1: a ste 96 pole-column lamp and a wil 750 median lamp, close.
+  - **Checked by eye:**
+    - before, the flat card; after, GTA III's heads under the beam (two per cell), with no card and the beam's sides kept;
+    - no head inside a wall, deck or the ground;
+    - heads face as the tile's arm does;
+    - GTA2's pole flats are kept.
+  - **Also in the same run:**
+    - **The placement lines:** they match Step 6.
+    - **`--props3d tiles`:** at the bil beam it is pixel-identical to Step 2's reference in the lamps' region.
+    - **The night:** with the sky plan's night setup, one capture at the bil beam with coronas at the heads and pools on the road under them, and the 5 s line's hung count above 0.
+    - **fps:** bil at 1080p with `--fps 120`, `gta3` against `tiles`, two alternating runs (`work/o10/fps-fix1/`'s method). Expected: the means within about 2 fps, and the GPU time within each mode's run-to-run spread.
+    - **One `leaks` reading** at the end of the bil run: the same count as Task 11's (418–419 blocks).
+  - No replay: nothing reads or writes guest memory. The reviewer checks the diff for any guest access.
+- [ ] **Step 9: Docs.**
+  - macos.md, the audit, README and PROGRESS: the lamps on solid blocks hang GTA III's heads under the beam, or under their top, with the counts by city, the fps rows and the night capture. The "451 still 2D" limit is removed. Add the `nf_deep` limit (no pool for the highest heads) as the sky's.
+  - The spec's "Estado" gets the decision. The Table format gets Minor 5.
+  - The controller writes the `nf_deep` hand-off into the sky ledger.
+- [ ] **Step 10: Commit:** "GTA3 street props for GTA2's 3D view: the lamps on solid blocks, GTA III's heads hung under the beams".
