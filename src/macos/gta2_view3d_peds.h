@@ -39,7 +39,7 @@
  * dropped: a body lies at GTA2's place, at the height of the clip's root
  * (decision 10). Dead is ped+0x278 == 9 with hp 0, not the state. A ped that
  * lay plays Getup or Getup_front before it walks again (GTA2 has no get-up
- * state). Every other state (11, 17, 6, 7 or 9 off a car, outside 0..21)
+ * state). Every other state (11, 17, 18, 6, 7 or 9 off a car, outside 0..21)
  * holds the last 3D pose (decision 2), or with none keeps the sprite; both
  * are counted by state. 3 and 4 keep their sprites until Part C (combat).
  *
@@ -66,7 +66,7 @@
  * Out (other branches of gta2_view3d_peds_draw): 3 (never seen) and 4 (frames 0x73..0x82: aiming and shooting,
  * upright but an attack: GTA III's idle would be the wrong pose), the sprite until Part C; 6 (getting into a car), 7,
  * 8 and 9 (thrown, getting out): Part A's; 8, 10, 12..16 (falling, lying 0x48) and 19..21 (dead, 0x9B..0x9D): Part
- * B's; 11, 17 and a state outside 0..21: the last 3D pose; 18: Part A notes it, the sprite. */
+ * B's; 11, 17, 18 (noted by Part A first) and a state outside 0..21: the last 3D pose. */
 #define V3D_PED_STATES 22
 static inline int v3d_ped_gate(int state) {
     static const uint8_t gate[V3D_PED_STATES] = { 1, 1, 1, 0, 0, 1 };

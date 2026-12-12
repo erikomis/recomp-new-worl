@@ -848,7 +848,7 @@ int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p) {
      * combat, not yet drawn), since "anything else" holds the last pose. A part that takes a state lifts it here too. */
     if (st == 3 || st == 4) { count_state(st); return 0; }
     if (!st18 && (p->flags & 0x02000000u)) { g_n_hidden++; return 0; }   /* hidden: as sub_004BE060 tests it (0x004BE30B) */
-    if (!st18 && !door && p->in_car) { g_n_car++; return 0; }
+    if (!st18 && !door && p->in_car) { g_n_car++; return 0; }   /* 18 takes both tests after Part A's note, below */
     const char *name = NULL;
     int mi = pick_model(e.device, p->remap, p->set, p->is_player, p->ped, &name);
     if (mi < 0) {
@@ -863,12 +863,19 @@ int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p) {
     /* 1. the car states (Part A) */
     if (door) return draw_door(e, p, mi, s);
     if (st8 && ((s->user[0] & (U_SEATED | U_ST18 | U_JACKED)) || !s->act_have)) return draw_jacked(e, p, mi, s);
-    if (st18) { s->user[0] = U_ST18; count_state(st); return 0; }   /* noted for the jack that follows; still the sprite */
+    if (st18) {                                      /* Ruling B4: an unnamed state, the last 3D pose (decision 2) */
+        int r = 0;
+        if (p->flags & 0x02000000u) g_n_hidden++;    /* the game does not show it: neither do we */
+        else if (p->in_car) g_n_car++;
+        else r = draw_held(e, p, mi, s, g_n_held);  /* held by state, or the sprite counted no pose */
+        s->user[0] = U_ST18;                         /* Part A's note for the jack that follows, whatever was drawn */
+        return r;
+    }
     /* 2. the falls (Part B); its unnamed states (11, 17, outside 0..21) hold below */
     int same;
     g3pf_mem_t mem = fall_mem(&g_pm[mi], s, &same);
-    g3pf_in_t in = { st, p->frame, p->ticks, p->per, p->flags, p->psub, same ? mem.role : -1, same && mem.done, !s->act_have };
-    if (g3pf_lying(st) && (s->user[0] & U_JACKED)) in.prev_role = G3PF_KNOCK, in.prev_done = 1;   /* Ruling B1 */
+    g3pf_in_t in = { st, p->frame, p->ticks, p->per, p->flags, p->psub, -1, 0, !s->act_have };
+    g3pf_in_prev(&in, &mem, same, (s->user[0] & U_JACKED) != 0);   /* with Ruling B1 */
     g3pf_out_t out;
     if (g3pf_action(&in, &out) == G3PF_DRAW) return draw_fall(e, p, mi, s, &out);
     /* 3. the combat (Part C) goes here */

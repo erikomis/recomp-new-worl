@@ -154,3 +154,12 @@ int g3pf_getup_next(const g3pf_mem_t *mem, int same, float age)
     if (mem->role == G3PF_GETUP || mem->role == G3PF_GETUP_FRONT) return age < G3PF_GETUP_S ? G3PF_UP_GOING : G3PF_UP_NONE;
     return mem->lay ? G3PF_UP_START : G3PF_UP_NONE;
 }
+
+void g3pf_in_prev(g3pf_in_t *in, const g3pf_mem_t *mem, int same, int jacked)
+{
+    if (!in) return;
+    int on_ground = mem && same && mem->lay;        /* a get-up or the cowering ended upright: nothing to lie at */
+    in->prev_role = on_ground ? mem->role : -1;
+    in->prev_done = on_ground && mem->done;
+    if (jacked && g3pf_lying(in->st)) in->prev_role = G3PF_KNOCK, in->prev_done = 1;
+}

@@ -92,4 +92,10 @@ g3pf_mem_t g3pf_mem_after(int st, const g3pf_out_t *out, int facing);
 enum { G3PF_UP_NONE = 0, G3PF_UP_START = 1, G3PF_UP_GOING = 2 };
 int g3pf_getup_next(const g3pf_mem_t *mem, int same, float age);
 
+/* in's prev_role and prev_done from the memory mem (same: as g3pf_getup_next's): the role only while the slot's last
+ * action is its clip and the ped ended it on the ground (mem->lay): a lying state that follows an upright end (a get-up
+ * just played, the cowering) falls from the ped's ticks, never holds that standing end. jacked: Part A's car_jackedLHS was the last thing drawn; in a lying state that counts as KNOCK
+ * ended (Ruling B1). */
+void g3pf_in_prev(g3pf_in_t *in, const g3pf_mem_t *mem, int same, int jacked);
+
 #endif

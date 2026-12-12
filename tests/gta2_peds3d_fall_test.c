@@ -268,6 +268,63 @@ static void test_getup_next(void)
     CHECK(g3pf_getup_next(NULL, 1, 0.0f) == G3PF_UP_NONE);
 }
 
+/* The memory carried from one frame into the next one's g3pf_action, as the drawing does it. */
+static int next_action(const g3pf_mem_t *mem, int same, int jacked, int st, int tk, g3pf_out_t *out)
+{
+    g3pf_in_t in;
+    memset(&in, 0, sizeof in);
+    in.st = st, in.tk = tk, in.psub = 15, in.prev_role = 99, in.prev_done = 99;
+    g3pf_in_prev(&in, mem, same, jacked);
+    return g3pf_action(&in, out);
+}
+
+static void test_in_prev(void)
+{
+    static const int lying[] = { 10, 13, 14, 19, 20, 21 }, def[] = { G3PF_KNOCK, G3PF_FWD, G3PF_BACK, G3PF_FWD, G3PF_BACK, G3PF_FWD };
+    g3pf_out_t o, out;
+    g3pf_mem_t m;
+    size_t i;
+    /* a fall that ended on the ground: its end, held in the lying state that follows */
+    o.role = G3PF_FWD, o.phase = 1.0f, o.mode = G3P_HOLD;
+    m = g3pf_mem_after(15, &o, -1);
+    CHECK(next_action(&m, 1, 0, 13, 20, &out) == G3PF_DRAW && out.role == G3PF_FWD && NEAR(out.phase, 1.0f));
+    CHECK(next_action(&m, 0, 0, 13, 3, &out) == G3PF_DRAW && out.role == G3PF_FWD && NEAR(out.phase, 0.27273f));
+    /* a get-up that just ended (its last frame is done, upright), then knocked down or killed at once (or after held
+     * frames, which keep the memory): the state's own fall from the ped's ticks, never the get-up's standing end */
+    o.role = G3PF_GETUP, o.phase = 1.0f, o.mode = G3P_HOLD;
+    m = g3pf_mem_after(0, &o, 0);
+    CHECK(m.done == 1 && m.lay == 0);
+    for (i = 0; i < sizeof lying / sizeof lying[0]; i++) {
+        int r = next_action(&m, 1, 0, lying[i], 3, &out);
+        if (r != G3PF_DRAW || out.role != def[i] || !NEAR(out.phase, 0.27273f)) {
+            printf("FAIL after a get-up, st %d: got %d role %d phase %f\n", lying[i], r, out.role, out.phase);
+            failures++;
+        }
+    }
+    o.role = G3PF_GETUP_FRONT;
+    m = g3pf_mem_after(2, &o, 0);
+    CHECK(next_action(&m, 1, 0, 19, 3, &out) == G3PF_DRAW && out.role == G3PF_FWD);
+    /* the burning cowering, held at its end, is upright too */
+    o.role = G3PF_COWER;
+    m = g3pf_mem_after(12, &o, 0);
+    CHECK(next_action(&m, 1, 0, 20, 3, &out) == G3PF_DRAW && out.role == G3PF_BACK);
+    /* Ruling B1: the jacked driver lies as if KNOCK had ended, whatever the memory */
+    m = g3pf_mem_unpack(0);
+    CHECK(next_action(&m, 0, 1, 10, 0, &out) == G3PF_DRAW && out.role == G3PF_KNOCK && NEAR(out.phase, 1.0f));
+    m = g3pf_mem_after(0, &o, 0);
+    CHECK(next_action(&m, 1, 1, 21, 0, &out) == G3PF_DRAW && out.role == G3PF_KNOCK && NEAR(out.phase, 1.0f));
+    CHECK(next_action(&m, 1, 1, 15, 0, &out) == G3PF_DRAW && out.role == G3PF_FWD);   /* B1 is for the lying only */
+    /* no memory, or none passed */
+    {
+        g3pf_in_t in;
+        memset(&in, 0, sizeof in);
+        in.st = 10, in.prev_role = 5, in.prev_done = 1;
+        g3pf_in_prev(&in, NULL, 1, 0);
+        CHECK(in.prev_role == -1 && in.prev_done == 0);
+        g3pf_in_prev(NULL, &m, 1, 0);
+    }
+}
+
 /* ---- the real cache (optional) ---- */
 
 static const g3p_anim_t *find(const g3p_cache_t *c, const char *name) { return g3p_anim(c, name); }
@@ -321,6 +378,7 @@ int main(int argc, char **argv)
     test_lying();
     test_mem();
     test_getup_next();
+    test_in_prev();
     if (argc > 1) test_real_fall_roles(argv[1]);
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_peds3d_fall: ok\n");
