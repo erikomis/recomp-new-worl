@@ -4543,7 +4543,7 @@ dono, só lida. Evidência local em `work/o10/` (não versionada).
 - *Postes atravessando o que o mapa desenha.* Em bil, os três
   `doublestreetlght1` em (75,66; 121,5 a 123,5) ficavam de pé no piso de baixo
   da viga treliçada da ferrovia, dentro dela, com os braços saindo pela
-  treliça (0,12 a 0,23 bloco). O mesmo em mais oito de bil (dentro da outra
+  treliça (0,124 bloco, a profundidade que o censo mede nos 11 de bil). O mesmo em mais oito de bil (dentro da outra
   viga em (112,66; 211,5 a 213,5), quatro em (230 a 235; 3,34), um em
   (13,5; 83,66)), dois de wil em (83,49 e 108,49; 60,17) e um de ste em
   (10,5; 40,66) com o braço por um lado desenhado, e um de wil e três de ste
@@ -4575,6 +4575,7 @@ dono, só lida. Evidência local em `work/o10/` (não versionada).
   agulhas escondidas com a árvore; ficam com a árvore recusada; um bloco comum
   sobre a copa fica). Os dois falharam antes da correção (RED) e passam
   depois.
+
 **Colocação** (a linha `[3d] props:` no início de cada fase, igual em todas
 as execuções, 3,0 a 3,8 ms):
 
@@ -4605,44 +4606,87 @@ baixo):
   parque de bil são um prédio do GTA 2, não árvores.
 - Semáforo (ste): `trafficlight1` encaixado no cruzamento, a lâmpada vermelha
   acesa na lente de cima; a linha de 5 s conta 2,0 a 4,5 lâmpadas acesas por
-  quadro, nenhuma recusada em ste e wil. Em bil, 6 dos 10 vistos ficam com a
-  carta do GTA 2 (recusa "reach"): pendem no meio da avenida de seis faixas
+  quadro, nenhuma recusada em ste e wil. Em bil, 6 dos 10 vistos não têm
+  poste ao alcance (recusa "reach"): pendem no meio da avenida de seis faixas
   sob a ferrovia (y 118 a 124) e em (80; 117), a 3 blocos da calçada, além do
-  braço do `trafficlight1` mais um bloco (2,27). A sombra do semáforo (a
+  braço do `trafficlight1` mais um bloco (2,27). Eram a carta do GTA 2; pela
+  decisão do dono ("3D pendurado") são agora as cabeças do GTA III penduradas
+  no meio da carta, sem poste (veja abaixo). A sombra do semáforo (a
   caixa de poste e braço) aparece só como uma faixa fina na rua sob o braço, à
   distância e na neblina.
 - Objetos soltos: 5 a 11 modelos do GTA III por quadro nas rotas, 3 a 7 deles
   coletáveis girando, 0 a 1,5 decalques.
-- Os coletáveis são pequenos: no tamanho do GTA III uma pistola ou uma uzi
-  mede uns 0,1 bloco, o `package1` do token 0,2 e o `bonus` (o logo do GTA
-  III) 0,3; a 4 blocos da câmera são poucos pixels. Armas e mina não têm
-  prelight no disco e saem quase pretas (desenho fora do jogo a 512 pixels por
-  bloco). Nas rotas tentadas os coletáveis que o log desenhou estavam atrás de
-  paredes ou do jogador: nenhum foi capturado de perto, nem o token (o `bonus`
-  só comparado fora do jogo, a tabela não mudou), nem o tipo 2 (o frade, como
-  decalque: o único visto fica num telhado de wil atrás da placa da igreja).
+- Os coletáveis eram pequenos e escuros: no tamanho do GTA III uma pistola
+  ou uma uzi mede uns 0,1 bloco, o `package1` do token 0,2 e o `bonus` 0,3, e
+  armas e mina não têm prelight no disco (desenho fora do jogo a 512 pixels
+  por bloco). Corrigido pela decisão do dono (abaixo). O token não foi
+  capturado de perto (o `bonus` só comparado fora do jogo, a tabela não
+  mudou), nem o tipo 2 (o frade, como decalque: o único visto fica num
+  telhado de wil atrás da placa da igreja).
 - O tipo 149 (quadro 0), visto em ste e bil, anda com o trânsito (um parou
   antes de um sinal vermelho): vai com um carro. Não identificado; desenhado
   como a própria carta deitada (decalque).
+
+**Rodada de correção 1 (12 de dezembro de 2026): as decisões do dono e a rota dos cones.**
+- *Coletáveis "maior e claro".* Cada coletável (linha `spin`) é escalado por
+  igual para que o lado maior do modelo, visto de cima, meça o lado maior da
+  imagem do GTA 2 que ele substitui, como desenhada (a parte opaca:
+  `g3o_spin_scale`), e tem uma luz fixa própria (`G3O_PICKUP_LIGHT`, 1,0) no
+  lugar do prelight e da luz da tampa (`g3o_object_lit`); os outros objetos
+  não mudam. O giro continua. No parque de ste uma arma ao lado de uma pessoa
+  caída passou de uns poucos pixels escuros a uma arma cinza da largura da
+  carta da pessoa; um disco de bônus atrás de uma copa ficou do tamanho do
+  GTA 2 (`work/o10/owner/pickup-weapon-00100-*`, `crown-order-00180-*`). A
+  mina que um carro solta (tipo 10, `whole`) não é coletável e fica como
+  antes, escura.
+- *Semáforos "3D pendurado".* Onde a regra do alcance deixava a carta (os 6
+  de bil), as duas cabeças do `trafficlight1` pendem no meio da carta do GTA
+  2, com a mesma direção e as mesmas lâmpadas acesas, sem poste, braço nem
+  sombra (`g3o_signal_hang`; as cabeças são os triângulos dentro da caixa das
+  luzes crescida 0,6 unidade, `g3o_head_tris`: 399 dos 657 índices). Na rota
+  da viga de bil: 3 a 4 cabeças penduradas por quadro, nenhum semáforo
+  recusado, lâmpadas de cima, do meio e de baixo acesas
+  (`bil-signal-00990-*`). Os outros semáforos seguem a regra de antes.
+- *Sombras antes das folhas.* Os materiais transparentes dos objetos (as
+  folhas) agora são desenhados depois das sombras e das pessoas: uma sombra
+  atrás de uma copa não escurece as folhas, e as pessoas atrás de uma copa na
+  frente da câmera não aparecem mais por cima dela (`crown-order-00180-*`).
+- *A rota dos cones de ste* (a do Task 9, `work/o10/conerp.sh`): o jogador
+  derruba um cone no tick 1490 (tipo 3 a 155, deitado, 53 a partir do 1506).
+  Replay da rota inteira, 3D desligada contra 3D ligada com os objetos do GTA
+  III e com ladrilhos, "3D objects" e a vista 3D trocados duas vezes e de novo
+  depois da derrubada: 2745 e 2797 ticks em comum, 0 diferem. As capturas
+  acharam um defeito: o cone derrubado desliza para a rampa da ponte em
+  (50,3; 146,7), onde o GTA 2 mantém o z em 2,000 e a rampa está a 2,35, e o
+  cone deitado ficava enterrado. O pé de um objeto solto agora sobe até o
+  chão sob ele quando este é mais alto (`g3o_object_floor`,
+  `test_object_floor`, que falhou antes e passa depois;
+  `cone-knocked-01504-*`, `cone-lying-01520-x2.png`).
+- Testes novos: `test_spin_scale`, `test_pickup_light`, `test_signal_hang`,
+  `test_head_tris` e `test_object_floor`, todos vistos falhando antes (RED);
+  a bateria passa 48 de 48. Ritmo depois da rodada, bil a 1080p, duas
+  execuções alternadas: `gta3` 119,8 e 110,3, `tiles` 110,5 e 113,4 quadros
+  por segundo, GPU 1,29 e 1,36 contra 1,43 e 1,45 ms por flip: sem mudança.
 
 **A lógica não muda:** `tools/compare_gta2_replay.py`, 3D desligada contra 3D ligada com F9
 seis vezes e "3D objects" trocado duas vezes em jogo (`host-props3d`), para
 `props3d=gta3` e `tiles` (carros, pessoas e fogo do GTA III em todas): a
 caminhada 1037 e 986 ticks em comum, a direção 1483 e 1483, 0 diferem nas
-quatro.
+quatro. A caminhada com `tiles` parou nos 986 pelo vigia de 55 s da
+ferramenta (as outras chegaram a 1037); a comparação vale nos ticks em comum.
 
 **Ritmo.** `--fps 120`, quadros por segundo, média (menor janela de 5 s), carros,
 pessoas e fogo do GTA III nas duas colunas, `props3d=gta3` contra `tiles`; três
 execuções alternadas, a primeira janela fora (`work/o10/fps.sh`):
 
-| City | Res | gta3, runs 1 / 2 / 3 | tiles, runs 1 / 2 / 3 | GPU ms a flip, means |
+| Cidade | Res. | gta3, execuções 1 / 2 / 3 | tiles, execuções 1 / 2 / 3 | ms de GPU por flip, médias |
 |---|---|---|---|---|
-| wil drive | 1080p | 103.3 (94.8) / 110.2 (98.4) / 105.3 (93.0) | 101.1 (93.8) / 107.6 (95.6) / 107.1 (95.0) | 1.24 / 1.23 |
-| wil drive | 4K | 113.2 (104.0) / 113.0 (103.6) / 113.2 (105.0) | 110.8 (105.4) / 113.4 (105.4) / 113.2 (104.8) | 3.02 / 3.07 |
-| ste | 1080p | 112.3 (96.0) / 116.6 (107.4) / 116.0 (107.2) | 116.5 (107.6) / 113.1 (105.8) / 112.4 (106.4) | 1.60 / 1.58 |
-| ste | 4K | 115.0 (105.2) / 118.6 (117.0) / 115.4 (106.6) | 118.2 (116.8) / 118.4 (117.8) / 111.2 (88.6) | 2.28 / 2.22 |
-| bil | 1080p | 119.6 (119.6) / 113.5 (109.8) / 110.4 (107.2) | 109.8 (101.0) / 110.7 (98.4) / 116.7 (107.4) | 1.40 / 1.42 |
-| bil | 4K | 118.3 (117.2) / 118.2 (117.6) / 115.4 (111.2) | 118.5 (117.8) / 118.8 (118.4) / 114.2 (101.4) | 2.64 / 2.62 |
+| wil, direção | 1080p | 103,3 (94,8) / 110,2 (98,4) / 105,3 (93,0) | 101,1 (93,8) / 107,6 (95,6) / 107,1 (95,0) | 1,24 / 1,23 |
+| wil, direção | 4K | 113,2 (104,0) / 113,0 (103,6) / 113,2 (105,0) | 110,8 (105,4) / 113,4 (105,4) / 113,2 (104,8) | 3,02 / 3,07 |
+| ste | 1080p | 112,3 (96,0) / 116,6 (107,4) / 116,0 (107,2) | 116,5 (107,6) / 113,1 (105,8) / 112,4 (106,4) | 1,60 / 1,58 |
+| ste | 4K | 115,0 (105,2) / 118,6 (117,0) / 115,4 (106,6) | 118,2 (116,8) / 118,4 (117,8) / 111,2 (88,6) | 2,28 / 2,22 |
+| bil | 1080p | 119,6 (119,6) / 113,5 (109,8) / 110,4 (107,2) | 109,8 (101,0) / 110,7 (98,4) / 116,7 (107,4) | 1,40 / 1,42 |
+| bil | 4K | 118,3 (117,2) / 118,2 (117,6) / 115,4 (111,2) | 118,5 (117,8) / 118,8 (118,4) / 114,2 (101,4) | 2,64 / 2,62 |
 
 As médias de cada linha ficam a até 2,1 quadros por segundo, `gta3` acima nas
 seis (0,1 a 2,1), e o tempo de GPU por flip a até 0,06 ms: nenhum custo dos
@@ -4665,6 +4709,8 @@ teclas) e foi refeito.
 iluminam nada; as 25 luzes 2dfx que o conversor lê ficam no cache para o
 trabalho da noite. Os postes altos de ste e bil e os 18 pendurados em viga,
 pórtico ou piso ficam ladrilhos do GTA 2. Os semáforos das avenidas largas de
-bil ficam cartas. Coletáveis no tamanho do GTA III, armas e mina escuras.
+bil são cabeças penduradas sem poste, vistas só de longe. A luz dos
+coletáveis é fixa (não segue a tampa nem a noite); a mina solta (tipo 10)
+continua escura.
 Balas em voo e impactos (tipos 254, 265, 120) ficam com o plano dos tiros.
 Postes e árvores sem sombra; a câmera pode entrar numa copa.

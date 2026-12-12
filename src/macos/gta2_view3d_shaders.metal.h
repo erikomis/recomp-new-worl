@@ -347,6 +347,7 @@ V3D_MSL_FOG
 "    OO o; o.pos = u.vp * float4(w, 1); o.uv = float2(a.uv);\n"
 "    o.pre = float3(a.pre.rgb) / 255.0f;\n"
 "    o.shade = u.tint.rgb * u.lid[min(uint(m.misc.x), 3u)];\n"
+"    if (m.misc.y > 0) { o.pre = float3(m.misc.y); o.shade = float3(1); }   /* a pickup's own light (G3O_PICKUP_LIGHT) */\n"
 "    o.dist = distance(w, u.eye.xyz);\n"
 "    return o;\n"
 "}\n"

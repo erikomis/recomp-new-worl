@@ -660,6 +660,7 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
     out->yaw = r->yaw * 3.14159265358979f / 180.0f;
     out->signal = r->pose == G3O_OBJ_SIGNAL;
     out->spin = r->pose == G3O_OBJ_SPIN;
+    out->scale = 1.0f;
     switch (r->pose) {
     case G3O_OBJ_DAMAGED:
         if (m->damaged >= 0) out->atomic = m->damaged;
@@ -1368,7 +1369,7 @@ const char *g3o_fit_reason(int rc)
 
 void g3o_object_matrix(const g3o_pose_t *p, const float pos[3], float heading, float m[12])
 {
-    const float s = V3D_PED_BLOCKS_PER_UNIT;
+    const float s = V3D_PED_BLOCKS_PER_UNIT * (p->scale > 0 ? p->scale : 1.0f);   /* a pickup's g3o_spin_scale */
     const g3o_model_t *md = p->model;
     float cy = cosf(p->yaw), sy = sinf(p->yaw), ct = cosf(p->tilt), st = sinf(p->tilt), py = -1e30f, pz = md->bbox_min[2];
     float a[12], b[12], t[3] = { pos[0], pos[1], pos[2] };
@@ -1401,25 +1402,58 @@ static int pole_stands(const v3d_dmap_t *map, const float p[2], const float dir[
     return 1;
 }
 
+/* A signal's pole (the mean of its lowest vertices, B) and lights (their mean, L), and the arm from B to L in the world's
+ * xy at turn 0 (lw, blocks): 0 when the model has no lights, no pole or no arm. */
+static int signal_arm(const g3o_model_t *md, const g3o_atomic_t *a, float B[2], float L[3], float lw[2])
+{
+    const float s = V3D_PED_BLOCKS_PER_UNIT;
+    int nb = 0;
+    B[0] = B[1] = L[0] = L[1] = L[2] = 0;
+    if (!md->nlights) return 0;
+    for (uint32_t i = 0; i < a->nverts; i++)            /* the pole: the mean of the lowest vertices */
+        if (a->verts[i].pos[2] <= md->bbox_min[2] + 0.25f) B[0] += a->verts[i].pos[0], B[1] += a->verts[i].pos[1], nb++;
+    if (!nb) return 0;
+    B[0] /= (float)nb, B[1] /= (float)nb;
+    for (uint32_t k = 0; k < md->nlights; k++)
+        for (int j = 0; j < 3; j++) L[j] += md->lights[k].pos[j] / (float)md->nlights;
+    lw[0] = (L[0] - B[0]) * s, lw[1] = -(L[1] - B[1]) * s;   /* the model's arm in the world's xy at turn 0 */
+    return hypotf(lw[0], lw[1]) >= 1e-6f;
+}
+
+/* The head facing the signal's way, placed by m: the mean of the lights on the signal's side of the heads' middle (the
+ * middle itself when none is). */
+static void signal_head(const g3o_model_t *md, const float m[12], float heading, float head[3])
+{
+    float f[2] = { sinf(heading), -cosf(heading) }, H[3] = { 0, 0, 0 }, n = 0;
+    for (uint32_t k = 0; k < md->nlights; k++) {
+        const float *q = md->lights[k].pos;
+        for (int j = 0; j < 3; j++) H[j] += (m[4 * j] * q[0] + m[4 * j + 1] * q[1] + m[4 * j + 2] * q[2] + m[4 * j + 3]) / (float)md->nlights;
+    }
+    head[0] = head[1] = head[2] = 0;
+    for (uint32_t k = 0; k < md->nlights; k++) {        /* the lights on the signal's side of the heads' middle */
+        const float *q = md->lights[k].pos;
+        float w[3] = { m[0] * q[0] + m[1] * q[1] + m[2] * q[2] + m[3], m[4] * q[0] + m[5] * q[1] + m[6] * q[2] + m[7],
+                       m[8] * q[0] + m[9] * q[1] + m[10] * q[2] + m[11] };
+        if ((w[0] - H[0]) * f[0] + (w[1] - H[1]) * f[1] <= 1e-4f) continue;
+        for (int j = 0; j < 3; j++) head[j] += w[j];
+        n++;
+    }
+    if (n > 0) for (int j = 0; j < 3; j++) head[j] /= n;
+    else memcpy(head, H, sizeof H);
+}
+
 int g3o_signal_fit(const v3d_dmap_t *map, const g3o_model_t *md, int atomic, const float pos[3], float heading, float m[12],
                    float head[3])
 {
     const float s = V3D_PED_BLOCKS_PER_UNIT;
     const g3o_atomic_t *a;
-    float f[2] = { sinf(heading), -cosf(heading) }, dr[2] = { -cosf(heading), -sinf(heading) }, B[2] = { 0, 0 }, L[3] = { 0, 0, 0 };
-    float best_e = 2.0f, best_a[2] = { 0, 0 }, P[2], lw[2], bw[2], rb[2], theta, t[3], g, hz, H[2], n = 0, arm;
-    int k, zl = (int)floorf(pos[2]), fx, fy, gl, nb = 0, found = 0;
-    if (!map || !md || atomic < 0 || atomic >= (int)md->natomics || !md->nlights) return R_NOMODEL;
+    float dr[2] = { -cosf(heading), -sinf(heading) }, B[2], L[3];
+    float best_e = 2.0f, best_a[2] = { 0, 0 }, P[2], lw[2], bw[2], rb[2], theta, t[3], g, hz, arm;
+    int k, zl = (int)floorf(pos[2]), fx, fy, gl, found = 0;
+    if (!map || !md || atomic < 0 || atomic >= (int)md->natomics) return R_NOMODEL;
     a = &md->atomics[atomic];
-    for (uint32_t i = 0; i < a->nverts; i++)            /* the pole: the mean of the lowest vertices */
-        if (a->verts[i].pos[2] <= md->bbox_min[2] + 0.25f) B[0] += a->verts[i].pos[0], B[1] += a->verts[i].pos[1], nb++;
-    if (!nb) return R_NOMODEL;
-    B[0] /= (float)nb, B[1] /= (float)nb;
-    for (k = 0; k < (int)md->nlights; k++)
-        for (int j = 0; j < 3; j++) L[j] += md->lights[k].pos[j] / (float)md->nlights;
-    lw[0] = (L[0] - B[0]) * s, lw[1] = -(L[1] - B[1]) * s;   /* the model's arm in the world's xy at turn 0 */
+    if (!signal_arm(md, a, B, L, lw)) return R_NOMODEL;
     arm = hypotf(lw[0], lw[1]);
-    if (arm < 1e-6f) return R_NOMODEL;
     if (zl < 0) zl = 0;
     if (zl > 7) zl = 7;
     /* The arm runs across the signal's facing, either way (ad, the way from the pole to the heads). The heads hang at
@@ -1447,20 +1481,9 @@ int g3o_signal_fit(const v3d_dmap_t *map, const g3o_model_t *md, int atomic, con
     if (ground_foot(map, P[0], P[1], zl, &g, &fx, &fy, &gl) != R_OK) return R_NOGROUND;   /* checked above: cannot be */
     t[0] = P[0] - rb[0], t[1] = P[1] - rb[1], t[2] = g - s * md->bbox_min[2];
     make_matrix(m, theta, s, t);
-    H[0] = m[0] * L[0] + m[1] * L[1] + m[3], H[1] = m[4] * L[0] + m[5] * L[1] + m[7];
     hz = t[2] + s * L[2];
     if (fabsf(hz - pos[2]) > 1.0f + EPS) return R_HEIGHT;
-    head[0] = head[1] = head[2] = 0;
-    for (k = 0; k < (int)md->nlights; k++) {            /* the lights on the signal's side of the heads' middle */
-        const float *q = md->lights[k].pos;
-        float w[3] = { m[0] * q[0] + m[1] * q[1] + m[2] * q[2] + m[3], m[4] * q[0] + m[5] * q[1] + m[6] * q[2] + m[7],
-                       m[8] * q[0] + m[9] * q[1] + m[10] * q[2] + m[11] };
-        if ((w[0] - H[0]) * f[0] + (w[1] - H[1]) * f[1] <= 1e-4f) continue;
-        for (int j = 0; j < 3; j++) head[j] += w[j];
-        n++;
-    }
-    if (n > 0) for (k = 0; k < 3; k++) head[k] /= n;
-    else head[0] = H[0], head[1] = H[1], head[2] = hz;
+    signal_head(md, m, heading, head);
     return R_OK;
 }
 
@@ -1504,4 +1527,77 @@ int g3o_signal_lamp(const g3o_model_t *md, const float m[12], float heading, int
     out[4] = r * a[1], out[5] = r * f[1], out[6] = 0, out[7] = tmp[1] + 0.01f * f[1];
     out[8] = 0,        out[9] = 0,        out[10] = r, out[11] = tmp[2];
     return 1;
+}
+
+/* ---- the pickups' size and light, the hung heads (Task 10, fix round 1) ---- */
+
+float g3o_spin_scale(const g3o_model_t *md, float w, float h)
+{
+    float side, img = fmaxf(w, h);
+    if (!md || !(w > 0) || !(h > 0) || !isfinite(img)) return 1.0f;
+    side = fmaxf(md->bbox_max[0] - md->bbox_min[0], md->bbox_max[1] - md->bbox_min[1]) * V3D_PED_BLOCKS_PER_UNIT;
+    if (!(side > 1e-6f)) return 1.0f;
+    return img / side;
+}
+
+g3o_lit_t g3o_object_lit(const g3o_pose_t *p, float ambient)
+{
+    if (p && p->spin) return (g3o_lit_t){ 0.0f, G3O_PICKUP_LIGHT };
+    return (g3o_lit_t){ ambient, 0.0f };
+}
+
+float g3o_lit_value(g3o_lit_t l, float prelight, float shade)
+{
+    return l.self > 0 ? l.self : (prelight + l.ambient) * shade;
+}
+
+int g3o_signal_hang(const g3o_model_t *md, int atomic, const float pos[3], float heading, float m[12], float head[3])
+{
+    const float s = V3D_PED_BLOCKS_PER_UNIT;
+    float dr[2] = { -cosf(heading), -sinf(heading) }, B[2], L[3], lw[2], lr[2], lm[2], theta, t[3];
+    if (!md || atomic < 0 || atomic >= (int)md->natomics || !signal_arm(md, &md->atomics[atomic], B, L, lw)) return R_NOMODEL;
+    theta = atan2f(dr[1], dr[0]) - atan2f(lw[1], lw[0]);   /* turned as the fit turns a tie: the arm toward dr */
+    lm[0] = L[0] * s, lm[1] = -L[1] * s;
+    turn(theta, lm, lr);
+    t[0] = pos[0] - lr[0], t[1] = pos[1] - lr[1], t[2] = pos[2] - s * L[2];   /* the lights' middle on pos */
+    make_matrix(m, theta, s, t);
+    signal_head(md, m, heading, head);
+    return R_OK;
+}
+
+uint32_t g3o_head_tris(const g3o_model_t *md, int atomic, uint32_t *idx, uint32_t cap, uint32_t *sub_first, uint32_t *sub_count)
+{
+    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+    const g3o_atomic_t *a;
+    uint32_t n = 0;
+    if (!md || !idx || atomic < 0 || atomic >= (int)md->natomics || !md->nlights) return 0;
+    a = &md->atomics[atomic];
+    for (uint32_t k = 0; k < md->nlights; k++)
+        for (int j = 0; j < 3; j++) lo[j] = fminf(lo[j], md->lights[k].pos[j]), hi[j] = fmaxf(hi[j], md->lights[k].pos[j]);
+    for (int j = 0; j < 3; j++) lo[j] -= G3O_HEAD_GROW, hi[j] += G3O_HEAD_GROW;
+    for (uint32_t si = 0; si < a->nsub; si++) {
+        const g3c_sub_t *sb = &a->subs[si];
+        if (sub_first) sub_first[si] = n;
+        for (uint32_t i = sb->first; i + 2 < sb->first + sb->count && i + 2 < a->nidx; i += 3) {
+            int in = 1;
+            for (int c = 0; c < 3 && in; c++) {
+                uint32_t vi = a->idx[i + c];
+                if (vi >= a->nverts) { in = 0; break; }
+                for (int j = 0; j < 3; j++) in &= a->verts[vi].pos[j] >= lo[j] && a->verts[vi].pos[j] <= hi[j];
+            }
+            if (!in) continue;
+            if (n + 3 > cap) return 0;
+            idx[n] = a->idx[i], idx[n + 1] = a->idx[i + 1], idx[n + 2] = a->idx[i + 2];
+            n += 3;
+        }
+        if (sub_count) sub_count[si] = n - (sub_first ? sub_first[si] : 0);
+    }
+    return n;
+}
+
+float g3o_object_floor(const v3d_dmap_t *map, const float pos[3])
+{
+    float g;
+    if (map && v3d_ground_z(map, pos[0], pos[1], pos[2], &g) == 0 && g > pos[2]) return g;   /* up to z + 0.5 (v3d_ground_z) */
+    return pos[2];
 }

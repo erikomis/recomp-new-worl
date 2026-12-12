@@ -312,9 +312,9 @@ Not yet, or not checked:
   not drawn, no weapons are held, GTA2's walk plays about 1.9 times fast, and
   SWAT, FBI and army stay sprites. Charring is near black, and fire was tuned
   by eye. **Street objects:** GTA III's lamps light nothing yet, most of ste's
-  and bil's tall lamps stay GTA2 tiles, the traffic lights over bil's widest
-  roads stay GTA2 cards, and the pickups are GTA III's size (small, the
-  weapons dark).
+  and bil's tall lamps stay GTA2 tiles, and the traffic lights over bil's
+  widest roads are GTA III's heads hung with no pole (no pole can reach
+  them).
 
 Details in [docs/PROGRESS.md](docs/PROGRESS.md), [docs/macos.md](docs/macos.md)
 and [the GTA2 audit](docs/gta2-remaster-audit.md) (in Portuguese).

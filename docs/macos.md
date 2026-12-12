@@ -1615,20 +1615,36 @@ phones, the traffic light, the pickups) GTA III models.
     (a code or map object; a particle is never read), by the kind
     `[[spr+8]+0x18]`: the table's `object` lines give the model and its pose
     (standing, damaged, lying, falling, hidden). A knocked cone lies down at
-    once (its fall countdown reads 0 in play). The traffic light's housing
+    once (its fall countdown reads 0 in play). On a ramp an object stands on
+    the ramp's surface: GTA2 keeps its z flat under it (`g3o_object_floor`). The traffic light's housing
     (kind 170) is `trafficlight1` fitted to the crossing, and GTA2's lamp bar
     (kind 255) lights the matching lens of its head (frame 549 red on top,
     551 amber in the middle, 550 green at the bottom), an emissive disc of
-    0.45 the lamp spacing in the frame's colour. Weapons, power-ups, the
-    token (`package1`), the kill-frenzy skull and the briefcase spin (a turn
-    in 2.048 s, bobbing 0.05 block); the car mine lies still; oil, flat
+    0.45 the lamp spacing in the frame's colour. Where no pole can reach
+    (bil's six over the six-lane road under the railway, refused for reach),
+    the two heads alone hang at the middle of GTA2's card, with its heading
+    and its lit lamp, no pole, no arm and no shadow (`g3o_signal_hang`; the
+    heads are the triangles within the lights' box grown by 0.6 model units,
+    `g3o_head_tris`: 399 of `trafficlight1`'s 657 indices). Weapons,
+    power-ups, the token (`package1`), the kill-frenzy skull and the
+    briefcase spin (a turn in 2.048 s, bobbing 0.05 block), each scaled so
+    that its model's longer side across matches the longer side of GTA2's
+    image it replaces as drawn (`g3o_spin_scale`); the car mine lies still; oil, flat
     remains, the bollard, the gang signs and kind 149 are GTA2's own sprite
     laid flat on the ground (a decal). Bullets in flight and their hits
     (kinds 254, 265, 120) are left to the shots work. Every 3D object but a
     decal has GTA III's `shad_ped` blob under it (with "3D effects" on),
     laid on each block's ground, ramps included.
   - Light: the model's prelight with the cars' ambient rule, times the scene
-    tint and the light level of the lid at its foot; no sun term.
+    tint and the light level of the lid at its foot; no sun term. A pickup
+    (a `spin` line) takes a fixed light of its own instead
+    (`G3O_PICKUP_LIGHT`, 1.0: its texture as it is), so that the weapons and
+    the car-mines pickup (217, `mine`), which have no prelight on the disc,
+    are not near black. The mine a car drops (kind 10, `whole`) is not a
+    pickup and keeps the rule above.
+  - Draw order: the props' solid materials after the city's faces; their
+    see-through ones (the trees' leaves) after the blob shadows, so that a
+    shadow behind a crown does not darken its leaves.
 - **Measured** (`work/o10/`, local evidence, not committed: the scripts, logs,
   captures and the owner's folder `work/o10/owner/` with its `INDEX.txt`; the
   props and cars caches converted from the owner's disc into a scratch
@@ -1653,7 +1669,7 @@ phones, the traffic light, the pickups) GTA III models.
   - *Two defects found in the captures and fixed.* (1) Bil's three
     `doublestreetlght1` at (75.66, 121.5-123.5) stood on the lower deck of
     the railway's lattice girder, inside it, their arms out through the
-    lattice by 0.12-0.23 block (`work/o10/png/girder-before-after-tiles-00990.png`:
+    lattice by 0.124 block (the census's depth for all 11 of bil's) (`work/o10/png/girder-before-after-tiles-00990.png`:
     before, after, tiles). The same held for 15 more: the other girder's
     three at (112.66, 211.5-213.5), four at (230-235, 3.34), one at (13.5,
     83.66), two in wil at (83.49 and 108.49, 60.17) and one in ste at (10.5,
@@ -1698,23 +1714,46 @@ phones, the traffic light, the pickups) GTA III models.
     decals; in ste and wil every traffic light is drawn and its lamp lit
     (2.0-4.5 a frame, top #FF7777, middle #FF9955, bottom #AAFF44; the red
     lamp on the top lens in `work/o10/owner/traffic-light-lit-lamp-*.png`).
-    In bil 6 of the 10 housings met are refused for reach and keep GTA2's
-    card: they hang over the middle of the six-lane road under the railway
-    (y 118-124) and at (80, 117), 3 blocks from either pavement, past
-    `trafficlight1`'s arm and a block (2.27).
-  - *Pickups are small.* At GTA III's own size a pistol or an uzi is about
-    0.1 block long, the token's `package1` about 0.2 and `bonus` (GTA III's
-    logo) about 0.3, so 4 blocks from the camera they are a few pixels; the
-    weapons and the mine have no prelight on the disc and draw near black
-    (`work/o10/owner/models-*.png`, offline at 512 pixels a block). On the
-    routes taken the pickups the log drew were behind walls or the player,
-    and none could be captured close.
+    In bil 6 of the 10 housings met are refused for reach: they hang over the
+    middle of the six-lane road under the railway (y 118-124) and at (80,
+    117), 3 blocks from either pavement, past `trafficlight1`'s arm and a
+    block (2.27). They were GTA2's cards; since the owner's ruling they are
+    the GTA III heads hung at the card's middle (3-4 a frame on the girder
+    route, "traffic lights refused: none", lamps lit top, middle and bottom;
+    `work/o10/owner/bil-signal-00990-*.png`: the card, then the yellow head
+    with its three lenses under the girder).
+  - *Pickups, the owner's "maior e claro".* At GTA III's own size a pistol
+    or an uzi is about 0.1 block long, the token's `package1` about 0.2 and
+    `bonus` about 0.3, and the weapons have no prelight on the disc, so they
+    were a few dark pixels (`work/o10/owner/models-*.png`). Scaled to GTA2's
+    image and lit by `G3O_PICKUP_LIGHT`, a weapon beside a lying person in
+    ste's park is now as wide as the person's card and grey, and a power-up
+    disc behind a crown is GTA2's size (`pickup-weapon-00100-*.png`,
+    `crown-order-00180-*.png`, before and after).
+  - *The leaves after the shadows.* With the see-through materials drawn
+    after the blob shadows and the people, a crown in front of the camera
+    now covers the people behind it; before, they (and their blobs) were
+    drawn over its leaves, which write no depth
+    (`crown-order-00180-*.png`).
+  - *The ste cone route* (Task 9's, `city-ste`, `work/o10/conerp.sh`): the
+    player knocks a cone at tick 1490 (kind 3 to 155, lying, 53, from 1506);
+    the replay of the whole route, 3D off against 3D on with the GTA III
+    props and with tiles, "3D objects" and the 3D view each switched twice
+    and again after the knock, 2745 and 2797 ticks in common, 0 differ. The
+    captures found a defect: the knocked cone slides onto the bridge's ramp
+    at (50.3, 146.7), where GTA2 keeps its z at 2.000 and the ramp's surface
+    is 2.35, so the lying cone was drawn buried and not seen. A loose
+    object's foot is now raised to the ground under it where that is higher
+    (`g3o_object_floor`, `test_object_floor`, failed before, passes after;
+    `cone-knocked-01504-*`, `cone-lying-01520-x2.png`).
   - *The logic is untouched:* `tools/compare_gta2_replay.py`, 3D off against 3D on
     with F9 pressed six times and "3D objects" switched twice in play
     (`host-props3d`), for `props3d=gta3` and for `tiles` (cars, people and
     fire GTA III in all runs): the walk (`replay-walk`'s route) 1037 and 986
     ticks in common, the drive (`classic-driving`'s) 1483 and 1483, 0 differ
-    in all four.
+    in all four (the walk with `tiles` was stopped at 986 by the audit tool's
+    55 s watchdog, the others reached 1037; the compare holds over the ticks
+    in common).
   - *The rate.* `--fps 120`, frames a second, mean (lowest 5 s window), cars, people
     and fire GTA III in both columns, `props3d=gta3` against `tiles`; three
     runs each, alternating the order, the first window left out
@@ -1736,7 +1775,11 @@ phones, the traffic light, the pickups) GTA III models.
     its 364 trees, reads as the others. The re-placement on a changed chunk
     (2.5-3.2 ms) never ran: 0 chunk changes in all 36 runs. The machine was
     shared: load average 2.6 to 8.6 at the runs' starts, the slot keeping
-    other builds and game runs out. Not measured idle, at 60 fps or 1440p.
+    other builds and game runs out. Not measured idle, at 60 fps or 1440p. After the
+    fix round (pickups scaled and lit, hung heads, the leaves after the
+    shadows), bil at 1080p, two alternating runs (`work/o10/fps-fix1/`):
+    gta3 119.8 (119.6) / 110.3 (107.2), tiles 110.5 (107.4) / 113.4
+    (106.8), GPU 1.29 / 1.36 against 1.43 / 1.45 ms a flip: no change.
   - *A 30-minute soak* (`work/o10/soak.sh`, `work/o10/soak2/`): wil at 1080p and
     `--fps 120` from a fresh session, walking and short drives by the clock,
     the level changed to bil at 1040 s, "3D objects" off at 600 s and 1500 s
@@ -1756,13 +1799,16 @@ phones, the traffic light, the pickups) GTA III models.
   - ste's and bil's tall lamps stay GTA2 tiles (refused for height: ste 193,
     bil 248; wil 183), and so do the 18 lamps hanging from a girder, gantry
     or deck ("through a wall").
-  - The traffic light: in bil 6 of the 10 met keep GTA2's card (six-lane road,
-    3 blocks from the pavement); its blob shadow is the box of pole and arm,
-    a strip under the arm, not a pole's shadow; checked from a distance only.
-  - The pickups are GTA III's size (0.1-0.3 block) and the weapons and the
-    mine near black; none was captured close in play. The token is
-    `package1`, GTA III's hidden package; GTA III's `bonus` (its logo) was
-    compared offline and the table left as it is.
+  - The traffic light: in bil 6 of the 10 met have no pole within reach and
+    are GTA III's heads hung with no pole, seen from a distance only; a
+    fitted one's blob shadow is the box of pole and arm, a strip under the
+    arm, not a pole's shadow.
+  - The pickups' light is fixed: they take no lid level, tint or night. The
+    mine a car drops (kind 10, not a pickup) keeps the props' rule and stays
+    near black. The token is `package1`, GTA III's hidden package; GTA III's
+    `bonus` (its logo) was compared offline and the table left as it is.
+  - Only the props' see-through materials wait for the blob shadows; a loose
+    object's own (few have any) are still drawn before them.
   - Kind 149 (frame 0), met in ste and bil, moves with the traffic (one
     stopped short of a red light), so it rides with a car; it is not
     identified, and is drawn as its own card laid flat (a decal), as the

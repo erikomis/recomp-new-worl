@@ -1750,7 +1750,9 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
             if (model[i] || s->kind != K_OBJECT || !s->obj || s->obj_model < 0 || s->obj_model == V3D_SIGNAL_LAMP_KIND || s->flame ||
                 s->bullet)
                 continue;                            /* a burning thing's flame (code object 0xC5) and a bullet are the effects' */
-            v3d_obj_t o = { s->obj, s->obj_model, { s->pos[0], s->pos[1], s->pos[2] }, s->heading, g_fade[i] };
+            v3d_obj_t o = { s->obj, s->obj_model, { s->pos[0], s->pos[1], s->pos[2] }, s->heading, g_fade[i],
+                            { (s->part[2] - s->part[0]) * (float)s->atlas_rect[2] / V3D_PX_PER_BLOCK,   /* the card as */
+                              (s->part[3] - s->part[1]) * (float)s->atlas_rect[3] / V3D_PX_PER_BLOCK } };   /* spr_geom draws it */
             int r = gta2_view3d_props_object(e, &o);
             s->decal = r == 2;                       /* the card stays, laid flat (spr_geom) */
             if (r != 2) model[i] = (uint8_t)r;
@@ -1767,6 +1769,8 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         }
     }
     if (shadows) gta2_view3d_shadow_flush(e);
+    gta2_view3d_props_draw_trans(e, u, sizeof *u);   /* the props' leaves after the blob shadows: a shadow behind a crown
+                                                        does not darken it */
     if (fx)
         for (int i = 0; i < g_nspr; i++)
             if (!model[i] && (g_spr[i].fx_rel >= 0 || g_spr[i].flame || g_spr[i].bullet))
@@ -2859,6 +2863,7 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
         draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
         gta2_view3d_props_draw(e, g_cam.eye, &u, sizeof u, FOG_END);   /* the GTA III street props, after the city's faces */
         draw_sprites(e, view, g_cam.eye, &u, g_game_t);
+        gta2_view3d_props_draw_trans(e, &u, sizeof u);   /* with no sprites drawn (none, or no atlas): the leaves now */
         gta2_view3d_corona_flush(e);                  /* additive, after the sprites */
         draw_arrows(e, vp, view, (float)color.width, (float)color.height, &u);
     }

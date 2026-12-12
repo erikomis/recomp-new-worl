@@ -1492,6 +1492,146 @@ static void test_signal_lamp(void)
     }
 }
 
+/* Task 10 fix round 1, the owner's "bigger": a pickup scaled so that its box's longer horizontal side is as long as
+ * the longer side of the GTA2 image it replaces (the card as drawn), uniformly; the scale reaches the matrix and so
+ * the shadow's footprint. */
+static void test_spin_scale(void)
+{
+    g3o_model_t md = box_model();                        /* x 2 units, y 5: the footprint's longer side 5 units */
+    g3o_pose_t p;
+    float m[12], w[3], c[2], z, h, half[2], k;
+    const float pos[3] = { 40.25f, 60.5f, 2.0f };
+    k = g3o_spin_scale(&md, 0.5f, 0.3f);
+    CHECK(fabsf(k - 0.5f / (5.0f * S)) < 1e-4f);
+    CHECK(fabsf(g3o_spin_scale(&md, 0.3f, 0.75f) - 0.75f / (5.0f * S)) < 1e-4f);   /* the image's longer side, either */
+    CHECK(g3o_spin_scale(NULL, 0.5f, 0.5f) == 1.0f && g3o_spin_scale(&md, 0, 0.5f) == 1.0f &&
+          g3o_spin_scale(&md, 0.5f, -1.0f) == 1.0f && g3o_spin_scale(&md, NAN, 0.5f) == 1.0f);
+    {
+        g3o_model_t flat = box_model();
+        flat.bbox_max[0] = flat.bbox_min[0], flat.bbox_max[1] = flat.bbox_min[1];
+        CHECK(g3o_spin_scale(&flat, 0.5f, 0.5f) == 1.0f);
+    }
+    CHECK(g3o_object_pose(&table, &cache, 3, 0.0f, &p) == 1 && p.scale == 1.0f);
+    memset(&p, 0, sizeof p);
+    p.model = &md, p.scale = k;
+    g3o_object_matrix(&p, pos, 0.0f, m);
+    apply(m, (float[]){ 0, 0, -0.5f }, w);                                         /* the bottom still on pos */
+    CHECK(NEAR(w[0], 40.25f) && NEAR(w[1], 60.5f) && NEAR(w[2], 2.0f));
+    apply(m, (float[]){ 0, 1, -0.5f }, w);
+    CHECK(NEAR(w[1], 60.5f - S * k));
+    g3o_object_footprint(&md, m, 1.0f, 0.0f, c, &z, &h, half);
+    CHECK(fabsf(2 * half[0] - 0.5f) < 1e-4f && fabsf(2 * half[1] - 0.2f) < 1e-4f);   /* 5 x 2 units to 0.5 x 0.2 */
+    p.scale = 0;                                                                   /* 0: as 1 */
+    g3o_object_matrix(&p, pos, 0.0f, m);
+    apply(m, (float[]){ 0, 1, -0.5f }, w);
+    CHECK(NEAR(w[1], 60.5f - S));
+}
+
+/* The owner's "lit": a pickup's fixed light of its own in place of the prelight and the lid; every other object
+ * keeps the cars' rule (prelight + ambient, times the lid's shade). */
+static void test_pickup_light(void)
+{
+    g3o_pose_t p;
+    g3o_lit_t l;
+    memset(&p, 0, sizeof p);
+    p.spin = 1;
+    l = g3o_object_lit(&p, 0.55f);
+    CHECK(l.self == G3O_PICKUP_LIGHT && l.ambient == 0);
+    CHECK(NEAR(g3o_lit_value(l, 0.0f, 0.2f), G3O_PICKUP_LIGHT) && NEAR(g3o_lit_value(l, 0.8f, 1.0f), G3O_PICKUP_LIGHT));
+    CHECK(G3O_PICKUP_LIGHT > 0.55f);                     /* brighter than a model with no prelight under a full lid */
+    p.spin = 0;                                          /* not a pickup: unchanged */
+    l = g3o_object_lit(&p, 0.55f);
+    CHECK(l.self == 0 && l.ambient == 0.55f);
+    CHECK(NEAR(g3o_lit_value(l, 0.3f, 0.5f), (0.3f + 0.55f) * 0.5f) && NEAR(g3o_lit_value(l, 0.0f, 0.2f), 0.55f * 0.2f));
+    p.signal = 1;
+    CHECK(g3o_object_lit(&p, 0.55f).self == 0);
+    CHECK(g3o_object_lit(NULL, 0.55f).self == 0 && g3o_object_lit(NULL, 0.55f).ambient == 0.55f);
+}
+
+/* The owner's "3D pendurado": past the reach, the heads hang at GTA2's housing itself, turned as the fit turns them
+ * for a tie (the arm toward the driver's right), the head facing the signal's way lit as usual; no map needed. */
+static void test_signal_hang(void)
+{
+    g3o_model_t md = signal_model();
+    static const float L[6][3] = { { -3.684f, 0.769f, 2.829f }, { -3.684f, 0.769f, 2.483f }, { -3.715f, -0.419f, 3.161f },
+                                   { -3.715f, -0.419f, 2.829f }, { -3.715f, -0.419f, 2.483f }, { -3.684f, 0.769f, 3.161f } };
+    float m[12], head[3], out[12], w[3], mid[3] = { 0, 0, 0 }, pos[3] = { 14.0f, 10.0f, 4.0f };
+    memset(sig6_lights, 0, sizeof sig6_lights);
+    for (int k = 0; k < 6; k++) {
+        memcpy(sig6_lights[k].pos, L[k], sizeof L[k]);
+        for (int j = 0; j < 3; j++) mid[j] += L[k][j] / 6;
+    }
+    md.nlights = 6, md.lights = sig6_lights;
+    for (int south = 0; south < 2; south++) {
+        float hd = south ? PI_F : 0.0f;
+        CHECK(g3o_signal_hang(&md, 0, pos, hd, m, head) == G3O_FIT_OK);
+        apply(m, mid, w);                                /* the lights' middle on GTA2's housing */
+        CHECK(NEAR(w[0], 14.0f) && NEAR(w[1], 10.0f) && NEAR(w[2], 4.0f));
+        CHECK(south ? head[1] > 10.0f + 0.05f : head[1] < 10.0f - 0.05f);   /* the head facing its way */
+        CHECK(fabsf(head[0] - 14.0f) < 0.01f && fabsf(head[2] - 4.0f) < 0.01f);
+        apply(m, (float[]){ 3.0f, 0, -3.0f }, w);        /* where the pole would be: the arm toward the driver's right */
+        CHECK(south ? w[0] < 14.0f - 1.0f : w[0] > 14.0f + 1.0f);
+        CHECK(NEAR(m[10], S));                           /* GTA III's size, upright */
+        for (int lamp = 0; lamp < 3; lamp++) CHECK(g3o_signal_lamp(&md, m, hd, lamp, out) == 1);
+    }
+    CHECK(g3o_signal_hang(NULL, 0, pos, 0.0f, m, head) == G3O_FIT_NOMODEL);
+    CHECK(g3o_signal_hang(&md, 3, pos, 0.0f, m, head) == G3O_FIT_NOMODEL);
+    md.nlights = 0;
+    CHECK(g3o_signal_hang(&md, 0, pos, 0.0f, m, head) == G3O_FIT_NOMODEL);
+}
+
+/* The heads alone: the triangles within the lights' box grown by G3O_HEAD_GROW, sub by sub; the arm's and the pole's
+ * left out. */
+static void test_head_tris(void)
+{
+    static g3o_vertex_t v[9];
+    static uint16_t ix[12] = { 0, 1, 2, 2, 3, 4, 5, 6, 7, 0, 2, 8 };
+    static g3c_sub_t sub[2];
+    static g3o_light_t lt[2];
+    g3o_model_t md;
+    uint32_t out[12], first[2], count[2];
+    static const float P[9][3] = { { -3.9f, 0.9f, 2.3f }, { -3.5f, 0.9f, 2.3f }, { -3.7f, 0.9f, 3.7f },    /* a head */
+                                   { 3.0f, 0.0f, 3.5f }, { 2.9f, 0.0f, 3.6f },                            /* the arm */
+                                   { 2.9f, 0.0f, -3.0f }, { 3.1f, 0.0f, -3.0f }, { 3.0f, 0.0f, 3.4f },    /* the pole */
+                                   { -3.8f, -0.6f, 2.5f } };                                              /* the other head */
+    memset(&md, 0, sizeof md), memset(v, 0, sizeof v), memset(sub, 0, sizeof sub), memset(lt, 0, sizeof lt);
+    for (int i = 0; i < 9; i++) memcpy(v[i].pos, P[i], sizeof P[i]);
+    lt[0].pos[0] = -3.7f, lt[0].pos[1] = 0.77f, lt[0].pos[2] = 2.48f;
+    lt[1].pos[0] = -3.7f, lt[1].pos[1] = -0.42f, lt[1].pos[2] = 3.16f;
+    sub[0].first = 0, sub[0].count = 6;                  /* the head's triangle, then one from it out to the arm */
+    sub[1].first = 6, sub[1].count = 6;                  /* the pole's, then the other head's */
+    md.natomics = 1, md.damaged = -1, md.nlights = 2, md.lights = lt;
+    md.atomics[0].nverts = 9, md.atomics[0].verts = v, md.atomics[0].nidx = 12, md.atomics[0].idx = ix;
+    md.atomics[0].nsub = 2, md.atomics[0].subs = sub;
+    CHECK(g3o_head_tris(&md, 0, out, 12, first, count) == 6);
+    CHECK(out[0] == 0 && out[1] == 1 && out[2] == 2 && first[0] == 0 && count[0] == 3);
+    CHECK(out[3] == 0 && out[4] == 2 && out[5] == 8 && first[1] == 3 && count[1] == 3);
+    CHECK(g3o_head_tris(&md, 0, out, 5, first, count) == 0);    /* too small */
+    CHECK(g3o_head_tris(&md, 1, out, 12, first, count) == 0);   /* no such atomic */
+    md.nlights = 0;
+    CHECK(g3o_head_tris(&md, 0, out, 12, first, count) == 0);
+    CHECK(G3O_HEAD_GROW == 0.6f);
+}
+
+/* A loose object on a ramp: GTA2's z stays flat (ste's knocked cone at 2.000 on a ramp at 2.35); its foot goes to the
+ * ramp's surface, never down. */
+static void test_object_floor(void)
+{
+    int c[2];
+    plate_init();                                        /* field, its top at 1 */
+    c[0] = FIELD, c[1] = blk(0, 0, 0, 0, 101, 41u << 2 | 1);   /* a road ramp up north: 2 at y 12, 1 at y 13 */
+    column(12, 12, 2, c);
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 12.5f, 12.5f, 1.0f }), 1.5f));
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 12.5f, 12.9f, 1.0f }), 1.1f));
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 20.5f, 20.5f, 1.0f }), 1.0f));   /* flat: GTA2's z */
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 12.5f, 12.5f, 1.7f }), 1.7f));   /* over the ramp: not lowered */
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 20.5f, 20.5f, 2.0f }), 2.0f));
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 12.5f, 12.1f, 1.0f }), 1.0f));   /* 1.9: more than half a block up */
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 2.5f, 2.5f, 1.0f }), 1.0f));     /* no ground */
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ -1.0f, 2.5f, 1.0f }), 1.0f));    /* off the map */
+    CHECK(NEAR(g3o_object_floor(NULL, (float[]){ 12.5f, 12.5f, 1.0f }), 1.0f));
+}
+
 /* Stage 3: spin is the whole atomic, upright, flagged (its turn and bob are g3o_spin's); decal draws no model (it
  * needs none, like hide) and is flagged for the caller to lay the card flat. */
 static void test_object_spin_decal(void)
@@ -1692,6 +1832,11 @@ int main(int argc, char **argv)
     test_signal_fit();
     test_signal_lamp_of_frame();
     test_signal_lamp();
+    test_spin_scale();
+    test_pickup_light();
+    test_signal_hang();
+    test_head_tris();
+    test_object_floor();
     if (argc >= 4) test_real_props_table(argv[2], argv[3]);
     else printf("FAIL the shipped table and the prop names were not given (argv[2], argv[3])\n"), failures++;
     g3o_close(&cache);

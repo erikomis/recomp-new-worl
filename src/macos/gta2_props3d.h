@@ -212,6 +212,8 @@ typedef struct {
     int signal;                     /* a traffic light: placed by g3o_signal_fit, not by g3o_object_matrix */
     int spin;                       /* a pickup: turned and lifted by g3o_spin (the screen clock) */
     int decal;                      /* no model: the GTA2 card is laid flat on the ground (the caller draws it) */
+    float scale;                    /* the model's size over GTA III's own (g3o_spin_scale for a pickup); 1 from
+                                     * g3o_object_pose, and 0 is taken as 1 */
 } g3o_pose_t;
 
 /* 1 with *out set; 0 when the table has no rule for gta2model, or its model
@@ -237,6 +239,32 @@ void g3o_object_matrix(const g3o_pose_t *p, const float pos[3], float heading, f
  * object's place. The pose's yaw is set to it and g3o_object_matrix stands
  * the model at its place lifted so, heading 0. */
 #define G3O_SPIN_PERIOD 2.048
+
+/* A pickup's size (the owner's "bigger", Task 10 fix round 1): the uniform scale that makes the model's footprint,
+ * its box's longer horizontal side at GTA III's own size, as long as the longer side of the GTA2 image it replaces
+ * as the game draws it (w, h: the card's showing part, in blocks). GTA III's pickups are 0.1-0.3 block long at their
+ * own size, GTA2's images several times that. 1 when md is NULL, its box has no horizontal size, or w or h is not
+ * positive. */
+float g3o_spin_scale(const g3o_model_t *md, float w, float h);
+
+/* A loose object's foot (Task 10 fix round 1, found in the cone captures): GTA2's z, raised to the ground under
+ * (x, y) where that is higher (v3d_ground_z near z: a ramp's surface up to half a block over it). GTA2 keeps an
+ * object's z flat across a ramp: ste's knocked cone slides onto the bridge's ramp at (50.3, 146.7) still at 2.000
+ * with the ramp's surface at 2.35, and drawn there it lies buried. Never lowered; GTA2's z with no map or no ground. */
+float g3o_object_floor(const v3d_dmap_t *map, const float pos[3]);
+
+/* A loose object's light, as the props shader takes it (rgb = texel x (prelight + ambient) x the lid's shade, the
+ * cars' rule without the sun). A pickup has instead a fixed light of its own, G3O_PICKUP_LIGHT, with no prelight and
+ * no lid in it (the owner's "lit": GTA III lights its pickups itself, and the weapons and the mine carry no prelight
+ * on the disc, so the cars' rule leaves them at 0.55 of the lid's light, near black); every other object keeps the
+ * rule. g3o_lit_value is what the shader computes for one channel. */
+#define G3O_PICKUP_LIGHT 1.0f
+typedef struct {
+    float ambient;                  /* added to the prelight (0 for a pickup) */
+    float self;                     /* > 0: the fixed light, in place of the prelight and the lid's shade */
+} g3o_lit_t;
+g3o_lit_t g3o_object_lit(const g3o_pose_t *p, float ambient);
+float g3o_lit_value(g3o_lit_t l, float prelight, float shade);
 #define G3O_SPIN_BOB 0.05f
 void g3o_spin(double t, float *yaw, float *lift);
 
@@ -258,7 +286,7 @@ void g3o_spin(double t, float *yaw, float *lift);
 
 /* How far (blocks) a lamp's model may go past a drawn face it crosses before it is refused as "wall" (g3o_place_map):
  * more is a pole through a wall, a fence, a girder's lattice or a deck (Task 10: bil's three doublestreetlght1 inside
- * the railway girder at x 75.66, their arms out through its side by 0.12 to 0.23; wil's and ste's lamps under a
+ * the railway girder at x 75.66, their arms out through its side by 0.124; wil's and ste's lamps under a
  * gantry's deck, the pole up through it by 0.95). Less is a pole's back against the wall it is mounted on, as the
  * three maps measure it: lamppost1 0.010 to 0.018, doublestreetlght1 0.040. */
 #define G3O_THROUGH 0.0625f
@@ -291,6 +319,21 @@ const char *g3o_fit_reason(int rc);                 /* "ok", "road", "solid", "o
  * the model's lights. */
 int g3o_signal_fit(const v3d_dmap_t *map, const g3o_model_t *md, int atomic, const float pos[3], float heading, float m[12],
                    float head[3]);
+
+/* A traffic light the fit refuses for reach (no pole can stand within a block: bil's six-lane road under the railway)
+ * hung instead (the owner's "3D pendurado", Task 10 fix round 1): the model turned as g3o_signal_fit turns it for a
+ * tie (its arm toward the driver's right), with the middle of its lights exactly at pos, GTA2's housing; head the
+ * middle of the lights that face heading. Only its heads are drawn (g3o_head_tris): no pole, no arm. 0 (G3O_FIT_OK),
+ * or G3O_FIT_NOMODEL for no model, no lights or no pole (the arm's direction is the pole's to the lights). */
+int g3o_signal_hang(const g3o_model_t *md, int atomic, const float pos[3], float heading, float m[12], float head[3]);
+
+/* A traffic light's heads alone: the atomic's triangles whose three vertices lie within the box of the model's
+ * lights grown by G3O_HEAD_GROW (model units) each way (trafficlight1's heads reach 0.24-0.29 about their lamps and
+ * their hoods 0.6 over the top one; its arm and pole run out of that box). idx gets them, sub by sub in the atomic's
+ * order (the atomic's own indices), sub_first[s] and sub_count[s] (the atomic's nsub of each) where each sub's are in
+ * idx. Returns how many indices; 0 when md has no lights, the atomic is out of range, or cap is too small. */
+#define G3O_HEAD_GROW 0.6f
+uint32_t g3o_head_tris(const g3o_model_t *md, int atomic, uint32_t *idx, uint32_t cap, uint32_t *sub_first, uint32_t *sub_count);
 
 /* The lamp GTA2's lamp bar lights (kind 0xFF, its frame set by the junction
  * code sub_004C3C70): 549 red the top lamp, 551 amber the middle, 550 green

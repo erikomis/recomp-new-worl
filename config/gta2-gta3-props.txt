@@ -194,7 +194,9 @@ object 180 phonebooth1 whole yaw 180
 # (signal): its pole stands on the pavement beside the road, across the signal's facing, and its arm reaches back
 # over the road so that its heads hang at the signal's line. Refused, the card kept, when no pole can stand with
 # the heads within a block of GTA2's housing (the pole then at most the arm plus a block away: about 2.27 blocks
-# for trafficlight1), or when the heads would hang more than a block off its height. 255 has no line: when its
+# for trafficlight1), or when the heads would hang more than a block off its height. Refused for the reach alone
+# (bil's six over the six-lane road under the railway), its heads alone are drawn, no pole and no arm, hung at the
+# card's middle with the same heading (the owner's "3D pendurado"), and lit as below. 255 has no line: when its
 # housing is drawn as the model, the lamp its frame lights (549 red the top, 551 amber the middle, 550 green the
 # bottom, of the head facing its way) is drawn lit, a lens-sized disc on that lamp in the frame's own colour, and
 # its card left out (the owner's rule: nothing stays 2D). With no such lamp (another frame, the frame's texels not
@@ -249,7 +251,11 @@ object 293 - decal
 # ---- collectables and floor items (stage 3, Task 9b: the spec's "Coletáveis e chão") ---------------------------
 
 # The pickups turn about their vertical and bob by the screen clock (spin: a turn and a bob every 2.048 s, the bob
-# 0.05 block), at GTA III's own size, as GTA III's do. GTA2's collectables are code objects 200-244 (8-frame spins,
+# 0.05 block), as GTA III's do, scaled so that the model's longer side across is as long as the longer side of
+# GTA2's image it replaces (as drawn, its opaque part: the owner's "maior"), and lit by a fixed light of their own
+# (G3O_PICKUP_LIGHT) in place of the prelight and the lid's, so that a model with none (the weapons, the mines
+# pickup) is not near black (the owner's "claro"; the mine a car drops, 10, is not a pickup and keeps the props'
+# rule). GTA2's collectables are code objects 200-244 (8-frame spins,
 # the frames looked at: weapons 18-105, vehicle weapons 106-141, power-up discs 151-254); 211-214, 219-227 and
 # 241-244 are placeholder letters (L-O, E-M, N-Q) no level places: no line.
 

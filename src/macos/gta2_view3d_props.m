@@ -92,6 +92,10 @@ typedef struct {
     id<MTLBuffer> vb[G3O_MAX_ATOMICS], ib[G3O_MAX_ATOMICS];
     uint8_t *trans[G3O_MAX_ATOMICS];                 /* a sub-mesh's material is see-through */
     int any_trans[G3O_MAX_ATOMICS];
+    /* a traffic light's heads alone (g3o_head_tris), made at the first hung one: their indices, by sub-mesh */
+    int hstate[G3O_MAX_ATOMICS];                     /* 0 not made, 1 made, -1 could not be */
+    id<MTLBuffer> hb[G3O_MAX_ATOMICS];
+    uint32_t *hfirst[G3O_MAX_ATOMICS], *hcount[G3O_MAX_ATOMICS];
 } gmodel_t;
 typedef struct { int mi, atomic; uint32_t first, count, nvis; } group_t;   /* instances [first, first + count) of the buffer */
 typedef struct { float r[12]; float misc[4]; } ginst_t;                    /* the shader's OI: 64 bytes */
@@ -142,7 +146,10 @@ static int exists(const char *path) { struct stat st; return stat(path, &st) == 
 
 static void gpu_models_free(void) {
     for (uint32_t i = 0; g_gm && i < g_c.nmodels; i++)
-        for (int a = 0; a < G3O_MAX_ATOMICS; a++) [g_gm[i].vb[a] release], [g_gm[i].ib[a] release], free(g_gm[i].trans[a]);
+        for (int a = 0; a < G3O_MAX_ATOMICS; a++) {
+            [g_gm[i].vb[a] release], [g_gm[i].ib[a] release], free(g_gm[i].trans[a]);
+            [g_gm[i].hb[a] release], free(g_gm[i].hfirst[a]), free(g_gm[i].hcount[a]);
+        }
     free(g_gm), g_gm = NULL;
     for (uint32_t i = 0; g_tex && i < g_c.ntextures; i++) [g_tex[i] release];
     free(g_tex), g_tex = NULL;
@@ -332,6 +339,29 @@ static int model_make(id<MTLDevice> dev, int mi, int ai) {
     return 0;
 }
 
+/* A signal's heads alone on the GPU (g3o_head_tris), after model_make. -1 if they cannot be (said once). */
+static int head_make(id<MTLDevice> dev, int mi, int ai) {
+    gmodel_t *g = &g_gm[mi];
+    if (g->hstate[ai]) return g->hstate[ai] > 0 ? 0 : -1;
+    g->hstate[ai] = -1;
+    const g3o_model_t *m = &g_c.models[mi];
+    const g3o_atomic_t *a = &m->atomics[ai];
+    uint32_t *ix = malloc(sizeof *ix * (a->nidx ? a->nidx : 1)), n;
+    g->hfirst[ai] = calloc(a->nsub ? a->nsub : 1, sizeof *g->hfirst[ai]);
+    g->hcount[ai] = calloc(a->nsub ? a->nsub : 1, sizeof *g->hcount[ai]);
+    n = ix && g->hfirst[ai] && g->hcount[ai] ? g3o_head_tris(m, ai, ix, a->nidx, g->hfirst[ai], g->hcount[ai]) : 0;
+    if (n) g->hb[ai] = [dev newBufferWithBytes:ix length:sizeof *ix * n options:MTLResourceStorageModeShared];
+    free(ix);
+    if (!g->hb[ai]) {
+        free(g->hfirst[ai]), free(g->hcount[ai]), g->hfirst[ai] = g->hcount[ai] = NULL;
+        fprintf(stderr, "[3d] props: %s has no heads to hang (%u triangles within its lights' box) or no buffer for them; "
+                "its traffic lights past the reach keep their cards\n", m->name, n / 3);
+        return -1;
+    }
+    g->hstate[ai] = 1;
+    return 0;
+}
+
 /* The light level (0..3) of the lid a thing stands on at (x, y, z): the block whose top is at z. */
 static int floor_light(const v3d_dmap_t *m, float x, float y, float z) {
     int lv = (int)ceilf(z - 1e-3f) - 1;
@@ -508,7 +538,31 @@ static void draw_group(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, const g
     }
 }
 
+static int g_trans_due;                              /* props_draw drew solids whose groups have see-through materials */
+
+void gta2_view3d_props_draw_trans(id<MTLRenderCommandEncoder> e, const void *u, size_t ulen) {
+    if (!g_trans_due) return;
+    g_trans_due = 0;
+    if (g_exit || !g_open || !g_placed || !g_inst || g_gpu <= 0 || !g_ngroups) return;
+    id<MTLDevice> dev = e.device;
+    [e setRenderPipelineState:g_pp_blend];
+    [e setDepthStencilState:g_ds_test];
+    [e setCullMode:MTLCullModeNone];
+    [e setVertexBytes:u length:ulen atIndex:1];
+    [e setFragmentBytes:u length:ulen atIndex:0];
+    [e setVertexBuffer:g_inst offset:0 atIndex:2];
+    [e setFragmentSamplerState:g_smp atIndex:0];
+    for (int k = 0; k < g_ngroups; k++) {
+        group_t *g = &g_groups[k];
+        if (!g->nvis || !g_gm[g->mi].any_trans[g->atomic]) continue;
+        qsort(g_far + g->first, g->nvis, sizeof *g_far, far_first);
+        for (uint32_t i = 0; i < g->nvis; i++) g_vis[g->first + i] = g_far[g->first + i].i;
+        draw_group(e, dev, g, 1);
+    }
+}
+
 void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], const void *u, size_t ulen, float far) {
+    g_trans_due = 0;
     if (g_exit || !g_open || !g_placed || !g_inst || g_gpu <= 0 || !g_ngroups) return;
     id<MTLDevice> dev = e.device;
     [e setRenderPipelineState:g_pp_solid];
@@ -534,17 +588,7 @@ void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], c
         any_trans |= g_gm[g->mi].any_trans[g->atomic];
         draw_group(e, dev, g, 0);
     }
-    if (any_trans) {
-        [e setRenderPipelineState:g_pp_blend];
-        [e setDepthStencilState:g_ds_test];
-        for (int k = 0; k < g_ngroups; k++) {
-            group_t *g = &g_groups[k];
-            if (!g->nvis || !g_gm[g->mi].any_trans[g->atomic]) continue;
-            qsort(g_far + g->first, g->nvis, sizeof *g_far, far_first);
-            for (uint32_t i = 0; i < g->nvis; i++) g_vis[g->first + i] = g_far[g->first + i].i;
-            draw_group(e, dev, g, 1);
-        }
-    }
+    g_trans_due = any_trans;                         /* the leaves wait for the blob shadows (props_draw_trans) */
     g_rep_frames++;
     if (!check_on()) return;
     uint32_t t = hle_ticks_ms();
@@ -589,7 +633,7 @@ static const v3d_dmap_t *g_omap;
 static uint64_t g_oframe;
 /* GTA2_3D_CHECK=props: the 5 s line's counts. */
 static uint32_t g_orep_t0;
-static uint64_t g_orep_frames, g_o_model, g_o_hidden, g_o_card, g_o_lamp_lit, g_o_lamp_moved, g_o_lamp_kept, g_o_spin, g_o_decal;
+static uint64_t g_orep_frames, g_o_model, g_o_hidden, g_o_card, g_o_lamp_lit, g_o_lamp_moved, g_o_lamp_kept, g_o_spin, g_o_decal, g_o_hung;
 static uint8_t g_o_lamp_rgb[3][3];                   /* the last colour each lamp (G3O_LAMP_*) was lit in, for the line */
 static uint8_t g_o_lamp_seen[3];
 static uint32_t g_o_cards[KINDS], g_o_refused[G3O_FIT_NREASONS];
@@ -614,13 +658,13 @@ static void objects_report(void) {
         if (g_o_lamp_seen[l])
             at += (size_t)snprintf(lit + at, sizeof lit - at, " %s #%02X%02X%02X", l == G3O_LAMP_TOP ? "top" : l == G3O_LAMP_MIDDLE ? "middle" : "bottom",
                                    g_o_lamp_rgb[l][0], g_o_lamp_rgb[l][1], g_o_lamp_rgb[l][2]);
-    fprintf(stderr, "[3d] props: loose objects a frame over %llu frames: %.1f GTA III models (%.1f of them spinning pickups), %.1f hidden, "
-            "%.1f decals, %.1f cards (by model:%s); traffic lights refused:%s; signal lamps lit %.1f (%s), cards at a model's heads %.1f, "
-            "kept %.1f\n", (unsigned long long)g_orep_frames, g_o_model / f, g_o_spin / f, g_o_hidden / f, g_o_decal / f, g_o_card / f,
-            cards[0] ? cards : " none", refused[0] ? refused : " none", g_o_lamp_lit / f, lit[0] ? lit + 1 : "none", g_o_lamp_moved / f,
-            g_o_lamp_kept / f);
+    fprintf(stderr, "[3d] props: loose objects a frame over %llu frames: %.1f GTA III models (%.1f of them spinning pickups, %.1f "
+            "traffic lights' heads hung past the reach), %.1f hidden, %.1f decals, %.1f cards (by model:%s); traffic lights refused:%s; "
+            "signal lamps lit %.1f (%s), cards at a model's heads %.1f, kept %.1f\n", (unsigned long long)g_orep_frames, g_o_model / f,
+            g_o_spin / f, g_o_hung / f, g_o_hidden / f, g_o_decal / f, g_o_card / f, cards[0] ? cards : " none",
+            refused[0] ? refused : " none", g_o_lamp_lit / f, lit[0] ? lit + 1 : "none", g_o_lamp_moved / f, g_o_lamp_kept / f);
     g_orep_t0 = t, g_orep_frames = g_o_model = g_o_hidden = g_o_card = g_o_lamp_lit = g_o_lamp_moved = g_o_lamp_kept = 0;
-    g_o_spin = g_o_decal = 0;
+    g_o_spin = g_o_decal = g_o_hung = 0;
     memset(g_o_lamp_seen, 0, sizeof g_o_lamp_seen);
     memset(g_o_cards, 0, sizeof g_o_cards), memset(g_o_refused, 0, sizeof g_o_refused);
 }
@@ -656,17 +700,20 @@ static int signal_fit(const v3d_obj_t *o, const g3o_pose_t *p, float m[12], floa
     return g_fit[k].rc;
 }
 
-/* One model's atomic at matrix m: the solid materials, then the see-through ones blended. 0 if its buffers cannot be. */
-static int object_draw(id<MTLRenderCommandEncoder> e, const g3o_model_t *md, int ai, const float m[12], int light, float fade) {
+/* One model's atomic at matrix m: the solid materials, then the see-through ones blended; with heads, a signal's heads
+ * alone (head_make). lit: the object's light (g3o_object_lit: a pickup's own, G3O_PICKUP_LIGHT, goes to the shader as
+ * the instance's misc.y, in place of the prelight and the lid). 0 if its buffers cannot be. */
+static int object_draw(id<MTLRenderCommandEncoder> e, const g3o_model_t *md, int ai, const float m[12], int light, float fade,
+                       g3o_lit_t lit, int heads) {
     id<MTLDevice> dev = e.device;
     int mi = (int)(md - g_c.models);
-    if (model_make(dev, mi, ai) != 0) return 0;
+    if (model_make(dev, mi, ai) != 0 || (heads && head_make(dev, mi, ai) != 0)) return 0;
     const gmodel_t *gm = &g_gm[mi];
     const g3o_atomic_t *a = &md->atomics[ai];
     ginst_t gi;
     static const uint32_t first = 0;
     memcpy(gi.r, m, sizeof gi.r);
-    gi.misc[0] = (float)light, gi.misc[1] = gi.misc[2] = gi.misc[3] = 0;
+    gi.misc[0] = (float)light, gi.misc[1] = lit.self, gi.misc[2] = gi.misc[3] = 0;
     [e setCullMode:MTLCullModeNone];                 /* the matrix mirrors (model +Y is north), as the lamps' */
     [e setVertexBytes:g_ou length:g_oulen atIndex:1];
     [e setFragmentBytes:g_ou length:g_oulen atIndex:0];
@@ -680,14 +727,15 @@ static int object_draw(id<MTLRenderCommandEncoder> e, const g3o_model_t *md, int
         [e setDepthStencilState:trans ? g_ds_test : g_ds_write];
         for (uint32_t s = 0; s < a->nsub; s++) {
             const g3c_sub_t *sb = &a->subs[s];
-            if (gm->trans[ai][s] != trans || !sb->count) continue;
+            uint32_t cnt = heads ? gm->hcount[ai][s] : sb->count, at = heads ? gm->hfirst[ai][s] : sb->first;
+            if (gm->trans[ai][s] != trans || !cnt) continue;
             id<MTLTexture> t = sb->tex != G3C_NO_TEXTURE ? texture(dev, sb->tex) : nil;
             od_t d = { { sb->rgba[0] / 255.0f, sb->rgba[1] / 255.0f, sb->rgba[2] / 255.0f, sb->rgba[3] / 255.0f },
-                       { AMBIENT, t ? 1.0f : 0.0f, trans ? 1.0f : 0.0f, fade } };
+                       { lit.ambient, t ? 1.0f : 0.0f, trans ? 1.0f : 0.0f, fade } };
             [e setFragmentBytes:&d length:sizeof d atIndex:1];
             [e setFragmentTexture:t ? t : g_white atIndex:0];
-            [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sb->count indexType:MTLIndexTypeUInt32
-                         indexBuffer:gm->ib[ai] indexBufferOffset:(NSUInteger)sb->first * 4 instanceCount:1];
+            [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:cnt indexType:MTLIndexTypeUInt32
+                         indexBuffer:heads ? gm->hb[ai] : gm->ib[ai] indexBufferOffset:(NSUInteger)at * 4 instanceCount:1];
         }
     }
     return 1;
@@ -697,32 +745,40 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) 
     if (g_exit || !g_open || g_gpu <= 0 || !g_ou || !o) return 0;
     g3o_pose_t p;
     float m[12], head[3], fade = o->alpha < 1.0f ? (o->alpha > 0.0f ? o->alpha : 0.0f) : 1.0f;
-    int rc = G3O_FIT_OK, light;
+    int rc = G3O_FIT_OK, light, hung = 0;
     float lift = 0;                                  /* a spin's bob: the model off its floor (the shadow stays on it) */
     if (!g3o_object_pose(&g_t, &g_c, o->model, 1.0f, &p)) goto card;   /* a fall: its end (no fraction in game) */
     if (p.hide) { g_o_hidden++; return 1; }
     if (p.decal) { g_o_decal++; return 2; }
     if (p.signal) {
         rc = signal_fit(o, &p, m, head);
-        if (rc != G3O_FIT_OK) { g_o_refused[rc]++; goto card; }
-        light = floor_light(g_omap, m[3], m[7], m[11] + m[10] * p.model->bbox_min[2]);
-    } else if (p.spin) {                             /* turned and lifted by the screen clock alone (not the sprite's heading) */
-        float at[3] = { o->pos[0], o->pos[1], o->pos[2] };
+        if (rc == G3O_FIT_REACH) {                   /* no pole within reach (bil's six over the road under the railway): the
+                                                        heads alone, hung at the card's middle (the owner's "3D pendurado") */
+            float at[3] = { o->pos[0], o->pos[1], o->pos[2] + 0.5f * o->size[1] };
+            if (g3o_signal_hang(p.model, p.atomic, at, o->heading, m, head) == G3O_FIT_OK) hung = 1;
+        }
+        if (rc != G3O_FIT_OK && !hung) { g_o_refused[rc]++; goto card; }
+        light = hung ? floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2])
+                     : floor_light(g_omap, m[3], m[7], m[11] + m[10] * p.model->bbox_min[2]);
+    } else if (p.spin) {                             /* turned and lifted by the screen clock alone (not the sprite's heading), */
+        float at[3] = { o->pos[0], o->pos[1], g3o_object_floor(g_omap, o->pos) };   /* scaled to its card ("maior") */
         g3o_spin(g_spin_t, &p.yaw, &lift);
         at[2] += lift;
+        p.scale = g3o_spin_scale(p.model, o->size[0], o->size[1]);
         g3o_object_matrix(&p, at, 0.0f, m);
         light = floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2]);
-    } else {
-        g3o_object_matrix(&p, o->pos, o->heading, m);
+    } else {                                         /* on a ramp's surface where GTA2 keeps the z under it */
+        float at[3] = { o->pos[0], o->pos[1], g3o_object_floor(g_omap, o->pos) };
+        g3o_object_matrix(&p, at, o->heading, m);
         light = floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2]);
     }
-    if (!object_draw(e, p.model, p.atomic, m, light, fade)) goto card;
-    {                                                /* its blob shadow, queued for draw_sprites' flush */
+    if (!object_draw(e, p.model, p.atomic, m, light, fade, g3o_object_lit(&p, AMBIENT), hung)) goto card;
+    if (!hung) {                                     /* its blob shadow, queued for draw_sprites' flush (a hung head: none) */
         float c[2], z, h, half[2];
         g3o_object_footprint(p.model, m, 1.0f / SHADOW_CORE, lift, c, &z, &h, half);
         gta2_view3d_shadow_box(c[0], c[1], z, h, half[0], half[1], fade, V3D_SHADOW_TEX_PED);
     }
-    g_o_spin += p.spin != 0;
+    g_o_spin += p.spin != 0, g_o_hung += hung;
     if (p.signal && g_nsig < SIGNALS) {
         memcpy(g_sig[g_nsig].pos, o->pos, sizeof g_sig[0].pos), memcpy(g_sig[g_nsig].head, head, sizeof head);
         memcpy(g_sig[g_nsig].m, m, sizeof m), g_sig[g_nsig].md = p.model;

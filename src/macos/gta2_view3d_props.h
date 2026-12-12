@@ -46,6 +46,9 @@ typedef struct {
     float pos[3];            /* the sprite's place (blocks): the foot */
     float heading;           /* the sprite's heading (radians, the view's) */
     float alpha;             /* 1, or less while it fades out at the view's edge */
+    float size[2];           /* its card as drawn (blocks): the image's opaque part, wide and high (spr_geom's billboard).
+                              * A pickup's model is scaled to it (g3o_spin_scale); a traffic light hung past the reach
+                              * hangs at its middle */
 } v3d_obj_t;
 
 /* GTA2's traffic light (Task 3, the junction code sub_004C3C70): a housing,
@@ -68,12 +71,19 @@ typedef struct {
 #import <Metal/Metal.h>
 /* After the city's faces, in the same encoder: the placed props within far
  * blocks of the eye (the view's fog end), one instanced draw per model,
- * atomic and material, the see-through materials blended after the solid
- * ones. u is the city's U (ulen bytes; its eye, fog, lid light levels and
- * tint are the props' too). The encoder's pipeline, depth state, cull mode,
- * buffers 0-3, fragment buffers 0-1, texture 0 and sampler 0 are then the
- * props', for the caller to set again. */
+ * atomic and material: the solid materials only. u is the city's U (ulen
+ * bytes; its eye, fog, lid light levels and tint are the props' too). The
+ * encoder's pipeline, depth state, cull mode, buffers 0-3, fragment buffers
+ * 0-1, texture 0 and sampler 0 are then the props', for the caller to set
+ * again. */
 void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], const void *u, size_t ulen, float far);
+/* The see-through materials of the props gta2_view3d_props_draw drew this
+ * frame (a tree's leaves), blended far first, the depth tested and not
+ * written: after the blob shadows (gta2_view3d_shadow_flush), so that a
+ * shadow behind a crown does not darken its leaves (Task 10's review,
+ * concern 5). Once a frame: a second call does nothing. The encoder's state
+ * is then the props', as above. */
+void gta2_view3d_props_draw_trans(id<MTLRenderCommandEncoder> e, const void *u, size_t ulen);
 /* The sprite pass's loose objects (draw_sprites, after the people, before
  * the cards): 1 when this frame can draw them (the option on, the cache and
  * the GPU ready), 0 the cards stay. u is the city's U (ulen bytes), map the
@@ -86,7 +96,11 @@ int gta2_view3d_props_objects_begin(const void *u, size_t ulen, const v3d_dmap_t
  * gta2_view3d_shadow_frame and gta2_view3d_shadow_flush), or hidden by the
  * table (the caller leaves its card out); 2 a decal: no model, the caller
  * lays the card flat on the ground; 0 the card stays (no line, the model or
- * its fit refused, the GPU failed). On 1 the encoder's pipeline, depth state,
+ * its fit refused, the GPU failed). A pickup (the table's spin) is scaled
+ * to its card (o->size) and lit by G3O_PICKUP_LIGHT; a traffic light whose
+ * fit the reach refuses has its heads alone hung at its card's middle
+ * (g3o_signal_hang: no pole, no shadow), its lamps lit as a fitted one's.
+ * On 1 the encoder's pipeline, depth state,
  * cull mode, vertex buffers 0-3, fragment buffers 0-1, texture 0 and sampler
  * 0 are then the props'. */
 int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o);
