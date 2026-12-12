@@ -425,3 +425,229 @@ Added on 2026-12-11 after the owner moved these out of "out of scope" (spec, sta
 - [ ] **Step 2: A 30-minute soak** with a city change and the option toggled, taking `leaks` every 5 minutes.
 - [ ] **Step 3: Docs.** The final limits, and the 2dfx lights kept in the cache for the night feature.
 - [ ] **Step 4: Build gate.** Commit: "GTA3 street props for GTA2's 3D view: measured, soaked and written up".
+
+### Task 11: The tall and hanging lamps, GTA III's heads hung at GTA2's place
+
+Added on 2026-12-12 after the final review's Important 3. The owner chose "3D pendurado" for the lamp tiles still drawn as flat 2D cards: the GTA III lamp head (from `doublestreetlght1` or `lamppost1`, whichever fits that lamp) hangs at GTA2's exact lamp place, with no new pole, and GTA2's own pole stays as it is. This follows the hung traffic heads of Task 10's fix round (`g3o_signal_hang`, `g3o_head_tris`) and the standing rule "nothing stays 2D in the 3D view; what is 2D is adapted with GTA III assets". BASE is main at 403da74, after the final fix wave.
+
+**What it replaces.** The lamp groups the fit refuses (Task 10's counts):
+
+| City | road | solid | no ground | height | through a wall | in all |
+|---|---|---|---|---|---|---|
+| wil | 2 | 1 | 21 | 183 | 3 | 210 |
+| ste | 224 | 4 | 9 | 193 | 4 | 434 |
+| bil | 54 | 1 | 20 | 248 | 11 | 334 |
+
+By line: Task 5's census, plus Task 10's 18 wall refusals, which were all lamps of `below` lines that had stood before.
+
+- wil: 203 4, 737 7, 750 196, plus the 3 walls (750s).
+- ste: 96 413, plus the 4 walls (96s), and 98 17.
+- bil: 576 197, 578 55, 895 71, plus the 11 walls (576s and 578s).
+
+Lamp tiles whose column has no ground at all are never judged today (Task 6 deferred minor). They are hung too, and the census counts them.
+
+**Decisions.**
+- **Which lamps.** Every lamp group the fit refuses is hung, whatever the reason: road, solid, off the map, no ground, height, reach or through a wall. So is a lamp lid whose column has no ground. Only these cases keep the tile, each counted:
+  - `nomodel`: the model is missing or has no lights, as today. The cache's honesty rule.
+  - `keep_nohead`: the model has no head triangles. The fixture's `testlamp` is one; no real lamp model is.
+  - `keep_wall`: the head alone would cross a drawn face by more than `G3O_THROUGH`.
+  - Also the pool being full (`full`), as today.
+
+  Expected on the three maps: 0 in each. A head hangs in its own floating-lid block, whose four sides are empty, within 0.15 block of its point (`streetlamp2`'s bar is the widest; the cobra and `lamppost1` heads reach about 0.08). A non-zero count is listed lamp by lamp, with its place, and goes to the owner. Nothing is kept silently.
+- **Which head.** The rule's own model, picked as `pick_model` picks it for standing lamps. The tile lines already chose each one by picture in Task 5:
+  - `lamppost1`: wil 203, bil 895;
+  - `doublestreetlght1`: wil 750, ste 96 and 98, bil 576 and 578;
+  - `streetlamp2`: wil 737. Its 7 tall wall fixtures hang that model's crossbar and globes, the four-bulb bar Task 5 matched. This is the one departure from the owner's "doublestreetlght1 or lamppost1", and the line says so.
+
+  The head triangles follow `g3o_head_tris`: those whose three vertices lie inside the lights' box grown by `G3O_HEAD_GROW` (0.6 unit), in the whole atomic. Measured on the scratch cache, whole atomic:
+
+  | Model | head indices | head top over its light | what stays out |
+  |---|---|---|---|
+  | `lamppost1` | 39 of 132 | 0.036 block | the arm's root and the pole (at x 0.78) |
+  | `doublestreetlght1` | 84 of 195 | 0.022 block | the arm and the pole |
+  | `streetlamp2` | 174 of 246 | 0.053 block | the post below 4.8 units; its top stays as a stub at the crossbar |
+
+  `doublestreetlght1`'s damaged atomic keeps no head triangles, so the whole atomic is used, as standing lamps use it.
+- **Two heads on ste 96 and bil 576.** GTA2's tile draws two heads on a crossbar, at (0.30, 0.79) and (0.70, 0.79), 0.40 block apart (Task 3 findings §3). A new optional token, `heads <u> <v> [<u> <v>]`, gives the hung heads' points. Without it, one head hangs at `at`, or at the mean of a pair's two `at` points. ste 96 and bil 576 get `heads 0.30 0.79 0.70 0.79`. The few that stand (ste's 2, and bil's 576s among its 9 standing `doublestreetlght1`) keep one model, as today.
+- **The anchor.**
+  - **xy:** the head's light (the mean of the model's lights) lands on the head point, through `tile_to_block` for the face's flip and rotation. Standing lamps put their light the same way.
+  - **z:** the top of the head triangles is at the lid's surface, z + 1 (Ruling A), where GTA2 draws the lamp's picture. The head then hangs just under the plane the card was drawn in, and nothing pokes above it. The light sits 0.022 to 0.053 block lower.
+  - **Facing:** the standing fit's turn, unchanged. The model's arm (light minus origin) points along (at − pole) after the flip and rotation, the two-light rule applies, and the rule's `yaw` is added. A head therefore points away from GTA2's pole column, over the road, the way the tile's arm reaches. ste 98 and bil 578, whose arm runs to the left edge, point from the pole column at u −0.50 toward u 0.59. Both heads of a `heads` pair share the turn.
+  - **No arm and no pole are drawn.** That follows the owner's "no new pole" and the traffic precedent. `doublestreetlght1`'s 0.55-block arm would end in the air, short of GTA2's pole at 0.71 to 1.09 blocks.
+- **The lamp tile.** It is hidden under the head, as for standing lamps: every lid of the group, `V3D_LID`. GTA2's pole is kept. A hung lamp adds no `below` entry and marks its pole point's column in `pole_left`, as a refused lamp does today (Ruling L). A standing sibling therefore never takes the hung lamp's GTA2 pole away, and `pole_kept` keeps its meaning and its values.
+- **Light.**
+  - A hung head is a placement instance, drawn by `gta2_view3d_props_draw` with the props' rule: the prelight, plus `AMBIENT`, times the tint, times a lid level.
+  - Its lid level is the lamp tile's own: bits 10-11 of the hidden lid word, the light GTA2 drew that card with. A head has no foot, so `foot_light` does not apply.
+  - **Night tone:** `u.tone` is in U on main, but no shader reads it. Sky Task 5 is on branch `sky-t5`, not landed. Hung heads go through the props shader's `o.shade`, so they take the tone when sky Task 5 puts it there, with nothing more in this task.
+  - **Corona and light on the ground:** no corona, glow or pool is added here. The standing lamps have none either (Task 10's limit "No lights yet"). Sky Task 6 calls `gta2_view3d_night_prop(model, m)` for each placed instance that `props_draw` draws. A hung instance carries the whole model's matrix, so its 2dfx light, and with it the corona and the ground pool, lands at the head's lamp with no change.
+  - The controller writes both hand-offs into the sky ledger.
+- **Shadow:** none. The hung traffic heads have none, and standing lamps and trees have none ("lamp posts and trees have no shadow"). GTA III's pole shadow (`lamp_shad_64`) belongs to the pole, which a hung head does not have.
+
+**Files:**
+- Modify:
+  - `src/macos/gta2_props3d.h` and `src/macos/gta2_props3d.c`: the `heads` token, the head box, the hang, and the new counts.
+  - `tests/gta2_props3d_test.c`.
+  - `src/macos/gta2_view3d_props.m`: the hung instances are grouped, culled, lit and drawn with the head index buffers (`head_make`); the level line, the map-changed line and the 5 s line.
+  - `src/macos/gta2_view3d_props.h`: the comment only.
+  - `config/gta2-gta3-props.txt`: `heads` on ste 96 and bil 576; the header's lamp paragraph and the lines' "refused by height" comments.
+  - This plan's Table format: the `heads` token.
+  - The spec's "Estado": the owner's decision of 2026-12-12.
+  - Docs: `docs/macos.md` (the lamps paragraph near line 1677, the limits near line 1817), `docs/gta2-remaster-audit.md` (near lines 4588 and 4737), `README.md` (line 315) and `docs/PROGRESS.md`.
+- Not touched: the shaders, CMake, `gta2_view3d.m` and the loose objects' path.
+
+**Interfaces:**
+- Consumes:
+  - `g3o_head_tris`'s triangle rule and `G3O_HEAD_GROW`;
+  - `fit_lamp`'s turn;
+  - `tile_to_block`;
+  - `through_face` and `G3O_THROUGH`;
+  - Ruling L's `pole_left`;
+  - `head_make` and the `hb`/`hfirst`/`hcount` buffers in `gta2_view3d_props.m`.
+- Produces:
+  - **Table:**
+    - `g3o_tile_rule_t` gains `int nheads` (0: hang at `at`) and `float heads[2][2]`.
+    - Grammar: `... [heads <u> <v> [<u> <v>]]`, lamp only, each 0..1, at most once. Two points only on a `one` line.
+    - Parse errors name the line: `heads` on a trunk, a third point, a value outside 0..1, `heads` twice, and two points on a `pair`.
+  - `uint32_t g3o_head_box(const g3o_model_t *md, int atomic, float lo[3], float hi[3])`.
+    - It returns the head index count, as `g3o_head_tris` counts it, and the box of those triangles' vertices in model space.
+    - It returns 0 for no model, no lights, an atomic out of range or no head triangle, and leaves `lo` and `hi` untouched.
+    - `g3o_head_tris`, `g3o_head_box` and the head check in `through_face` share one static triangle test, so the three always agree.
+  - `int g3o_lamp_hang(const g3o_model_t *md, int atomic, float theta, const float at[2], float top, float m[12])`.
+    - It sets `m` to the model turned by `theta` (radians, the placement's `make_matrix` turn) at GTA III's size, with its lights' mean in xy on `at` (blocks) and the top of its head triangles at `top`.
+    - It returns `G3O_FIT_OK`, or `G3O_FIT_NOMODEL` for a NULL model, no lights, a bad atomic or no head triangle.
+  - `g3o_inst_t` gains `uint8_t hung` (1: draw the head triangles alone) and `uint8_t light` (a hung head's lid level, 0..3).
+  - `g3o_place_t` gains these counts:
+    - `hung`: lamp groups hung;
+    - `hung_heads`: instances, 2 for a `heads` pair;
+    - `hung_nocol`: of `hung`, the lids whose column has no ground;
+    - `keep_nohead`;
+    - `keep_wall`.
+  - **The meanings of the existing counts:**
+    - `road`, `solid`, `offmap`, `noground`, `height`, `reach` and `wall` still count the fit's refusals: why a lamp does not stand. Their values do not change.
+    - `placed` counts the standing props only, lamps and trees.
+    - `n` is `placed + hung_heads`.
+    - Every lamp group is exactly one of: standing, `hung`, `nomodel`, `keep_nohead`, `keep_wall` or `full`.
+  - **The level line:** "[3d] props: %s: %u GTA III props placed, %u lamp heads hung (%u lamps); lamps not standing: road %u, solid %u, off the map %u, no ground %u, height %u, reach %u, through a wall %u, no ground in the column %u; tiles kept: no model %u, no head %u, head through a wall %u, patch partly refused %u, patch with a tile in no crown %u, pool full %u; GTA2 poles kept %u (%.1f ms, %d chunks made again)".
+  - **The map-changed line:** "%u props placed and %u heads hung (%u and %u before)".
+  - **The 5 s line:** "%.1f GTA III props drawn (%.1f of them hung lamp heads) of %u placed".
+- Hands to the sky plan (the controller writes both into its ledger):
+  - Placed instances now include hung heads (`g3o_inst_t.hung`). `gta2_view3d_night_prop` takes them as it takes the others: the light is at the head and the pool falls on the ground under it.
+  - The props' `o.shade` is where sky Task 5's tone reaches them.
+
+- [ ] **Step 1: Write the failing tests.** They use hand-made models and in-memory caches, as `twin_model` does.
+  - **The test model `headlamp`:**
+    - a light at (2, 0, 5);
+    - a head triangle (1.8, −0.1, 4.9), (2.2, −0.1, 4.9), (2.0, 0.1, 5.3);
+    - an arm triangle (0, 0, 5), (2, 0, 5), (1, 0, 5.1);
+    - a pole quad at x −0.1..0.1, z −3..5;
+    - its box (−0.1, −0.1, −3) to (2.2, 0.1, 5.3).
+
+    Its light stands 8 units (1.5104 blocks) over its foot. Its head top is 0.3 unit (0.05664 block) over its light.
+  - `test_table_heads`:
+    - `heads 0.30 0.79 0.70 0.79` gives `nheads` 2 and the exact points;
+    - `heads 0.5 0.5` gives 1;
+    - no token gives 0;
+    - each of the five errors fails with its line number.
+  - `test_head_box`:
+    - `headlamp` gives 3, with box (1.8, −0.1, 4.9) to (2.2, 0.1, 5.3);
+    - `test_head_tris`'s model gives 6, with box (−3.9, −0.6, 2.3) to (−3.5, 0.9, 3.7);
+    - NULL, no lights and atomic 1 give 0, with `lo` untouched.
+  - `test_lamp_hang`: for theta 0, π/2, π and 1.0, with at (12.3, 7.6) and top 4.0:
+    - the light lands on (12.3, 7.6) within 1e-4;
+    - the head top's z is 4.0000 and the light's z is 3.94336, both within 1e-4;
+    - `m[10]` is S;
+    - `m[0]`, `m[1]`, `m[4]` and `m[5]` are S cos θ, S sin θ, S sin θ and −S cos θ within 1e-6 (`make_matrix`'s turn);
+    - the NOMODEL cases, including `testlamp` from the fixture (its light lies outside its own geometry, so it has no head).
+  - `test_place_hang_reasons`: a table of `headlamp` lines, on the `test_place_refuse` maps. For each refusal (road, solid, off the map, no ground at the foot, height at level 3, reach on a 761-like line, and a wall face that the standing model's arm crosses by more than `G3O_THROUGH` while its head stays clear, as `test_place_through` builds it):
+    - its fit counter is 1, `placed` 0, `hung` 1, `hung_heads` 1 and `n` 1;
+    - exactly one skip bit is set: the lamp's lid;
+    - the instance has `hung` 1 and `light` equal to the lid word's bits 10-11, using a word with bits 10-11 = 2;
+    - its light lands on the tile's `at` (`tile_point_world`) within 1e-4;
+    - its head top's z is the lid's z + 1. At level 3 the light's z is 3.94336.
+  - `test_place_hang_facing`: for all 4 rotations × 2 flips of a 750-like line hung for height (level 3), the hung matrix's turn (`m[0]`, `m[1]`, `m[4]`, `m[5]`) equals, within 1e-6, that of the same word standing at level 1. Its arm runs along (at − pole) with a positive dot product, as `check_lamp_fit` checks it.
+  - `test_place_hang_two_heads`: a `one` line with `heads 0.30 0.79 0.70 0.79`, hung for height, gives:
+    - 2 instances with the same turn;
+    - each light on its own point within 1e-4;
+    - `hung` 1, `hung_heads` 2 and one lid skipped.
+  - `test_place_hang_pair`: a `pair` hung for height gives one head, its light on the mean of the two `at` points, and both lids skipped.
+  - `test_place_hang_keep`. In each case below, nothing is skipped:
+    - `testlamp` refused for height gives `keep_nohead` 1 and `n` 0. Add `keep_nohead == 1` to the existing `test_place_refuse` cases, which otherwise stay as they are.
+    - A head crossing a wall face by 0.1 block gives `keep_wall` 1.
+    - A pool of 1 with one standing lamp and one tall lamp gives `full` 1.
+    - A missing model gives `nomodel` 1.
+  - `test_place_hang_nocol`: a `headlamp` lid over a column with no ground block gives `hung` 1, `hung_nocol` 1, every fit counter 0, and its lid skipped.
+  - `test_place_hang_pole_kept`: a standing and a hung lamp whose pole points share a column give `pole_kept` 1, with the column's `below` sides drawn. A hung lamp alone never hides a `below` side.
+  - `test_place_hang_standing_same`: the unchanged path. A standing 737-like lamp, placed with and without a tall neighbour, gives:
+    - the same instance, compared with `memcmp`, and the same `placed`;
+    - skip bitmaps that differ in exactly one bit, the tall lamp's lid.
+
+    The test also pins the group identity: groups = `placed` + `hung` + `nomodel` + `keep_nohead` + `keep_wall` + `full`, with no trees on the map.
+  - `test_real_props_table`:
+    - ste 96 and bil 576 have `nheads` 2 at (0.30, 0.79) and (0.70, 0.79);
+    - every lamp line's models are among `lamppost1`, `doublestreetlght1` and `streetlamp2`.
+- [ ] **Step 2: Build and run** `ctest -R gta2_props3d` through `slot.sh`.
+  - Expected: FAIL, with `g3o_lamp_hang`, `g3o_head_box` and the new fields undeclared.
+  - The game target from this tree still draws exactly as BASE does. With it, take the "before" half of Step 8's check, using the Task 10 setup (`work/o10/`: the audit tool's scripted routes and camera, `--props3d gta3|tiles`):
+    - the six places of Step 8, with `--props3d gta3`;
+    - one `--props3d tiles` reference at the bil girder.
+- [ ] **Step 3: Implement the pure C** in `gta2_props3d.c`:
+  - `lamp_turn`: the static turn shared by `fit_lamp` and the hang. `fit_lamp`'s results do not change, as its existing tests pin.
+  - The `heads` parser.
+  - `g3o_head_box` and `g3o_lamp_hang`.
+  - The hang in `place_lamp`, after any fit refusal:
+    - the head check uses `through_face` on the head triangles only;
+    - all of a lamp's heads go in, or none;
+    - no `below` entry;
+    - `pole_left` is marked.
+  - The no-ground-column lids: a lamp-rule lid that `floating_ok` refuses is hung alone, one head per tile, with no pairing. Patches still need ground.
+  - No allocation outside `g3o_place_init`.
+
+  Expected: Step 1's tests pass; ASan and UBSan are clean.
+- [ ] **Step 4: Draw** in `gta2_view3d_props.m`:
+  - `instances_make` groups by model, atomic and `hung`, so `g_gcount` grows to `nmodels × G3O_MAX_ATOMICS × 2`.
+  - A hung group makes its head buffers with `head_make`. A failure there is a GPU or memory failure (placement already refused headless models), and it drops everything, as a `model_make` failure does. Its message no longer names only traffic lights.
+  - A hung instance's `misc[0]` is its `light`.
+  - Its culling sphere is the head box's, from `g3o_head_box`, not the whole model's.
+  - `draw_group` and `props_draw_trans` draw a hung group with `hb`, `hfirst` and `hcount`.
+  - The three log lines, as in Interfaces.
+- [ ] **Step 5: The table.**
+  - Add `heads 0.30 0.79 0.70 0.79` to ste 96 and bil 576.
+  - Rewrite the header's lamp paragraph: a lamp that cannot stand hangs its head at its place, its tile hidden and GTA2's pole kept.
+  - Replace the lines' "refused by height (accepted by the owner)" with the hung counts.
+  - On wil 737, say that its tall ones hang `streetlamp2`'s bar.
+- [ ] **Step 6: Census on the real maps** with the real cache and the shipped table. Use a scratch tool linked to `gta2_props3d.c`, as Tasks 5 and 10 did; it is not committed.
+  - Expected:
+    - `placed` unchanged: wil 775, ste 366, bil 182;
+    - the fit counts unchanged, as in the table above;
+    - `hung` wil 210, ste 434 and bil 334, each plus that city's `hung_nocol`, which the report gives;
+    - `hung_heads` = `hung` + the ste 96 and bil 576 hung lamps;
+    - `keep_nohead`, `keep_wall` and `full` 0;
+    - `pole_kept` unchanged;
+    - the head indices and tops of the models table above.
+  - The tool also lists each city's hung lamps with their places and heights. Step 8 picks its places from that list.
+  - If any `keep_*` count is not 0, list the lamps and stop for the owner.
+- [ ] **Step 7: The full build gate**, through `slot.sh`. Expected: every target builds, `gta1` included, and the full `ctest --test-dir build-macos` passes.
+- [ ] **Step 8: One game check**, with the Task 10 setup, `GTA_AUDIO_MUTE=1` and the slot. Captures go to `work/o11/`, "before" from Step 2 and "after" from this build, at the same frame of the same scripted route, from the street camera and from above:
+  - wil: a 750 cobra head on a median (height);
+  - ste: a 96 pair of heads on a sign gantry over the road (road), and a 96 on a pole column 3 up (height);
+  - bil: the three lamps in the railway girder at (75.66, 121.5–123.5) (through a wall), and a 576 five up (height).
+
+  Each must be checked by eye:
+  - before: the flat card; after: GTA III's head where the card was, with no card left;
+  - ste 96 and bil 576 show two heads;
+  - GTA2's pole flats are still drawn;
+  - no head inside a wall, girder or deck;
+  - the head points away from its pole column.
+
+  Also, in the same run:
+  - **The placement line** of each city matches Step 6's numbers.
+  - **`--props3d tiles`** at the bil girder is pixel-identical to Step 2's reference in the lamps' region. The whole frame need not match: clock-driven things such as pickups and clouds move.
+  - **fps:** bil at 1080p with `--fps 120`, `gta3` against `tiles`, two alternating runs, as Task 10's fix round did (`work/o10/fps-fix1/`). Expected: the means within the earlier noise (about 2 fps) and the GPU time a flip within 0.1 ms.
+  - **One `leaks` reading** at the end of the bil run: 419 blocks / 20048 bytes, as before.
+
+  No replay this time: nothing here reads or writes guest memory, and the placement works on the map copy. The reviewer checks the diff for any guest access.
+- [ ] **Step 9: Docs.**
+  - The macos.md lamps paragraph and limits, the audit's two paragraphs, README and PROGRESS: the tall and hanging lamps are GTA III's heads hung at GTA2's place, with the hung counts by city and the fps rows. Also: no arm, no pole and no shadow for them; their light at night is the sky plan's.
+  - The spec's "Estado" gets the 2026-12-12 decision.
+  - This plan's Table format gets `heads`.
+- [ ] **Step 10: Commit:** "GTA3 street props for GTA2's 3D view: the tall and hanging lamps, GTA III's heads hung at GTA2's place".
