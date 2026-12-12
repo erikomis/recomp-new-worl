@@ -16,6 +16,7 @@
 #include "gta2_view3d_cars.h"                        /* gta2_view3d_cars_headlights */
 #include "gta2_view3d_corona.h"
 #include "gta2_view3d_night.h"
+#include "gta2_props3d.h"                           /* g3o_signal_lamp_of_frame */
 #include "gta2_view3d_peds.h"                        /* V3D_PED_BLOCKS_PER_UNIT: GTA III units to blocks */
 #include "gta2_view3d_shadow.h"
 #include "gta2_view3d_sky.h"
@@ -137,6 +138,43 @@ void gta2_view3d_night_prop(const char *model, const float m[12]) {
         float at[3];
         for (int r = 0; r < 3; r++) at[r] = m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3];
         gta2_view3d_night_lamp(at, &l[i], i, seed);
+    }
+}
+
+void gta2_view3d_night_signal(const float lens[3], int frame, float fade) {
+    int lamp = g3o_signal_lamp_of_frame(frame);
+    float rgb[3], size, fa = fade < 1.0f ? (fade > 0.0f ? fade : 0.0f) : 1.0f;
+    if (!g_on || !lens || lamp < 0 || !(fa > 0)) return;
+    if (g3s_signal_corona(lamp, &g_row, rgb, &size) < 0) return;
+    float dx = lens[0] - g_eye[0], dy = lens[1] - g_eye[1], dz = lens[2] - g_eye[2], d = sqrtf(dx * dx + dy * dy + dz * dz);
+    /* the corona: re3's traffic light corona, at any hour (the lamp is lit by the signal, not by the night); its colour has
+     * SprBght in it already, so no tone and no gta2_view3d_corona_bright() */
+    float in = g3s_corona_fade(d, G3S_SIGNAL_FAR) * fa;
+    if (in > 0) {
+        memo_t *m = memo("corona");
+        if (!m || !m->t) g_n_notex++;
+        else {
+            if (m->slot == -2) m->slot = gta2_view3d_corona_slot(m->t);
+            if (m->slot < 0) g_n_lost++;
+            else gta2_view3d_corona_add(m->slot, lens, size, rgb, in), g_n_corona++;
+        }
+    }
+    /* the light on the ground under the lens: the lamp's colour before SprBght (a row with SprBght 1 / 0.7 gives it), at
+     * LightOnGround / 8; kept for gta2_view3d_night_ground, the same list and bound as the lamps' pools */
+    float pa = g3s_signal_pool(&g_row) * fa;
+    if (pa > 0) {
+        g3s_row_t unit = g_row;
+        float prgb[3], psize;
+        unit.c[G3S_SPR_BGHT] = 1.0f / 0.7f;
+        if (g3s_signal_corona(lamp, &unit, prgb, &psize) < 0) return;
+        memo_t *m = memo("shad_exp");
+        if (!m || !m->t) g_n_notex++;
+        else if (g_npool >= V3D_NIGHT_POOLS) g_n_lost++;
+        else {
+            pool_t *p = &g_pool[g_npool++];
+            memcpy(p->at, lens, sizeof p->at), memcpy(p->rgb, prgb, sizeof p->rgb);
+            p->half = G3S_SIGNAL_POOL_HALF, p->alpha = pa, p->t = m->t;
+        }
     }
 }
 

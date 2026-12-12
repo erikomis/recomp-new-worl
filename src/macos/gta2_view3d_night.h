@@ -69,6 +69,15 @@ void gta2_view3d_night_prop(const char *model, const float m[12]);
  * size and intensity, flash type, all in GTA III's units as lights.bin has them; pos and range unread), its index
  * within its model (the flashes' phase) and its object's byte (g3s_seed). */
 void gta2_view3d_night_lamp(const float at[3], const g3s_light_t *l, uint32_t index, uint8_t seed);
+/* A traffic light's lit lamp (gta2_view3d_props_signal_lamp returned 2): its lens' centre at lens (blocks), the lamp bar's
+ * frame (549 red, 551 amber, 550 green) and its sprite fade (0..1). With the sky on, at any hour (re3 lights the lamp by
+ * the signal, not the night), queues re3's corona for that lamp (g3s_signal_corona: its colour times SprBght times 0.7,
+ * no tone, no gta2_view3d_corona_bright; faded by g3s_corona_fade at G3S_SIGNAL_FAR and by fade) and a pool of light on
+ * the ground under it (shad_exp, G3S_SIGNAL_POOL_HALF wide, the lamp's colour at g3s_signal_pool times fade), in the
+ * lamps' pool list, bound and loss count. Same call window as gta2_view3d_night_lamp: between gta2_view3d_night_frame and
+ * gta2_view3d_night_ground. A frame that lights no lamp (not 549 to 551), a sky that is classic or a call outside the
+ * window queues nothing. */
+void gta2_view3d_night_signal(const float lens[3], int frame, float fade);
 /* In the sprite pass, between gta2_view3d_shadow_frame and its flush (immediately before the flush, after the car and
  * people models and the objects): the pools kept, then the headlight beams. Ends the night's frame. */
 void gta2_view3d_night_ground(void);

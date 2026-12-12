@@ -885,6 +885,7 @@ int gta2_view3d_props_signal_lamp(id<MTLRenderCommandEncoder> e, const v3d_lamp_
             [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:DISC_SIDES * 3];
             memcpy(g_o_lamp_rgb[lamp], l->rgb, 3), g_o_lamp_seen[lamp] = 1;
             g_o_lamp_lit++;
+            out[0] = dm[3], out[1] = dm[7], out[2] = dm[11];   /* the lens' centre, for the sky's glow */
             return 2;
         }
         float f[2] = { sinf(l->heading), -cosf(l->heading) };

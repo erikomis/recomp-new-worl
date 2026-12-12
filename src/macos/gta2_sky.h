@@ -161,7 +161,7 @@ int g3s_night(float hour);
  *   0 on; 1 night; 2 flicker; 3 flicker when night or wet > 0.5;
  *   4 / 5 flash1 / at night: on while (ms + 128 index) & 0x200; 6 / 7 flash2: (ms + 256 index) & 0x400;
  *   8 / 9 flash3: (ms + 512 index) & 0x800; 10 / 11 random flicker / at night: on when seed > 16, else flicker with
- *   seed x 8; 12 the traffic light's own code (Task 7): 0 here; 13, 14 (the lift bridge's flashes, which GTA2 never
+ *   seed x 8; 12 the traffic light's own code (g3s_signal_corona, Task 7): 0 here; 13, 14 (the lift bridge's flashes, which GTA2 never
  *   has) and anything else: 0.
  * The flicker: on when (ms ^ s) & 0x60 or ((ms >> 11) ^ s) & 3 is not 0, s the seed (or the seed x 8). */
 int g3s_lamp_on(uint32_t flash, float hour, float wet, uint32_t ms, uint32_t index, uint8_t seed);
@@ -178,5 +178,17 @@ float g3s_corona_fade(float d, float far);
 float g3s_corona_fog_scale(float foggy, float d);
 /* A 2dfx light's pool on the ground: intensity / 255 x SprBght, clamped to 0..1 (re3); 0 when r is NULL. */
 float g3s_pool_alpha(uint32_t intensity, const g3s_row_t *r);
+
+/* ---- the traffic lights' glow (Task 7; re3's CTrafficLights::DisplayActualLight, Task 1's findings) ---- */
+/* The lit lamp's corona: lamp is the props' G3O_LAMP_* (0 top, red (1, 0, 0); 1 middle, amber (1, 128/255, 0); 2 bottom,
+ * green (0, 1, 0)), rgb that colour times SprBght times 0.7 (re3), *size the half side 1.75 x SprSz x 0.1888 blocks.
+ * 0, or -1 for any other lamp or a NULL row or output, leaving the outputs untouched. */
+int g3s_signal_corona(int lamp, const g3s_row_t *r, float rgb[3], float *size);
+/* The corona's far clip, 50 GTA III units in blocks, and the half side of the light on the ground under the lens, 8. */
+#define G3S_SIGNAL_FAR (50.0f * 0.1888f)
+#define G3S_SIGNAL_POOL_HALF (8.0f * 0.1888f)
+/* The light on the ground under the lens: the row's LightOnGround / 8 clamped to 0..1 (re3's LightOnGround, 8 its full
+ * strength); 0 when r is NULL. */
+float g3s_signal_pool(const g3s_row_t *r);
 
 #endif

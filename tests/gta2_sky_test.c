@@ -3,6 +3,7 @@
  * `python3 -I tools/gta3_xbox_sky.py fixture <dir>`; damaged copies are made
  * beside it (<dir>.t1 ...). Run under ASan/UBSan by CMake. */
 #include "gta2_sky.h"
+#include "gta2_props3d.h"                         /* G3O_LAMP_*: the order g3s_signal_corona takes */
 #include "gta2_view3d_cam.h"
 #include "gta2_view3d_shadow.h"                    /* V3D_SHADOW_STRENGTH, the classic shadows' */
 
@@ -624,6 +625,42 @@ static void test_lights_any_case(void)
     CHECK(g3s_lights(&cache, "TESTLAMP", &l) == 2 && l);
 }
 
+/* the traffic light's corona (re3 DisplayActualLight): the lamp's colour x SprBght x 0.7, 1.75 x SprSz blocks wide */
+static void test_signal_corona(void)
+{
+    g3s_row_t r;
+    float rgb[3] = { 9, 9, 9 }, size = 9;
+    g3s_mix(&cache, 12.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    CHECK(g3s_signal_corona(0, &r, rgb, &size) == 0);
+    CHECK(NEAR(rgb[0], 0.21, 1e-5) && NEAR(rgb[1], 0, 1e-5) && NEAR(rgb[2], 0, 1e-5));
+    CHECK(NEAR(size, 0.3304, 1e-4));
+    g3s_mix(&cache, 0.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    CHECK(g3s_signal_corona(1, &r, rgb, &size) == 0);
+    CHECK(NEAR(rgb[0], 0.7, 1e-5) && NEAR(rgb[1], 0.35137, 1e-5) && NEAR(rgb[2], 0, 1e-5));
+    CHECK(g3s_signal_corona(2, &r, rgb, &size) == 0);
+    CHECK(NEAR(rgb[0], 0, 1e-5) && NEAR(rgb[1], 0.7, 1e-5) && NEAR(rgb[2], 0, 1e-5));
+    rgb[0] = rgb[1] = rgb[2] = 5, size = 6;
+    CHECK(g3s_signal_corona(3, &r, rgb, &size) == -1);
+    CHECK(g3s_signal_corona(-1, &r, rgb, &size) == -1);
+    CHECK(rgb[0] == 5 && rgb[1] == 5 && rgb[2] == 5 && size == 6);
+    CHECK(g3s_signal_corona(0, NULL, rgb, &size) == -1);
+    CHECK(G3O_LAMP_TOP == 0 && G3O_LAMP_MIDDLE == 1 && G3O_LAMP_BOTTOM == 2);
+}
+
+/* the light under the lens: LightOnGround / 8, clamped */
+static void test_signal_pool(void)
+{
+    g3s_row_t r;
+    g3s_mix(&cache, 12.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    CHECK(NEAR(g3s_signal_pool(&r), 0.125, 1e-6));
+    r.c[G3S_LIGHT_ON_GROUND] = 16.0f;
+    CHECK(g3s_signal_pool(&r) == 1.0f);
+    r.c[G3S_LIGHT_ON_GROUND] = -3.0f;
+    CHECK(g3s_signal_pool(&r) == 0.0f);
+    CHECK(g3s_signal_pool(NULL) == 0.0f);
+    CHECK(NEAR(G3S_SIGNAL_FAR, 9.44, 1e-4) && NEAR(G3S_SIGNAL_POOL_HALF, 1.5104, 1e-4));
+}
+
 int main(int argc, char **argv)
 {
     char why[256];
@@ -655,6 +692,8 @@ int main(int argc, char **argv)
     test_shadow_strength();
     test_pool_alpha();
     test_lights_any_case();
+    test_signal_corona();
+    test_signal_pool();
     g3s_close(&cache);
     test_game_light();
     test_weight();

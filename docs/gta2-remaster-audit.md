@@ -4806,3 +4806,38 @@ antes nem agora: wil 58, ste 25, bil 368 (bil 576 nas vigas sobre a rua é a
 maior parte), listados com o lugar em `work/o11/nonfloat-*.txt`. Continuam
 ladrilhos do GTA 2. As cabeças penduradas não têm luz própria: a luz 2dfx
 delas é do trabalho da noite.
+
+## Céu do GTA III: o brilho do semáforo aceso (tarefa 7 do céu)
+
+O semáforo do GTA 2 tem uma barra de lâmpadas (tipo 0xFF) cujo quadro diz a cor
+(549 vermelho, 551 âmbar, 550 verde). Com "objetos 3D" no GTA III, as props
+acendem uma lâmpada só, a da cabeça de `trafficlight1` voltada para o sentido da
+barra (`gta2_view3d_props_signal_lamp`, regra AA); o re3 acende a cabeça voltada
+para a câmera. Vale a regra das props: o céu a segue, para haver um só caminho do
+quadro à cor (K5). Cada barra tem exatamente uma carcaça (a 0,094 bloco, mesmo
+rumo), então o pareamento não é ambíguo nem cruza a junção. Uma cabeça pendurada
+(`g3o_signal_hang`, onde o alcance recusa o poste) acende do mesmo jeito: a mesma
+`g3o_signal_lamp` dá a lente nos dois caminhos.
+
+Quando a lâmpada é desenhada, `gta2_view3d_props_signal_lamp` devolve 2 e, em
+`out`, o centro da lente (a translação da matriz de `g3o_signal_lamp`, em
+blocos). `draw_sprites` chama então `gta2_view3d_night_signal(centro, quadro,
+fade)`, entre `night_frame` e `night_ground`, em qualquer hora (o re3 acende o
+semáforo pelo sinal, não pela noite). Com o céu clássico nada é enfileirado e fica
+só o disco aceso das props (K13).
+
+- **Corona** (`g3s_signal_corona`, re3 `DisplayActualLight`): cor da lâmpada
+  (vermelho 1,0,0; âmbar 1,128/255,0; verde 0,1,0) × SprBght × 0,7, lado de
+  1,75 × SprSz × 0,1888 bloco, desvanecida por `g3s_corona_fade` a
+  `G3S_SIGNAL_FAR` (50 unidades) e pelo fade da barra. Sem tom e sem
+  `gta2_view3d_corona_bright()`: o brilho é o SprBght do céu. Textura `corona`.
+- **Luz no chão** (`g3s_signal_pool`): `shad_exp`, meio lado de 8 unidades, a cor
+  da lâmpada antes do SprBght, alfa LightOnGround / 8 (0 a 1) vezes o fade, em
+  todas as horas; usa a lista e o limite das poças da tarefa 6, e o excesso entra
+  em "lost".
+- **Não desenhado:** a luz pontual do re3 (alcance 8, de noite ou com neblina): a
+  vista 3D não ilumina modelo nenhum por luzes pontuais.
+
+Testes: `test_signal_corona` e `test_signal_pool` em `tests/gta2_sky_test.c`
+(inclusive a ordem `G3O_LAMP_*`). Sem execução do jogo nesta tarefa: as capturas
+ficam para a tarefa 10.

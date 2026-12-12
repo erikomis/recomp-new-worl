@@ -616,3 +616,22 @@ float g3s_pool_alpha(uint32_t intensity, const g3s_row_t *r)
     a = (float)intensity / 255.0f * r->c[G3S_SPR_BGHT];
     return a > 0.0f ? (a < 1.0f ? a : 1.0f) : 0.0f;
 }
+
+int g3s_signal_corona(int lamp, const g3s_row_t *r, float rgb[3], float *size)
+{
+    static const float col[3][3] = { { 1.0f, 0.0f, 0.0f }, { 1.0f, 128.0f / 255.0f, 0.0f }, { 0.0f, 1.0f, 0.0f } };
+    float k;
+    if (lamp < 0 || lamp > 2 || !r || !rgb || !size) return -1;
+    k = r->c[G3S_SPR_BGHT] * 0.7f;
+    for (int i = 0; i < 3; i++) rgb[i] = col[lamp][i] * k;
+    *size = 1.75f * r->c[G3S_SPR_SZ] * 0.1888f;
+    return 0;
+}
+
+float g3s_signal_pool(const g3s_row_t *r)
+{
+    float a;
+    if (!r) return 0.0f;
+    a = r->c[G3S_LIGHT_ON_GROUND] / 8.0f;
+    return a > 0.0f ? (a < 1.0f ? a : 1.0f) : 0.0f;
+}

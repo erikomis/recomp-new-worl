@@ -123,7 +123,9 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o);
  * frame's colour; 1 with out the place its card moves to (the heads' middle,
  * a hair in front) when the housing was drawn but the lamp cannot be (a
  * frame not 549-551, no colour, no three lights); 0 when its housing kept its
- * card (the bar stays). On 2 the encoder's state is the props', as above. */
+ * card (the bar stays). On 2 out also takes the lit lens' centre, world blocks (the translation of g3o_signal_lamp's
+ * matrix: the lens' dome, 0.01 in front of it), for a fitted and a hung head alike (the sky's glow, Task 7). On 2 the
+ * encoder's state is the props', as above. */
 int gta2_view3d_props_signal_lamp(id<MTLRenderCommandEncoder> e, const v3d_lamp_t *l, float out[3]);
 #endif
 

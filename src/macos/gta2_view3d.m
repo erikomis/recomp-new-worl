@@ -1807,7 +1807,7 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
             v3d_lamp_t l = { { s->pos[0], s->pos[1], s->pos[2] }, s->heading, s->obj_frame, { s->roof[0], s->roof[1], s->roof[2] },
                              s->roof_ok, g_fade[i] };
             int r = gta2_view3d_props_signal_lamp(e, &l, at);
-            if (r == 2) model[i] = 1;
+            if (r == 2) model[i] = 1, gta2_view3d_night_signal(at, l.frame, l.alpha);
             else if (r == 1) memcpy(s->pos, at, sizeof at);
         }
     }
