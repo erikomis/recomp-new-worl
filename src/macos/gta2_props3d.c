@@ -726,8 +726,9 @@ void g3o_object_footprint(const g3o_model_t *md, const float m[12], float spread
 #define NCELL (256 * 256 * 8)
 #define EPS 1e-4f
 
-enum { R_OK, R_ROAD, R_SOLID, R_OFFMAP, R_NOGROUND, R_HEIGHT, R_NOMODEL, R_REACH };   /* = G3O_FIT_*, in that order */
-_Static_assert(R_REACH == G3O_FIT_REACH && R_ROAD == G3O_FIT_ROAD && R_NOMODEL == G3O_FIT_NOMODEL, "the fit reasons are the placement's");
+enum { R_OK, R_ROAD, R_SOLID, R_OFFMAP, R_NOGROUND, R_HEIGHT, R_NOMODEL, R_REACH, R_WALL };   /* = G3O_FIT_*, in that order */
+_Static_assert(R_REACH == G3O_FIT_REACH && R_ROAD == G3O_FIT_ROAD && R_NOMODEL == G3O_FIT_NOMODEL && R_WALL == G3O_FIT_WALL,
+               "the fit reasons are the placement's");
 
 static uint32_t cell_id(int x, int y, int z) { return ((uint32_t)y * 256 + (uint32_t)x) * 8 + (uint32_t)z; }
 
@@ -973,6 +974,7 @@ static void count_reason(g3o_place_t *p, int rc)
     case R_HEIGHT: p->height++; break;
     case R_NOMODEL: p->nomodel++; break;
     case R_REACH: p->reach++; break;
+    case R_WALL: p->wall++; break;
     default: break;
     }
 }
@@ -1009,6 +1011,145 @@ static void hide_below(g3o_place_t *p, const v3d_dmap_t *m, const g3o_below_t *b
     }
 }
 
+/* ---- through a drawn face (Task 10) ----
+ * A face the lamp's model would pass through: a plain block's side at its edge (left x, right x + 1, top y, bottom
+ * y + 1; levels z to z + 1) or its flat lid (z + 1), as gta2_view3d_map.c's box_sides and lid draw them (codes 0, 62
+ * and 63; a slope's, a diagonal's or a partial block's faces are not looked at). Not the group's own lids (the lamp
+ * hides them) nor another floating lid of the rule's tile (a neighbouring lamp card, hidden when its own lamp stands:
+ * wil's 203 pairs back to back at (171-172, 198-199)), not a side of one of the rule's `below` tiles (GTA2's pole, hidden with it), nor a face an earlier
+ * placement hid. */
+typedef struct {
+    int axis;                       /* the plane: 0 x = c, 1 y = c, 2 z = c (a lid) */
+    float c, a0, b0;                /* the face: [a0, a0 + 1] x [b0, b0 + 1] in the plane's other two axes, in order */
+} face_t;
+
+#define MAX_FACES 64
+
+static int has_tile_word(unsigned w) { unsigned t = w & 0x3FF; return t != 0 && t != 1023; }
+
+static int below_tile(const g3o_tile_rule_t *r, unsigned tile)
+{
+    int k;
+    for (k = 0; k < r->nbelow; k++)
+        if (r->below[k] == tile) return 1;
+    return 0;
+}
+
+static int own_lid(const grp_t *g, int x, int y, int z)
+{
+    int k;
+    for (k = 0; k < g->n; k++)
+        if (g->x[k] == x && g->y[k] == y && g->z == z) return 1;
+    return 0;
+}
+
+/* The drawn faces in the cells the box lo..hi (world) touches, at most MAX_FACES (the rest not looked at). */
+static int faces_near(const g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const grp_t *g, const float lo[3],
+                      const float hi[3], face_t *f)
+{
+    int n = 0, X, Y, Z, e;
+    int x0 = (int)floorf(lo[0]), x1 = (int)floorf(hi[0]), y0 = (int)floorf(lo[1]), y1 = (int)floorf(hi[1]);
+    int z0 = (int)floorf(lo[2]) - 1, z1 = (int)floorf(hi[2]);
+    if (z0 < 0) z0 = 0;
+    if (z1 > 7) z1 = 7;
+    for (Y = y0; Y <= y1; Y++)
+        for (X = x0; X <= x1; X++)
+            for (Z = z0; Z <= z1; Z++) {
+                const uint8_t *b = v3d_block(m, X, Y, Z);
+                int code;
+                if (!b) continue;
+                code = b[11] >> 2;
+                if (code != 0 && code < 62) continue;
+                if (has_tile_word(u16at(b + 8)) && !own_lid(g, X, Y, Z) &&
+                    !((u16at(b + 8) & 0x3FF) == (unsigned)r->tile && floating_word(m, X, Y, Z) >= 0) && !g3o_skip((void *)p, X, Y, Z, V3D_LID) &&
+                    (float)(Z + 1) > lo[2] && (float)(Z + 1) < hi[2] && n < MAX_FACES)
+                    f[n++] = (face_t){ 2, (float)(Z + 1), (float)X, (float)Y };
+                for (e = 0; e < 4; e++) {
+                    unsigned w = u16at(b + 2 * e);
+                    if (!has_tile_word(w) || below_tile(r, w & 0x3FF) || g3o_skip((void *)p, X, Y, Z, V3D_LEFT + e) || n >= MAX_FACES)
+                        continue;
+                    if (e < 2) f[n++] = (face_t){ 0, (float)(X + e), (float)Y, (float)Z };
+                    else f[n++] = (face_t){ 1, (float)(Y + e - 2), (float)X, (float)Z };
+                }
+            }
+    return n;
+}
+
+/* Does the triangle w cross the face f inside its square (a hair in from its edges)? Its cut by f's plane, a segment,
+ * clipped to the square (Liang-Barsky). */
+static int tri_crosses(const float w[3][3], const face_t *f)
+{
+    static const int OA[3] = { 1, 0, 0 }, OB[3] = { 2, 2, 1 };       /* the plane's other two axes */
+    float d[3], pt[3][2], t0 = 0, t1 = 1;
+    int j, np = 0, pos = 0, neg = 0, a = OA[f->axis], b = OB[f->axis];
+    for (j = 0; j < 3; j++) {
+        d[j] = w[j][f->axis] - f->c;
+        pos |= d[j] > EPS, neg |= d[j] < -EPS;
+    }
+    if (!pos || !neg) return 0;
+    for (j = 0; j < 3 && np < 2; j++) {
+        int k = (j + 1) % 3;
+        if ((d[j] > 0) == (d[k] > 0) || fabsf(d[j] - d[k]) < 1e-9f) continue;
+        float t = d[j] / (d[j] - d[k]);
+        pt[np][0] = w[j][a] + (w[k][a] - w[j][a]) * t, pt[np][1] = w[j][b] + (w[k][b] - w[j][b]) * t;
+        np++;
+    }
+    if (np < 2) return 0;
+    {
+        const float m = 1e-3f, lo[2] = { f->a0 + m, f->b0 + m }, hi[2] = { f->a0 + 1 - m, f->b0 + 1 - m };
+        float dl[2] = { pt[1][0] - pt[0][0], pt[1][1] - pt[0][1] };
+        for (j = 0; j < 2; j++) {
+            float pp[2] = { -dl[j], dl[j] }, q[2] = { pt[0][j] - lo[j], hi[j] - pt[0][j] };
+            for (int s = 0; s < 2; s++) {
+                if (fabsf(pp[s]) < 1e-9f) {
+                    if (q[s] < 0) return 0;
+                } else {
+                    float r = q[s] / pp[s];
+                    if (pp[s] < 0) { if (r > t1) return 0; if (r > t0) t0 = r; }
+                    else { if (r < t0) return 0; if (r < t1) t1 = r; }
+                }
+            }
+        }
+    }
+    return t0 <= t1;
+}
+
+/* R_WALL when the lamp's model, at mat, goes more than G3O_THROUGH past a drawn face it crosses: past a side away from
+ * its base, above a lid; else R_OK. Looked at only where the model's box meets a drawn face. */
+static int through_face(const g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const grp_t *g,
+                        const g3o_model_t *md, int atomic, const float mat[12])
+{
+    const g3o_atomic_t *at = &md->atomics[atomic];
+    face_t f[MAX_FACES];
+    float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+    int nf, k, i;
+    uint32_t t;
+    for (k = 0; k < 8; k++) {
+        float q[3] = { k & 1 ? md->bbox_max[0] : md->bbox_min[0], k & 2 ? md->bbox_max[1] : md->bbox_min[1],
+                       k & 4 ? md->bbox_max[2] : md->bbox_min[2] };
+        for (i = 0; i < 3; i++) {
+            float v = mat[4 * i] * q[0] + mat[4 * i + 1] * q[1] + mat[4 * i + 2] * q[2] + mat[4 * i + 3];
+            if (v < lo[i]) lo[i] = v;
+            if (v > hi[i]) hi[i] = v;
+        }
+    }
+    nf = faces_near(p, m, r, g, lo, hi, f);
+    for (t = 0; nf && t + 2 < at->nidx; t += 3) {
+        float w[3][3];
+        for (k = 0; k < 3; k++) {
+            const float *q = at->verts[at->idx[t + k]].pos;
+            for (i = 0; i < 3; i++) w[k][i] = mat[4 * i] * q[0] + mat[4 * i + 1] * q[1] + mat[4 * i + 2] * q[2] + mat[4 * i + 3];
+        }
+        for (i = 0; i < nf; i++) {
+            float far = f[i].axis == 2 ? 1.0f : mat[f[i].axis == 0 ? 3 : 7] < f[i].c ? 1.0f : -1.0f, depth = 0;
+            if (!tri_crosses(w, &f[i])) continue;
+            for (k = 0; k < 3; k++) depth = fmaxf(depth, far * (w[k][f[i].axis] - f[i].c));
+            if (depth > G3O_THROUGH) return R_WALL;
+        }
+    }
+    return R_OK;
+}
+
 /* A lamp: placed, its lid hidden and its pole's sides kept for later (hide_below, once every lamp is judged); or refused,
  * its pole point's column then keeps GTA2's pole for every lamp (Ruling L: a lamp card is never left without its pole). */
 static void place_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, const grp_t *g)
@@ -1019,6 +1160,7 @@ static void place_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_
     if (!md || !md->nlights) p->nomodel++, rc = R_NOMODEL;
     else if (p->n >= p->cap) p->full++, rc = -1;
     else if ((rc = fit_lamp(m, r, md, g, mat, &fx, &fy, &glvl)) != R_OK) count_reason(p, rc);
+    else if ((rc = through_face(p, m, r, g, md, md->whole, mat)) != R_OK) count_reason(p, rc);
     if (rc != R_OK) {
         if (pole_cell(r, g, &pcx, &pcy)) p->pole_left[pcy * 256 + pcx] = 1;
         return;
@@ -1122,6 +1264,20 @@ static int patch_trees(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_
     return (int)refused;
 }
 
+/* GTA2's spire on a canopy lid (x, y, z): the block over it, a 3-sided diagonal slope (codes 49-52, lid tile 1023) that
+ * rises to the crown's centre (gta2_view3d_map.c's mode 2: its sloped face is drawn as its left or right side, its walls
+ * as the sides on the edges at its top corner); all four of its side kinds are hidden with the lid. Anything else
+ * there is left. */
+static void hide_spire(g3o_place_t *p, const v3d_dmap_t *m, int x, int y, int z)
+{
+    const uint8_t *b = z < 7 ? v3d_block(m, x, y, z + 1) : NULL;
+    int code, e;
+    if (!b) return;
+    code = b[11] >> 2;
+    if (code < 49 || code > 52 || (u16at(b + 8) & 0x3FF) != 1023) return;
+    for (e = 0; e < 4; e++) hide(p, x, y, z + 1, V3D_LEFT + e);
+}
+
 static void place_patch(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, uint32_t n)
 {
     uint32_t ntrees, stray, i;
@@ -1134,6 +1290,7 @@ static void place_patch(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule
     for (i = 0; i < n; i++) {
         uint32_t id = p->queue[i];
         hide(p, (int)((id >> 3) & 255), (int)(id >> 11), (int)(id & 7), V3D_LID);
+        hide_spire(p, m, (int)((id >> 3) & 255), (int)(id >> 11), (int)(id & 7));
     }
 }
 
@@ -1144,7 +1301,7 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
     memset(p->skip, 0, NCELL);
     memset(p->state, 0, NCELL);
     memset(p->pole_left, 0, 256 * 256);
-    p->n = p->placed = p->road = p->solid = p->offmap = p->noground = p->height = p->nomodel = p->reach = p->patch_partial = p->patch_stray = p->full = 0;
+    p->n = p->placed = p->road = p->solid = p->offmap = p->noground = p->height = p->nomodel = p->reach = p->wall = p->patch_partial = p->patch_stray = p->full = 0;
     p->pole_kept = p->nbelow = 0;
     if (!m || !t || !style || !c) return 0;
     for (y = 0; y < 256; y++)
@@ -1204,7 +1361,8 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
 
 const char *g3o_fit_reason(int rc)
 {
-    static const char *const n[G3O_FIT_NREASONS] = { "ok", "road", "solid", "off the map", "no ground", "height", "no model", "reach" };
+    static const char *const n[G3O_FIT_NREASONS] = { "ok", "road", "solid", "off the map", "no ground", "height", "no model", "reach",
+                                                                "wall" };
     return rc >= 0 && rc < G3O_FIT_NREASONS ? n[rc] : "?";
 }
 

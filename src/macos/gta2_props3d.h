@@ -172,9 +172,10 @@ typedef struct {
     /* why groups were not placed (a group counted once, its first reason; a patch counted as patch_stray when a tile
      * belongs to no crown, else as patch_partial when it has any refused tree, each refused tree then counted by its
      * reason too; reach: the model's base would stand more
-     * than a block from the tile's own pole point; pole_kept: a placed lamp's GTA2 pole column whose sides stay, because
+     * than a block from the tile's own pole point; wall: the model would go through a drawn face, a wall, a fence, a
+     * girder's side or a deck, G3O_THROUGH; pole_kept: a placed lamp's GTA2 pole column whose sides stay, because
      * another lamp whose pole point falls in it was not placed, Ruling L) */
-    uint32_t placed, road, solid, offmap, noground, height, nomodel, reach, patch_partial, patch_stray, full, pole_kept;
+    uint32_t placed, road, solid, offmap, noground, height, nomodel, reach, wall, patch_partial, patch_stray, full, pole_kept;
     uint8_t *skip;                  /* [256*256*8]: bit V3D_* kind of the block (x, y, z) is hidden */
     uint8_t *state;                 /* scratch of g3o_place_map */
     uint32_t *queue;                /* scratch of g3o_place_map */
@@ -190,7 +191,11 @@ void g3o_place_free(g3o_place_t *p);                /* safe twice */
  * instances, the skips and the counts are rebuilt, so it is run again after
  * the map changes. Returns the instance count (also p->n). style is the
  * map's style name ("wil", "ste", "bil"); NULL, or any argument NULL, places
- * nothing. A full pool counts p->full and places nothing more. */
+ * nothing. A full pool counts p->full and places nothing more. A placed
+ * crown hides its canopy lids and, on each, GTA2's spire (the 3-sided
+ * diagonal slope, codes 49-52 with lid tile 1023, that rises to the crown's
+ * centre); a lamp whose model would go through a drawn face is refused
+ * (wall, G3O_THROUGH). */
 int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, const char *style, const g3o_cache_t *c);
 /* The callback of v3d_chunk_faces_skip: p is the g3o_place_t. */
 int g3o_skip(void *p, int x, int y, int z, int kind);
@@ -250,13 +255,21 @@ void g3o_spin(double t, float *yaw, float *lift);
  * half a block or more, so that a wall beside the object (its top a block
  * over the object's floor) is not taken for its ground. */
 #define G3O_SHADOW_RISE 0.49f
+
+/* How far (blocks) a lamp's model may go past a drawn face it crosses before it is refused as "wall" (g3o_place_map):
+ * more is a pole through a wall, a fence, a girder's lattice or a deck (Task 10: bil's three doublestreetlght1 inside
+ * the railway girder at x 75.66, their arms out through its side by 0.12 to 0.23; wil's and ste's lamps under a
+ * gantry's deck, the pole up through it by 0.95). Less is a pole's back against the wall it is mounted on, as the
+ * three maps measure it: lamppost1 0.010 to 0.018, doublestreetlght1 0.040. */
+#define G3O_THROUGH 0.0625f
 void g3o_object_footprint(const g3o_model_t *md, const float m[12], float spread, float drop, float c[2], float *z,
                           float *heading, float half[2]);
 
 /* The reasons a fit is refused (as the placement counts them): 0 ok. */
 enum { G3O_FIT_OK, G3O_FIT_ROAD, G3O_FIT_SOLID, G3O_FIT_OFFMAP, G3O_FIT_NOGROUND, G3O_FIT_HEIGHT, G3O_FIT_NOMODEL, G3O_FIT_REACH,
-       G3O_FIT_NREASONS };
-const char *g3o_fit_reason(int rc);                 /* "ok", "road", "solid", "off the map", "no ground", "height", "no model", "reach" */
+       G3O_FIT_WALL, G3O_FIT_NREASONS };
+const char *g3o_fit_reason(int rc);                 /* "ok", "road", "solid", "off the map", "no ground", "height", "no model", "reach",
+                                                     * "wall" */
 
 /* A traffic light's model (a pole with an arm, its signal heads at the arm's
  * end facing both ways along the model's Y: trafficlight1) for GTA2's

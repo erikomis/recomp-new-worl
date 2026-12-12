@@ -1539,9 +1539,9 @@ hard black rectangle the 3D view drew under every car since mode A's boxes.
   with the shadows in three of the four rows and higher in one, all within
   the runs' spread. So no cost of the shadows shows at this resolution of
   measurement; a cost of a few frames a second at 4K in ste, where runs of
-  one option spread by 14 to 20, cannot be ruled out. The machine was shared
-  but quieter than for the first table: load average 2.7 to 4.5 at the runs'
-  starts; the machine slot kept other builds and game runs out, while other
+  one option spread by 14 to 20, cannot be ruled out. The machine was shared,
+  and about as busy as for the first table: load average 2.7 to 4.5 at the
+  runs' starts, against about 3.5 then; the machine slot kept other builds and game runs out, while other
   apps (a system process at about 70% of one core, the window server, a
   browser, the editor) used the CPU; wil's 1080p drive read 115 as in earlier
   sessions. Not measured on an idle machine, at 60 fps or at 1440p.
@@ -1568,7 +1568,8 @@ hard black rectangle the 3D view drew under every car since mode A's boxes.
   offset (a car's and a person's shadow lie straight under them: GTA2 has no
   sun, and GTA III's ped shadow leans away from its sun), a fixed strength
   (GTA III's midday 150/255: no night or weather change, GTA2 has no clock),
-  no shadows for street objects, lamp posts or flying parts, a person thrown
+  no shadows for lamp posts, trees or flying parts (the loose street objects
+  have theirs with the GTA III objects, below), a person thrown
   or falling has one only while drawn as a model (the thrown states are
   sprites), a person's shadow is faint on dark asphalt (shad_ped's peak alpha
   196 times 150/255, about 0.45 at its middle on a 0.2-block square: GTA III's
@@ -1576,6 +1577,200 @@ hard black rectangle the 3D view drew under every car since mode A's boxes.
   captured (none was reached). The margin and the person's size were fitted
   by eye against captures (a van's rim showed 1-2 pixels past the body), with
   no GTA III picture beside them.
+
+**3D objects from your GTA III** (`gta2_props3d.{c,h}`, `gta2_view3d_props.{h,m}`,
+`config/gta2-gta3-props.txt`). The same disc gives the street furniture: GTA2's
+lamp tiles become GTA III lamp posts, its tree canopies GTA III trees, and its
+loose objects (cones, bins, boxes, barrels, hydrants, benches, barriers,
+phones, the traffic light, the pickups) GTA III models.
+- **Convert your disc once**, from the repository:
+  `python3 tools/gta3_xbox_props.py convert "<your GTA III Xbox .iso>" build-macos/bin/gta3-props`.
+  It writes `gta3-props/` (about 2.2 MB: 119 props, 25 lights, 152 textures;
+  `newsstand1`'s `glass1` is not on the disc and draws untextured). Nothing
+  of the game goes into the repository. The objects' ground shadows use the
+  cars' cache's `shad_ped` (convert the cars again if it predates the
+  shadows); with an older cars cache the objects have none.
+- **Options.** `[game] props3d=gta3|tiles` (default `gta3`) and `props3d_dir`
+  (default `gta3-props/` beside the ini); the F10 "3D objects" item (GTA2
+  only) switches "GTA III models" and "Tiles" mid-game and rebuilds the map
+  both ways; the audit tool takes `--props3d` and `--props3d-dir`. With
+  `tiles`, a missing or invalid folder, or a GPU failure, the 3D view is
+  today's, and `[3d] props: ...` says why once.
+- **What is drawn.**
+  - *Lamps (stage 1).* A lamp tile (wil 203, 737, 750; ste 96, 98; bil 576,
+    578, 895) is replaced by a GTA III post standing on the pavement at the
+    tile's pole point, its light on the tile's lamp, GTA2's flat pole sides
+    hidden only when every lamp hanging from that pole stands. A lamp is not
+    placed, and the tile stays, when its foot would be on a road, in a solid
+    block, off the map or with no ground, when its light would be more than
+    a level from the tile's, more than a block from GTA2's pole, or when the
+    model would go through a drawn face (a wall, a fence, the railway
+    girder's lattice, a deck over it) by more than 1/16 block.
+  - *Trees (stage 2).* One GTA III broadleaf tree (`veg_tree1`, `veg_treea3`,
+    `veg_treenew08`, `veg_treenew16`) per GTA2 crown, its trunk on the
+    crown's centre; the crown's canopy lids and the spire GTA2 builds over
+    each (a 3-sided diagonal slope rising to the centre) are hidden with it.
+    wil 72 trees, ste 364, bil 119; none refused.
+  - *Loose objects (stage 3).* Read once per drawn sprite of type 4 or 5
+    (a code or map object; a particle is never read), by the kind
+    `[[spr+8]+0x18]`: the table's `object` lines give the model and its pose
+    (standing, damaged, lying, falling, hidden). A knocked cone lies down at
+    once (its fall countdown reads 0 in play). The traffic light's housing
+    (kind 170) is `trafficlight1` fitted to the crossing, and GTA2's lamp bar
+    (kind 255) lights the matching lens of its head (frame 549 red on top,
+    551 amber in the middle, 550 green at the bottom), an emissive disc of
+    0.45 the lamp spacing in the frame's colour. Weapons, power-ups, the
+    token (`package1`), the kill-frenzy skull and the briefcase spin (a turn
+    in 2.048 s, bobbing 0.05 block); the car mine lies still; oil, flat
+    remains, the bollard, the gang signs and kind 149 are GTA2's own sprite
+    laid flat on the ground (a decal). Bullets in flight and their hits
+    (kinds 254, 265, 120) are left to the shots work. Every 3D object but a
+    decal has GTA III's `shad_ped` blob under it (with "3D effects" on),
+    laid on each block's ground, ramps included.
+  - Light: the model's prelight with the cars' ambient rule, times the scene
+    tint and the light level of the lid at its foot; no sun term.
+- **Measured** (`work/o10/`, local evidence, not committed: the scripts, logs,
+  captures and the owner's folder `work/o10/owner/` with its `INDEX.txt`; the
+  props and cars caches converted from the owner's disc into a scratch
+  folder, the people's the owner's own, read only). One combined pass for
+  the three stages (the owner's ruling: the game runs wait for the plan's
+  last task).
+  - *Placement*, the `[3d] props:` line at each level start (the same in
+    every run, 3.0-3.8 ms):
+
+    | City | GTA III props | lamps | trees | kept as tiles: road | no ground | height | through a wall | other |
+    |---|---|---|---|---|---|---|---|---|
+    | wil | 775 | 703 | 72 | 2 | 21 | 183 | 3 | solid 1 |
+    | ste | 366 | 2 | 364 | 224 | 9 | 193 | 4 | solid 4 |
+    | bil | 182 | 63 | 119 | 54 | 20 | 248 | 11 | solid 1 |
+
+    Every crown has its tree and no patch is refused (patch partly refused 0,
+    a tile in no crown 0); no lamp is off the map, out of reach, without a
+    model, or left for a full pool. ste's and bil's tall lamps are kept as
+    tiles: their light would hang more than a level over the post's base
+    (ste 193 and bil 248 refused for height, wil 183), so ste shows 2 GTA
+    III lamps (`doublestreetlght1`).
+  - *Two defects found in the captures and fixed.* (1) Bil's three
+    `doublestreetlght1` at (75.66, 121.5-123.5) stood on the lower deck of
+    the railway's lattice girder, inside it, their arms out through the
+    lattice by 0.12-0.23 block (`work/o10/png/girder-before-after-tiles-00990.png`:
+    before, after, tiles). The same held for 15 more: the other girder's
+    three at (112.66, 211.5-213.5), four at (230-235, 3.34), one at (13.5,
+    83.66), two in wil at (83.49 and 108.49, 60.17) and one in ste at (10.5,
+    40.66) with an arm through a drawn side, and one in wil and three in ste
+    whose post rose through a deck over it (0.95 block). These are exactly
+    the 18 lamps of `below` rules whose pole column has no GTA2 pole: there
+    GTA2's lamp hangs from a girder, a gantry or a deck, and a GTA III post
+    would be invented. A lamp is now refused when its model goes more than
+    1/16 block (`G3O_THROUGH`) through a drawn face: a plain block's side on
+    its edge, or its flat lid; not its own group's lids, not a floating lid
+    of its own tile (wil's back-to-back 203 pairs at (171-172, 198-199)), not
+    a `below` side (GTA2's pole, hidden with it), not a face already hidden.
+    Under 1/16 is a post touching the wall it is fixed to (`lamppost1`
+    0.010-0.018, `doublestreetlght1` 0.040 on the three maps). Refused: wil
+    3, ste 4, bil 11, those 18 and no other lamp changed. (2) Over each
+    canopy tile GTA2 builds a spire, a 3-sided diagonal slope (codes 49-52,
+    lid 1023) rising to the crown's centre; four make the pyramid of GTA2's
+    tree in 3D. Every canopy tile of the three maps has one but 10 of ste's.
+    Only the canopy lid was hidden, and the pyramid stuck out of the GTA III
+    crown (`work/o10/png/ste-trees-gta3-vs-tiles-00140.png`, after the fix).
+    The spire's four sides now go with the lid when the tree stands, and both
+    stay when it is refused. Tests: `test_place_through` and
+    `test_patch_spires` (failed before, pass after).
+  - *Lamps from above.* The camera cannot look down, so the girder and a bil
+    roof lamp were drawn offline from the placement (orthographic views,
+    `work/o10/owner/`): before the fix three posts inside the girder, after
+    it GTA2's lamp tiles back on the deck; the roof `lamppost1` at (43.16,
+    136.88) stands at the roof's ground 4.0, not floating.
+  - *Trees.* GTA2's tree is the canopy lid one level up and the spire over
+    it, rising to two levels at the crown's centre; the GTA III trees are
+    1.85-2.45 blocks tall, so they reach about GTA2's peak
+    (`work/o10/png/ste-trees-gta3-vs-tiles-00140.png`,
+    `wil3-gta3-vs-tiles-00150.png`). The leaves' alpha shows no dark fringes
+    and the trees take the lid's light as the lamps do. The camera passes
+    through a crown when the player walks under it: the leaves then fill the
+    view, blurred (GTA III's texture close up). Parks seen from above
+    offline: wil (46-62, 238-254), ste (0-14, 22-38), bil (190-206, 226-242);
+    the pyramids in bil's park are a GTA2 building (diagonal walls under a
+    spire roof), not trees.
+  - *Loose objects* (the 5 s line under `GTA2_3D_CHECK=props`): 5-11 GTA III
+    models a frame on the routes, 3-7 of them spinning pickups, 0-1.5
+    decals; in ste and wil every traffic light is drawn and its lamp lit
+    (2.0-4.5 a frame, top #FF7777, middle #FF9955, bottom #AAFF44; the red
+    lamp on the top lens in `work/o10/owner/traffic-light-lit-lamp-*.png`).
+    In bil 6 of the 10 housings met are refused for reach and keep GTA2's
+    card: they hang over the middle of the six-lane road under the railway
+    (y 118-124) and at (80, 117), 3 blocks from either pavement, past
+    `trafficlight1`'s arm and a block (2.27).
+  - *Pickups are small.* At GTA III's own size a pistol or an uzi is about
+    0.1 block long, the token's `package1` about 0.2 and `bonus` (GTA III's
+    logo) about 0.3, so 4 blocks from the camera they are a few pixels; the
+    weapons and the mine have no prelight on the disc and draw near black
+    (`work/o10/owner/models-*.png`, offline at 512 pixels a block). On the
+    routes taken the pickups the log drew were behind walls or the player,
+    and none could be captured close.
+  - *The logic is untouched:* `tools/compare_gta2_replay.py`, 3D off against 3D on
+    with F9 pressed six times and "3D objects" switched twice in play
+    (`host-props3d`), for `props3d=gta3` and for `tiles` (cars, people and
+    fire GTA III in all runs): the walk (`replay-walk`'s route) 1037 and 986
+    ticks in common, the drive (`classic-driving`'s) 1483 and 1483, 0 differ
+    in all four.
+  - *The rate.* `--fps 120`, frames a second, mean (lowest 5 s window), cars, people
+    and fire GTA III in both columns, `props3d=gta3` against `tiles`; three
+    runs each, alternating the order, the first window left out
+    (`work/o10/fps.sh`; wil is `classic-driving`'s drive, ste and bil
+    `city-*`'s walk):
+
+    | City | Res | gta3, runs 1 / 2 / 3 | tiles, runs 1 / 2 / 3 | GPU ms a flip, means |
+    |---|---|---|---|---|
+    | wil drive | 1080p | 103.3 (94.8) / 110.2 (98.4) / 105.3 (93.0) | 101.1 (93.8) / 107.6 (95.6) / 107.1 (95.0) | 1.24 / 1.23 |
+    | wil drive | 4K | 113.2 (104.0) / 113.0 (103.6) / 113.2 (105.0) | 110.8 (105.4) / 113.4 (105.4) / 113.2 (104.8) | 3.02 / 3.07 |
+    | ste | 1080p | 112.3 (96.0) / 116.6 (107.4) / 116.0 (107.2) | 116.5 (107.6) / 113.1 (105.8) / 112.4 (106.4) | 1.60 / 1.58 |
+    | ste | 4K | 115.0 (105.2) / 118.6 (117.0) / 115.4 (106.6) | 118.2 (116.8) / 118.4 (117.8) / 111.2 (88.6) | 2.28 / 2.22 |
+    | bil | 1080p | 119.6 (119.6) / 113.5 (109.8) / 110.4 (107.2) | 109.8 (101.0) / 110.7 (98.4) / 116.7 (107.4) | 1.40 / 1.42 |
+    | bil | 4K | 118.3 (117.2) / 118.2 (117.6) / 115.4 (111.2) | 118.5 (117.8) / 118.8 (118.4) / 114.2 (101.4) | 2.64 / 2.62 |
+
+    The means of each row are within 2.1 frames a second, `gta3` the higher
+    in all six (by 0.1 to 2.1), and the GPU time a flip within 0.06 ms: no
+    cost of the objects shows at this resolution of measurement. ste, with
+    its 364 trees, reads as the others. The re-placement on a changed chunk
+    (2.5-3.2 ms) never ran: 0 chunk changes in all 36 runs. The machine was
+    shared: load average 2.6 to 8.6 at the runs' starts, the slot keeping
+    other builds and game runs out. Not measured idle, at 60 fps or 1440p.
+  - *A 30-minute soak* (`work/o10/soak.sh`, `work/o10/soak2/`): wil at 1080p and
+    `--fps 120` from a fresh session, walking and short drives by the clock,
+    the level changed to bil at 1040 s, "3D objects" off at 600 s and 1500 s
+    and on again at 660 s and 1560 s, cars, people, fire and objects GTA
+    III. `leaks` every 5 minutes: 419 blocks / 20048 bytes at all six
+    readings (the short run's toggles: the same at 90, 125, 160 and 195 s),
+    no leak naming the game or the 3D view; footprint 692 to 1051 MB with no
+    growth; no crash. The only chunk changes were the four switches (215
+    chunks in wil, 73 in bil, 8 to 43 ms each): play changed none in 30
+    minutes. A first soak (`work/o10/soak/`) gave the same `leaks` but never
+    switched the option (the switches were out of time order in its key
+    script); it was run again.
+- **Limits of the objects.**
+  - No lights yet: GTA III's lamps and the traffic light's lamps (the lit
+    lens aside) light nothing; the 25 2dfx lights the converter reads stay in
+    the cache for the night work.
+  - ste's and bil's tall lamps stay GTA2 tiles (refused for height: ste 193,
+    bil 248; wil 183), and so do the 18 lamps hanging from a girder, gantry
+    or deck ("through a wall").
+  - The traffic light: in bil 6 of the 10 met keep GTA2's card (six-lane road,
+    3 blocks from the pavement); its blob shadow is the box of pole and arm,
+    a strip under the arm, not a pole's shadow; checked from a distance only.
+  - The pickups are GTA III's size (0.1-0.3 block) and the weapons and the
+    mine near black; none was captured close in play. The token is
+    `package1`, GTA III's hidden package; GTA III's `bonus` (its logo) was
+    compared offline and the table left as it is.
+  - Kind 149 (frame 0), met in ste and bil, moves with the traffic (one
+    stopped short of a red light), so it rides with a car; it is not
+    identified, and is drawn as its own card laid flat (a decal), as the
+    bollard (kind 2) is; neither was captured close.
+  - Bullets in flight and their hits (kinds 254, 265, 120) stay GTA2's cards,
+    left to the shots work.
+  - The camera can pass through a GTA III crown (the leaves then fill the
+    view); lamp posts and trees have no shadow.
 
 **Known limits.**
 - People stand upright as flat cards showing their top-down art (a walking
@@ -1605,10 +1800,10 @@ hard black rectangle the 3D view drew under every car since mode A's boxes.
   the dark sky and fog are unverified below 1.00.
 - HD tiles in 3D are unit-tested only (`gta2_view3d_tiles_test`); no pack on
   this machine.
-- GTA3's controls (C), and the rest of mode B beyond the cars and the people
-  (objects, effects), are future work, and need the player's own copies of
-  those games (the cars are
-  described above; design in
+- GTA3's controls (C), and the rest of mode B beyond the cars, the people,
+  the fire, the shadows and the street objects (the rest of the effects, the
+  night), are future work, and need the player's own copies of those games
+  (the cars are described above; design in
   [the GTA3 cars design](superpowers/specs/2026-12-10-gta2-3d-cars-gta3-design.md)).
 
 **Levers.** `GTA2_3D_CHECK=topdown` (`GTA2_3D_TOPDOWN_DUMP=DIR`,

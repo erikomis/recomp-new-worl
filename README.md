@@ -14,8 +14,8 @@ code.
   pcrecomp's `runtime/win32hle`, a 64-bit arm64 program drawing with Metal,
   with no emulator, no Wine and no Rosetta ([docs/macos.md](docs/macos.md)).
   GTA2 there has an optional **3D view**; if you own GTA III for the Xbox,
-  its cars, people and fire can be drawn with GTA III's models, converted
-  from your own disc on your own machine.
+  its cars, people, fire and street objects can be drawn with GTA III's
+  models, converted from your own disc on your own machine.
 
 Built on the [pcrecomp](https://github.com/sp00nznet/pcrecomp) toolchain, with
 no commercial tools: pcrecomp's own disassembler finds the functions and its
@@ -99,9 +99,12 @@ it draws instead:
   GTA III models with GTA III's idle, walk and run clips.
 - **GTA III fire and wrecks**: smoke and fire from damaged engines, GTA2's
   smoke, fire, explosions and flames drawn as GTA III's.
+- **GTA III street objects**: lamp posts, trees, and the loose objects
+  (cones, bins, boxes, benches, phones, the traffic light, the pickups).
 
-Each is its own F10 item ("3D cars", "3D people", "3D effects"); without
-the converted files the view keeps its own boxes and GTA2's sprites.
+Each is its own F10 item ("3D cars", "3D people", "3D effects", "3D
+objects"); without the converted files the view keeps its own boxes, GTA2's
+sprites and GTA2's tiles.
 
 ## Getting Started
 
@@ -260,11 +263,13 @@ standard library only; the image is read, never changed):
 ```bash
 python3 tools/gta3_xbox_cars.py convert <your GTA III Xbox image.iso> build-macos/bin/gta3-cars
 python3 tools/gta3_xbox_peds.py convert <your GTA III Xbox image.iso> build-macos/bin/gta3-peds
+python3 tools/gta3_xbox_props.py convert <your GTA III Xbox image.iso> build-macos/bin/gta3-props
 build-macos/bin/gta2 --run --3d
 ```
 
 The cars' folder also holds the fire and dents (cache v2: a cache from
-before them needs converting again). The converters were written and tested
+before them needs converting again) and GTA III's two shadow textures,
+under the cars, the people and the street objects. The converters were written and tested
 against one image, the project owner's disc. **Never distribute the
 converted folders**: they are GTA III's art.
 
@@ -306,16 +311,19 @@ Not yet, or not checked:
   are models -- the player turns back into a sprite while firing, drivers are
   not drawn, no weapons are held, GTA2's walk plays about 1.9 times fast, and
   SWAT, FBI and army stay sprites. Charring is near black, and fire was tuned
-  by eye.
+  by eye. **Street objects:** GTA III's lamps light nothing yet, most of ste's
+  and bil's tall lamps stay GTA2 tiles, the traffic lights over bil's widest
+  roads stay GTA2 cards, and the pickups are GTA III's size (small, the
+  weapons dark).
 
 Details in [docs/PROGRESS.md](docs/PROGRESS.md), [docs/macos.md](docs/macos.md)
 and [the GTA2 audit](docs/gta2-remaster-audit.md) (in Portuguese).
 
 ### In progress / next
 
-- GTA III street props in GTA2's 3D view (a design is in review).
+- The night, with light from GTA III's lamps (their positions are already in
+  the street objects' cache).
 - The rest of the effects.
-- Night.
 
 ## Screenshots
 

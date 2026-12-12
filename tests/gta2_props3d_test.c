@@ -648,7 +648,7 @@ static void test_place_below(void)
     int n, col[3], pole;
     plate_init();
     float_at(10, 10, 2, 750);                                /* the pole is in the column south of it (10, 11) */
-    pole = blk(757, 97, 5, 0, 0, 0);                         /* a pole: left and right sides; the top is another tile */
+    pole = blk(757, 97, 0, 5, 0, 0);                         /* a pole: left and right sides; the bottom is another tile */
     col[0] = FIELD, col[1] = pole, col[2] = 0;
     column(10, 11, 2, col);
     place_tables(&p, &n);
@@ -670,7 +670,7 @@ static void test_place_below_shared(void)
         plate_init();
         float_at(10, 10, 2, 750);
         float_at(10, 12, refused ? 4 : 2, 750u | 2u << 14);
-        pole = blk(757, 97, 5, 0, 0, 0);
+        pole = blk(757, 97, 0, 0, 0, 0);                     /* both cards cross its top and bottom edges: no other tile there */
         col[0] = FIELD, col[1] = pole, col[2] = 0;
         column(10, 11, 2, col);
         place_tables(&p, &n);
@@ -733,6 +733,55 @@ static void test_place_base(void)
     float_at(10, 10, 1, 761);
     place_tables(&p, &n);
     CHECK(n == 0 && p.reach == 1 && p.road == 0 && !any_skip(&p));
+    g3o_place_free(&p);
+}
+
+/* Task 10: a lamp is not placed through a drawn face (bil's girder, a gantry's deck). testlamp's card on wil 750 stands
+ * at x 10.5 from y 10.71 to 11.27 and z 1 to 2.13: it crosses the edge y 11 between the lamp's column and its pole's. */
+static void test_place_through(void)
+{
+    g3o_place_t p;
+    int n, col[3];
+    /* the pole column's top side (on y 11) is another tile, a fence or a lattice the card goes through: refused, every
+     * tile kept */
+    plate_init();
+    float_at(10, 10, 2, 750);
+    col[0] = FIELD, col[1] = blk(757, 97, 5, 0, 0, 0), col[2] = 0;
+    column(10, 11, 2, col);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.wall == 1 && p.placed == 0 && !any_skip(&p));
+    g3o_place_free(&p);
+    /* that side is the rule's own `below` tile, GTA2's pole: placed, and the side is hidden with the pole */
+    plate_init();
+    float_at(10, 10, 2, 750);
+    col[0] = FIELD, col[1] = blk(757, 97, 97, 0, 0, 0), col[2] = 0;
+    column(10, 11, 2, col);
+    place_tables(&p, &n);
+    CHECK(n == 1 && p.wall == 0 && g3o_skip(&p, 10, 11, 1, V3D_TOP) && g3o_skip(&p, 10, 10, 2, V3D_LID));
+    g3o_place_free(&p);
+    /* wil 760 one level up (the card from z 1 to 2.13 in column (10, 10)) under a deck: a lid at z 2 with no ground
+     * (the lid of a level-1 block of ground type 0) between the field and the lamp: the pole would go through it */
+    plate_init();
+    col[0] = FIELD, col[1] = blk(0, 0, 0, 0, 300, 0), col[2] = blk(0, 0, 0, 0, 760, 0);
+    column(10, 10, 3, col);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.wall == 1 && !any_skip(&p));
+    g3o_place_free(&p);
+    /* the same deck over the next column: nothing in the way */
+    plate_init();
+    col[0] = FIELD, col[1] = blk(0, 0, 0, 0, 300, 0);
+    column(11, 10, 2, col);
+    float_at(10, 10, 2, 760);
+    place_tables(&p, &n);
+    CHECK(n == 1 && p.wall == 0 && g3o_skip(&p, 10, 10, 2, V3D_LID));
+    g3o_place_free(&p);
+    /* a neighbouring lamp card of the same tile is not a deck (wil's 203 pairs back to back): wil 750 one level lower,
+     * its card up to z 2.13 over the next 750 lid (surface 2) in column (10, 11); both lamps stand */
+    plate_init();
+    float_at(10, 10, 1, 750);
+    float_at(10, 11, 1, 750);
+    place_tables(&p, &n);
+    CHECK(n == 2 && p.wall == 0 && g3o_skip(&p, 10, 10, 1, V3D_LID) && g3o_skip(&p, 10, 11, 1, V3D_LID));
     g3o_place_free(&p);
 }
 
@@ -993,6 +1042,57 @@ static void test_patch_all_or_none(void)
     column(13, 11, 2, c);                                    /* the second crown's trunk (the corner's SE block) on a road */
     place_tables(&p, &n);
     CHECK(n == 0 && p.patch_partial == 1 && p.road == 1 && p.placed == 0 && p.patch_stray == 0 && !any_skip(&p));
+    g3o_place_free(&p);
+}
+
+/* Task 10: the GTA2 tree is its canopy lids and, on each, a spire (a 3-sided diagonal slope, codes 49-52 with lid 1023,
+ * rising to the crown's centre: every canopy tile of the three maps but 10 of ste's). The spires go with the lids where the
+ * GTA III tree stands, and stay with them where it does not. */
+static void spire_crown_at(int cx, int cy, int z)
+{
+    static const unsigned turned[4] = { CANOPY_ROT(0), CANOPY_ROT(1), CANOPY_ROT(3), CANOPY_ROT(2) };
+    static const int code[4] = { 52, 51, 50, 49 };           /* NW, NE, SW, SE: each rising to the shared corner */
+    for (int k = 0; k < 4; k++) {
+        int c[8] = { ground_blk }, x = cx - 1 + (k & 1), y = cy - 1 + (k >> 1);
+        c[z] = blk(0, 0, 0, 0, turned[k], 0);
+        c[z + 1] = blk(849, 849, 849, 849, 1023, (unsigned)code[k] << 2);
+        column(x, y, z + 2, c);
+    }
+}
+
+static int spire_hidden(const g3o_place_t *p, int x, int y, int z)
+{
+    int n = 0;
+    for (int kind = V3D_LEFT; kind <= V3D_BOTTOM; kind++) n += g3o_skip((void *)p, x, y, z, kind) != 0;
+    return n;
+}
+
+static void test_patch_spires(void)
+{
+    g3o_place_t p;
+    int n, c[3];
+    plate_init();
+    spire_crown_at(11, 11, 1);
+    place_tables(&p, &n);
+    CHECK(n == 1 && has_tree(&p, 11, 11) && lids_hidden(&p, 11, 11, 1) == 4);
+    for (int k = 0; k < 4; k++) CHECK(spire_hidden(&p, 10 + (k & 1), 10 + (k >> 1), 2) == 4);
+    CHECK(!g3o_skip(&p, 10, 10, 2, V3D_LID));               /* the spire's lid word is the dummy: nothing else of it */
+    g3o_place_free(&p);
+    /* the tree refused (its trunk's block on a road): the lids and the spires stay */
+    plate_init();
+    spire_crown_at(11, 11, 1);
+    c[0] = ROAD, c[1] = blk(0, 0, 0, 0, CANOPY_ROT(2), 0), c[2] = blk(849, 849, 849, 849, 1023, 49u << 2);
+    column(11, 11, 3, c);
+    place_tables(&p, &n);
+    CHECK(n == 0 && p.road == 1 && !any_skip(&p));
+    g3o_place_free(&p);
+    /* a plain block over a canopy tile is not a spire: it stays */
+    plate_init();
+    spire_crown_at(11, 11, 1);
+    c[0] = FIELD, c[1] = blk(0, 0, 0, 0, CANOPY_ROT(0), 0), c[2] = blk(849, 849, 849, 849, 300, 0);
+    column(10, 10, 3, c);
+    place_tables(&p, &n);
+    CHECK(n == 1 && spire_hidden(&p, 10, 10, 2) == 0 && spire_hidden(&p, 11, 11, 2) == 4);
     g3o_place_free(&p);
 }
 
@@ -1572,12 +1672,14 @@ int main(int argc, char **argv)
     test_place_below();
     test_place_below_shared();
     test_place_base();
+    test_place_through();
     test_place_two_lights();
     test_pair_chain();
     test_pair_chunk_edge();
     test_patch_crowns();
     test_patch_stray();
     test_patch_all_or_none();
+    test_patch_spires();
     test_place_rebuild();
     test_object_pose();
     test_object_pose_unknown();

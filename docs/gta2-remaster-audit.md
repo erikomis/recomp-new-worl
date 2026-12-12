@@ -4080,9 +4080,9 @@ de uma rampa de 45 graus e flutuava o mesmo no pé.)
   sombras em três das quatro linhas e maior em uma, tudo dentro da variação
   das execuções. Não aparece custo das sombras nesta medição; um custo de
   poucos quadros por segundo a 4K em ste, onde as execuções de uma mesma
-  opção variam 14 a 20, não pode ser descartado. Máquina compartilhada, mais
-  calma que na primeira tabela: carga média 2,7 a 4,5 no início das
-  execuções; o slot da máquina deixou de fora outros builds e jogos, mas
+  opção variam 14 a 20, não pode ser descartado. Máquina compartilhada, tão
+  ocupada quanto na primeira tabela: carga média 2,7 a 4,5 no início das
+  execuções, contra cerca de 3,5 lá; o slot da máquina deixou de fora outros builds e jogos, mas
   outros apps (um processo do sistema a cerca de 70% de um núcleo, o window
   server, um navegador, o editor) usavam CPU; a direção de wil a 1080p deu
   115, como em sessões anteriores. Não medido com a máquina ociosa, a 60 fps
@@ -4530,3 +4530,141 @@ jogador anda um pouco para a frente e para trás. A evidência fica local em `wo
 
 **Repetição:** wil com a iluminação ligada e o registro desligado, contra a mesma rodada com `sky`: 1703 ticks em
 comum, 0 diferentes.
+
+## Vista 3D com objetos do GTA III: medido, sustentado e escrito (11 de dezembro de 2026)
+
+As três etapas (postes, árvores, objetos soltos e coletáveis) conferidas em
+jogo numa passada só (decisão do dono: os testes no jogo ficam para a última
+tarefa do plano). A pasta de objetos e a dos carros (com `shad_ped`) foram
+convertidas do disco do dono numa pasta de rascunho; a das pessoas é a do
+dono, só lida. Evidência local em `work/o10/` (não versionada).
+
+**Dois defeitos achados e corrigidos antes de fechar.**
+- *Postes atravessando o que o mapa desenha.* Em bil, os três
+  `doublestreetlght1` em (75,66; 121,5 a 123,5) ficavam de pé no piso de baixo
+  da viga treliçada da ferrovia, dentro dela, com os braços saindo pela
+  treliça (0,12 a 0,23 bloco). O mesmo em mais oito de bil (dentro da outra
+  viga em (112,66; 211,5 a 213,5), quatro em (230 a 235; 3,34), um em
+  (13,5; 83,66)), dois de wil em (83,49 e 108,49; 60,17) e um de ste em
+  (10,5; 40,66) com o braço por um lado desenhado, e um de wil e três de ste
+  com o poste subindo por um piso acima dele (0,95 bloco). São justamente os
+  18 postes de regras com `below` cuja coluna de poste não tem o poste do
+  GTA 2: a luminária do GTA 2 ali pende da viga, de um pórtico ou de um piso,
+  e o poste do GTA III seria inventado. Correção (`gta2_props3d.c`,
+  `through_face`): um poste não é posto quando o modelo atravessa uma face
+  desenhada (o lado de um bloco comum na sua borda, ou a sua tampa plana) mais
+  que 1/16 de bloco (`G3O_THROUGH`), contado no log como "through a wall".
+  Ficam de fora as tampas do próprio grupo, as tampas flutuantes do mesmo
+  ladrilho (os pares de wil 203 encostados em (171-172, 198-199)), os lados
+  `below` (o poste do GTA 2, escondido junto) e faces já escondidas. Menos que
+  1/16 é o encosto de um poste na parede onde ele está preso: `lamppost1` 0,010
+  a 0,018, `doublestreetlght1` 0,040 nos três mapas. Resultado: wil 3, ste 4 e
+  bil 11 recusados, exatamente esses 18; nenhum outro poste mudou.
+- *A copa do GTA 2 ficava junto da árvore do GTA III.* Sobre cada ladrilho de
+  copa o GTA 2 põe uma agulha: uma rampa diagonal de 3 lados (códigos 49 a 52,
+  tampa 1023) que sobe até o centro da copa; quatro delas fazem a pirâmide que
+  se vê da árvore do GTA 2 na vista 3D. Todos os ladrilhos de copa dos três
+  mapas têm uma, menos 10 de ste. A colocação escondia só a tampa, e a pirâmide
+  furava a copa do GTA III. Correção (`hide_spire`): com a árvore posta, os
+  quatro lados da agulha saem junto com a tampa; com a árvore recusada, os
+  dois ficam.
+- Testes (`tests/gta2_props3d_test.c`): `test_place_through` (lado de outro
+  ladrilho atravessado: recusado; o mesmo lado sendo o `below`: posto e
+  escondido; piso sobre o pé: recusado; o piso na coluna ao lado: posto; carta
+  vizinha do mesmo ladrilho: os dois postos) e `test_patch_spires` (as quatro
+  agulhas escondidas com a árvore; ficam com a árvore recusada; um bloco comum
+  sobre a copa fica). Os dois falharam antes da correção (RED) e passam
+  depois.
+**Colocação** (a linha `[3d] props:` no início de cada fase, igual em todas
+as execuções, 3,0 a 3,8 ms):
+
+| Cidade | objetos do GTA III | postes | árvores | ladrilhos mantidos: rua | sem chão | altura | atravessa face | outros |
+|---|---|---|---|---|---|---|---|---|
+| wil | 775 | 703 | 72 | 2 | 21 | 183 | 3 | sólido 1 |
+| ste | 366 | 2 | 364 | 224 | 9 | 193 | 4 | sólido 4 |
+| bil | 182 | 63 | 119 | 54 | 20 | 248 | 11 | sólido 1 |
+
+Toda copa tem a sua árvore e nenhum grupo é recusado. Os postes altos de ste
+e bil ficam como ladrilhos (a luz ficaria mais de um nível acima da base do
+poste): ste mostra só 2 postes do GTA III.
+
+**O que as capturas mostram** (pasta do dono `work/o10/owner/`, com
+`INDEX.txt`; capturas ao vivo 1280x720 e, para as vistas de cima, desenhos
+ortográficos feitos da colocação sobre os mapas, porque a câmera não olha para
+baixo):
+- A viga de bil vista do leste: antes da correção, três postes dentro da
+  treliça com os braços saindo por cima; depois, igual aos ladrilhos. O poste
+  de telhado de bil em (43,16; 136,88) está no chão do telhado (4,0), nem
+  flutuando nem dentro de parede.
+- Árvores: o GTA 2 desenha a copa um nível acima e a agulha até dois níveis no
+  centro; as árvores do GTA III, de 1,85 a 2,45 blocos, chegam mais ou menos
+  ao topo do GTA 2. O alfa das folhas não deixa borda escura. A câmera entra
+  na copa quando o jogador passa sob a árvore: as folhas enchem a tela,
+  borradas (textura do GTA III de perto). Os parques vistos de cima: wil
+  (46-62, 238-254), ste (0-14, 22-38), bil (190-206, 226-242); as pirâmides do
+  parque de bil são um prédio do GTA 2, não árvores.
+- Semáforo (ste): `trafficlight1` encaixado no cruzamento, a lâmpada vermelha
+  acesa na lente de cima; a linha de 5 s conta 2,0 a 4,5 lâmpadas acesas por
+  quadro, nenhuma recusada em ste e wil. Em bil, 6 dos 10 vistos ficam com a
+  carta do GTA 2 (recusa "reach"): pendem no meio da avenida de seis faixas
+  sob a ferrovia (y 118 a 124) e em (80; 117), a 3 blocos da calçada, além do
+  braço do `trafficlight1` mais um bloco (2,27). A sombra do semáforo (a
+  caixa de poste e braço) aparece só como uma faixa fina na rua sob o braço, à
+  distância e na neblina.
+- Objetos soltos: 5 a 11 modelos do GTA III por quadro nas rotas, 3 a 7 deles
+  coletáveis girando, 0 a 1,5 decalques.
+- Os coletáveis são pequenos: no tamanho do GTA III uma pistola ou uma uzi
+  mede uns 0,1 bloco, o `package1` do token 0,2 e o `bonus` (o logo do GTA
+  III) 0,3; a 4 blocos da câmera são poucos pixels. Armas e mina não têm
+  prelight no disco e saem quase pretas (desenho fora do jogo a 512 pixels por
+  bloco). Nas rotas tentadas os coletáveis que o log desenhou estavam atrás de
+  paredes ou do jogador: nenhum foi capturado de perto, nem o token (o `bonus`
+  só comparado fora do jogo, a tabela não mudou), nem o tipo 2 (o frade, como
+  decalque: o único visto fica num telhado de wil atrás da placa da igreja).
+- O tipo 149 (quadro 0), visto em ste e bil, anda com o trânsito (um parou
+  antes de um sinal vermelho): vai com um carro. Não identificado; desenhado
+  como a própria carta deitada (decalque).
+
+**A lógica não muda:** `tools/compare_gta2_replay.py`, 3D desligada contra 3D ligada com F9
+seis vezes e "3D objects" trocado duas vezes em jogo (`host-props3d`), para
+`props3d=gta3` e `tiles` (carros, pessoas e fogo do GTA III em todas): a
+caminhada 1037 e 986 ticks em comum, a direção 1483 e 1483, 0 diferem nas
+quatro.
+
+**Ritmo.** `--fps 120`, quadros por segundo, média (menor janela de 5 s), carros,
+pessoas e fogo do GTA III nas duas colunas, `props3d=gta3` contra `tiles`; três
+execuções alternadas, a primeira janela fora (`work/o10/fps.sh`):
+
+| City | Res | gta3, runs 1 / 2 / 3 | tiles, runs 1 / 2 / 3 | GPU ms a flip, means |
+|---|---|---|---|---|
+| wil drive | 1080p | 103.3 (94.8) / 110.2 (98.4) / 105.3 (93.0) | 101.1 (93.8) / 107.6 (95.6) / 107.1 (95.0) | 1.24 / 1.23 |
+| wil drive | 4K | 113.2 (104.0) / 113.0 (103.6) / 113.2 (105.0) | 110.8 (105.4) / 113.4 (105.4) / 113.2 (104.8) | 3.02 / 3.07 |
+| ste | 1080p | 112.3 (96.0) / 116.6 (107.4) / 116.0 (107.2) | 116.5 (107.6) / 113.1 (105.8) / 112.4 (106.4) | 1.60 / 1.58 |
+| ste | 4K | 115.0 (105.2) / 118.6 (117.0) / 115.4 (106.6) | 118.2 (116.8) / 118.4 (117.8) / 111.2 (88.6) | 2.28 / 2.22 |
+| bil | 1080p | 119.6 (119.6) / 113.5 (109.8) / 110.4 (107.2) | 109.8 (101.0) / 110.7 (98.4) / 116.7 (107.4) | 1.40 / 1.42 |
+| bil | 4K | 118.3 (117.2) / 118.2 (117.6) / 115.4 (111.2) | 118.5 (117.8) / 118.8 (118.4) / 114.2 (101.4) | 2.64 / 2.62 |
+
+As médias de cada linha ficam a até 2,1 quadros por segundo, `gta3` acima nas
+seis (0,1 a 2,1), e o tempo de GPU por flip a até 0,06 ms: nenhum custo dos
+objetos aparece. ste, com 364 árvores, lê como as outras. A recolocação num
+pedaço mudado (2,5 a 3,2 ms) nunca rodou: 0 pedaços mudados nas 36 execuções.
+Máquina compartilhada, carga média 2,6 a 8,6 no início das execuções.
+
+**Soak de 30 minutos.** (`work/o10/soak2/`): wil a 1080p e `--fps 120` de uma sessão nova,
+caminhadas e direções curtas pelo relógio, troca para bil aos 1040 s, "3D
+objects" desligado aos 600 s e 1500 s e ligado de novo aos 660 s e 1560 s.
+`leaks` a cada 5 minutos: 419 blocos / 20048 bytes nas seis leituras (e nas
+quatro da execução curta com as trocas), nenhum vazamento citando o jogo ou a
+vista 3D; footprint de 692 a 1051 MB, sem crescimento; nenhum crash. Os únicos
+pedaços refeitos foram as quatro trocas (215 em wil, 73 em bil, 8 a 43 ms):
+o jogo em si não mudou nenhum em 30 minutos. Um primeiro soak deu os mesmos
+`leaks` mas não trocou a opção (as trocas estavam fora de ordem no roteiro de
+teclas) e foi refeito.
+
+**Limites.** Ainda sem luzes: os postes e o semáforo (fora a lente acesa) não
+iluminam nada; as 25 luzes 2dfx que o conversor lê ficam no cache para o
+trabalho da noite. Os postes altos de ste e bil e os 18 pendurados em viga,
+pórtico ou piso ficam ladrilhos do GTA 2. Os semáforos das avenidas largas de
+bil ficam cartas. Coletáveis no tamanho do GTA III, armas e mina escuras.
+Balas em voo e impactos (tipos 254, 265, 120) ficam com o plano dos tiros.
+Postes e árvores sem sombra; a câmera pode entrar numa copa.
