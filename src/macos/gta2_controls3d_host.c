@@ -156,6 +156,13 @@ static void log_act(int act, uint32_t tick, const char *why) {
     else fprintf(stderr, "[3d] controls: translator off (tick %u): %s\n", tick, why);
 }
 
+/* The arrows the game has down (C3_* bits). */
+static unsigned game_arrows(void) {
+    static const uint32_t vk[4] = { 0x26, 0x28, 0x25, 0x27 };   /* VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT */
+    unsigned passed = 0;
+    for (int i = 0; i < 4; i++) if (hle_input_vk(vk[i]) & 0x80) passed |= 1u << i;
+    return passed;
+}
 /* The hand's arrows and free W A S D held on the keyboard now (none in audit
  * mode: physical keys stay out), and the arrows the game has down; the key
  * hook's own record of them brought to the same. */
@@ -163,14 +170,12 @@ static void move_state(unsigned *keys, unsigned *phys, unsigned *passed) {
     static const SDL_Scancode arrow[4] = { SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT };
     static const SDL_Scancode wasd[4] = { SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D };
     static const int wasd_k[4] = { C3K_W, C3K_S, C3K_A, C3K_D };
-    static const uint32_t vk[4] = { 0x26, 0x28, 0x25, 0x27 };   /* VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT */
     static const uint32_t wasd_vk[4] = { 'W', 'S', 'A', 'D' };
     *phys = *passed = g_wasd = 0;
     const Uint8 *kb = g_audit ? NULL : SDL_GetKeyboardState(NULL);
     for (int i = 0; i < 4; i++) {
         unsigned bit = 1u << i, kbit = 1u << wasd_k[i];   /* C3_UP, C3_DOWN, C3_LEFT, C3_RIGHT; its W A S D */
         if (kb && kb[arrow[i]]) *phys |= bit;
-        if (hle_input_vk(vk[i]) & 0x80) *passed |= bit;
         g_wasd_taken &= ~kbit, g_wasd_passed &= ~kbit;
         if (kb && kb[wasd[i]] && g_bind_ok && (g_free & kbit)) {   /* a free W A S D held: its up goes where the game says its down went */
             g_wasd |= bit;
@@ -179,6 +184,7 @@ static void move_state(unsigned *keys, unsigned *phys, unsigned *passed) {
         }
     }
     g_arrows = *phys, *keys = *phys | g_wasd;
+    *passed = game_arrows();
 }
 static void move_resync(void) {
     unsigned keys, phys, passed;
@@ -188,7 +194,13 @@ static void move_resync(void) {
 /* The option went off: c3's keys handed back before anyone else sends one (C8). */
 static void move_off(void) {
     if (!g_on || gta2_controls3d_wanted()) return;
-    if (!g_audit) move_resync();                  /* the hand's arrows as they are now (one let go in F10's menu goes up) */
+    /* What the game has down, and the hand's arrows: SDL's now, so one let go in
+     * F10's menu goes up. With the menu open, the key hook's own record
+     * instead: the menu eats downs and ups alike, and an arrow pressed there
+     * must not go down now, its up eaten too, with no resync to follow while
+     * the option is off. The game then has what the hook saw, as with "GTA 2". */
+    if (!g_audit && hle_screen_menu_open()) c3_resync(&g_c3, g_c3.keys, g_c3.phys, game_arrows());
+    else if (!g_audit) move_resync();
     c3_key_t out[8];
     int n = c3_off(&g_c3, out);
     send_keys(out, n);
