@@ -8,8 +8,8 @@
  * on; it is freed when the option turns off. A missing folder, model or texture is said once and leaves that piece
  * to the simple drawing. The textures are made on the GPU at their first use (gta2_view3d_g3_texture_make).
  *
- * The ring: the arrows' vertices go into one of V3D_MARK_RING shared buffers a frame (GTA2's 3 drawables,
- * layer.maximumDrawableCount in gta2_present_hle.m, plus one), so the CPU never writes a buffer the GPU may still
+ * The ring: the arrows' vertices go into one of V3D_MARK_RING shared buffers a frame (the presenter's wait in
+ * hle_metal_frame(take) leaves at most one 3D frame outstanding), so the CPU never writes a buffer the GPU may still
  * read and nothing is allocated a frame. The buffers are made at the first request, at the largest size the caller
  * can need (every arrow at its largest); made again only if a later request is larger (a cache with a larger arrow
  * opened): the frames in flight keep theirs, the command buffers retaining what they use.

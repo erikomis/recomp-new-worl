@@ -112,3 +112,39 @@ int v3d_mark_arrow(v3d_svert_t *o, int cap, const g3c_model_t *m, int tip_sign, 
     }
     return (int)(w - o);
 }
+
+int v3d_mark_cylinder(v3d_svert_t *o, int cap, const g3c_model_t *m, const float foot[3], const float rgba[4]) {
+    if (!m || !m->nparts || !m->parts) return 0;
+    const g3c_part_t *pt = &m->parts[0];
+    uint32_t ntri = pt->nidx / 3;
+    if (!ntri || !pt->verts || !pt->idx) return 0;
+    float rx = (m->bbox_max[0] - m->bbox_min[0]) * 0.5f, ry = (m->bbox_max[1] - m->bbox_min[1]) * 0.5f, r = fmaxf(rx, ry);
+    if (!(r > 1e-6f)) return 0;
+    if ((uint64_t)ntri * 3 > (uint64_t)(cap > 0 ? cap : 0)) return -1;
+    for (uint32_t i = 0; i < ntri * 3; i++)
+        if (pt->idx[i] >= pt->nverts) return 0;      /* the loader checks this; a model built otherwise draws nothing */
+    float s = V3D_MARK_CYL_RADIUS * V3D_MARK_CYL_SCALE / r;
+    float cx = (m->bbox_min[0] + m->bbox_max[0]) * 0.5f, cy = (m->bbox_min[1] + m->bbox_max[1]) * 0.5f;
+    static const float rect[4] = { 0, 0, 1, 1 };
+    v3d_svert_t *w = o;
+    for (uint32_t t = 0; t < ntri; t++) {
+        float a = 255.0f;                            /* the sub-mesh holding this triangle (the first, when none does) */
+        if (pt->subs && pt->nsub) {
+            a = pt->subs[0].rgba[3];
+            for (uint32_t k = 0; k < pt->nsub; k++)
+                if (3 * t >= pt->subs[k].first && 3 * t < pt->subs[k].first + pt->subs[k].count) a = pt->subs[k].rgba[3];
+        }
+        for (int j = 0; j < 3; j++, w++) {
+            const g3c_vertex_t *vx = &pt->verts[pt->idx[3 * t + (uint32_t)j]];
+            float q[3];
+            part_xform(pt->m, vx->pos, 1, q);
+            memset(w, 0, sizeof *w);
+            w->p[0] = foot[0] + (q[0] - cx) * s, w->p[1] = foot[1] + (q[1] - cy) * s, w->p[2] = foot[2] + (q[2] - m->bbox_min[2]) * s;
+            w->uv[0] = vx->uv[0], w->uv[1] = vx->uv[1];
+            memcpy(w->rect, rect, sizeof w->rect);
+            w->col[0] = rgba[0], w->col[1] = rgba[1], w->col[2] = rgba[2], w->col[3] = rgba[3] * a / 255.0f;
+            w->info = 0;
+        }
+    }
+    return (int)(w - o);
+}

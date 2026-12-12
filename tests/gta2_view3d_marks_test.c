@@ -228,6 +228,77 @@ static void test_arrow_cap(void) {
     CHECK(!touched, "written past cap");
 }
 
+/* ---- the cylinder ---- */
+/* Radius 0.5 around the origin, z 0 .. 1.67: two triangles, uvs set, bbox set as the loader gives it. */
+static void cyl_synth(synth_t *s, uint8_t alpha) {
+    const float pos[6][3] = { { 0.5f, 0, 0 }, { 0, 0.5f, 1.67f }, { -0.5f, 0, 0 }, { 0, -0.5f, 0 }, { 0.5f, 0, 1.67f }, { -0.5f, 0, 1.67f } };
+    const float nrm[2][3] = { { 0, 1, 0 }, { 0, -1, 0 } };
+    synth(s, 2, pos, nrm);
+    for (int i = 0; i < 6; i++) s->v[i].uv[0] = 0.25f * (float)i, s->v[i].uv[1] = 1.0f - 0.1f * (float)i;
+    s->m.bbox_min[0] = s->m.bbox_min[1] = -0.5f, s->m.bbox_max[0] = s->m.bbox_max[1] = 0.5f;
+    s->m.bbox_min[2] = 0, s->m.bbox_max[2] = 1.67f;
+    s->sub.rgba[3] = alpha;
+}
+static void test_cylinder_foot(void) {
+    synth_t s;
+    cyl_synth(&s, 255);
+    const float foot[3] = { 5, 6, 2 };
+    v3d_svert_t o[6];
+    int n = v3d_mark_cylinder(o, 6, &s.m, foot, WHITE);
+    CHECK(n == 6, "count %d", n);
+    float zlo = 1e9f, zhi = -1e9f;
+    for (int i = 0; i < n; i++) {
+        zlo = fminf(zlo, o[i].p[2]), zhi = fmaxf(zhi, o[i].p[2]);
+        CHECK(fabsf(o[i].p[0] - 5) <= 0.5f + 1e-4f && fabsf(o[i].p[1] - 6) <= 0.5f + 1e-4f, "vertex %d xy %f %f", i, o[i].p[0], o[i].p[1]);
+        CHECK(o[i].info == 0, "info %u", o[i].info);
+        CHECK(o[i].rect[0] == 0 && o[i].rect[1] == 0 && o[i].rect[2] == 1 && o[i].rect[3] == 1, "rect");
+        CHECK(fabsf(o[i].uv[0] - 0.25f * (float)i) < 1e-6f && fabsf(o[i].uv[1] - (1.0f - 0.1f * (float)i)) < 1e-6f, "uv %d", i);
+    }
+    CHECK(fabsf(zlo - 2.0f) < 1e-4f, "lowest %f", zlo);
+    CHECK(fabsf(zhi - (2.0f + 1.67f * V3D_MARK_CYL_SCALE)) < 1e-4f, "top %f", zhi);
+    CHECK(fabsf(o[0].p[0] - 5.5f) < 1e-4f && fabsf(o[0].p[1] - 6.0f) < 1e-4f, "vertex 0 at the rim: %f %f", o[0].p[0], o[0].p[1]);
+}
+static void test_cylinder_uniform(void) {
+    synth_t s;
+    cyl_synth(&s, 255);
+    /* a wider model: radius 1 in x, 0.5 in y; scale by the larger, the same on every axis */
+    s.m.bbox_min[0] = -1, s.m.bbox_max[0] = 1;
+    s.v[0].pos[0] = 1, s.v[2].pos[0] = -1;
+    const float foot[3] = { 0, 0, 0 };
+    v3d_svert_t o[6];
+    CHECK(v3d_mark_cylinder(o, 6, &s.m, foot, WHITE) == 6, "count");
+    float k = V3D_MARK_CYL_RADIUS * V3D_MARK_CYL_SCALE / 1.0f;
+    CHECK(fabsf(o[0].p[0] - k) < 1e-5f, "x %f", o[0].p[0]);              /* 1 * k */
+    CHECK(fabsf(o[1].p[1] - 0.5f * k) < 1e-5f, "y %f", o[1].p[1]);       /* 0.5 * k */
+    CHECK(fabsf(o[1].p[2] - 1.67f * k) < 1e-5f, "z %f", o[1].p[2]);      /* 1.67 * k */
+}
+static void test_cylinder_alpha(void) {
+    synth_t s;
+    cyl_synth(&s, 76);
+    const float foot[3] = { 0, 0, 0 }, rgba[4] = { 0.2f, 0.4f, 0.6f, 1.0f };
+    v3d_svert_t o[6];
+    CHECK(v3d_mark_cylinder(o, 6, &s.m, foot, rgba) == 6, "count");
+    for (int i = 0; i < 6; i++) {
+        CHECK(fabsf(o[i].col[3] - 76.0f / 255.0f) < 1e-6f, "alpha %f", o[i].col[3]);
+        CHECK(o[i].col[0] == 0.2f && o[i].col[1] == 0.4f && o[i].col[2] == 0.6f, "colour");
+    }
+    const float half[4] = { 1, 1, 1, 0.5f };
+    CHECK(v3d_mark_cylinder(o, 6, &s.m, foot, half) == 6 && fabsf(o[0].col[3] - 0.5f * 76.0f / 255.0f) < 1e-6f, "alpha x alpha");
+}
+static void test_cylinder_cap(void) {
+    synth_t s;
+    cyl_synth(&s, 255);
+    const float foot[3] = { 0, 0, 0 };
+    v3d_svert_t o[6];
+    memset(o, 0x5A, sizeof o);
+    CHECK(v3d_mark_cylinder(o, 5, &s.m, foot, WHITE) == -1, "cap 5");
+    unsigned char *b = (unsigned char *)o;
+    int touched = 0;
+    for (size_t k = 0; k < sizeof o; k++) touched |= b[k] != 0x5A;
+    CHECK(!touched, "written when short");
+    CHECK(v3d_mark_cylinder(o, 6, NULL, foot, WHITE) == 0, "no model");
+}
+
 int main(void) {
     test_class_known();
     test_class_unknown();
@@ -242,6 +313,10 @@ int main(void) {
     test_arrow_spin_turns();
     test_arrow_shade();
     test_arrow_cap();
+    test_cylinder_foot();
+    test_cylinder_uniform();
+    test_cylinder_alpha();
+    test_cylinder_cap();
     if (fails) { fprintf(stderr, "gta2_view3d_marks: %d failed\n", fails); return 1; }
     printf("gta2_view3d_marks: ok\n");
     return 0;

@@ -57,7 +57,8 @@ unsigned v3d_mark_plan(int in_view, int cls, int model_ok, int cyl_ok, int radar
 #define V3D_MARK_SPIN_S 2.0f             /* seconds a turn */
 #define V3D_MARK_ARROW_TIP (-1)          /* the tip's Z sign in arrow.DFF: -1, at -Z */
 #define V3D_MARK_HEAD_FRAC 0.4f          /* the head: the triangles within 0.4 of the length from the tip */
-#define V3D_MARK_RING 4                  /* the vertex buffers in turn: GTA2's 3 drawables plus one */
+#define V3D_MARK_RING 4                  /* the vertex buffers in turn: the presenter's wait in hle_metal_frame(take) leaves at
+                                          * most one 3D frame outstanding; the rest is slack */
 
 /* The arrow's turn at time t (s): 2 pi x frac(t / V3D_MARK_SPIN_S). */
 float v3d_mark_spin(double t_s);
@@ -68,9 +69,22 @@ float v3d_mark_spin(double t_s);
  * its tip (the middle of its x, y extent, at the tip's end of Z) is at tip. Each triangle is shaded
  * 0.6 + 0.3 x max(0, n . v), n its turned normal (its vertices' normals summed), v the unit vector from the tip to
  * eye; it takes head when its centroid lies within head_frac of the length from the tip (head_frac 0: all head),
- * else body. Returns the vertices written, 0 for a model with no length, or -1 when cap is short (nothing written). */
+ * else body (compared with 1e-3 of the length of slack: the real head's back face lies exactly on the 0.4 boundary,
+ * where float rounding could tip it either way; the shaft's nearest centroid is at 0.564). Returns the vertices written, 0 for a model with no length, or -1 when cap is short (nothing written). */
 int v3d_mark_arrow(v3d_svert_t *o, int cap, const g3c_model_t *m, int tip_sign, float head_frac, const float tip[3],
                    float scale, float spin, const float eye[3], const float body[4], const float head[4]);
+
+/* ---- GTA III's cylinder under a place ----
+ * The model zonecylb (radius ~0.5 units, textured with zonewhite64), drawn under a place the arrow points at. */
+#define V3D_MARK_CYL_RADIUS 0.5f         /* blocks: the model's xy half-extent is scaled to this ... */
+#define V3D_MARK_CYL_SCALE 1.0f          /* ... times this uniform factor (Task 8 may lower it by capture; a storey's height at least) */
+
+/* Part 0's triangles (its matrix applied) with the model's uvs, rect {0, 0, 1, 1}, info 0 (textured), scaled
+ * uniformly by V3D_MARK_CYL_RADIUS x V3D_MARK_CYL_SCALE / the larger xy half-extent of the model's bbox, the bbox's xy
+ * centre put on foot's xy and bbox_min.z on foot's z. The colour is rgba, its alpha x the alpha of the sub-mesh the
+ * triangle belongs to / 255. Returns the vertices written, 0 for a model with no extent, or -1 when cap is short
+ * (nothing written). */
+int v3d_mark_cylinder(v3d_svert_t *o, int cap, const g3c_model_t *m, const float foot[3], const float rgba[4]);
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>

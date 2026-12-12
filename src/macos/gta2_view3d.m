@@ -2531,7 +2531,7 @@ static uint32_t g_arrow_key;                         /* the arrow drawn: its fra
 static const void *g_arrow_tex;
 static int (*g_arrow_prev)(const void *, const void *, const void *, const void *);
 static uint32_t g_ar_t0;
-static uint64_t g_ar_frames, g_ar_shown, g_ar_view, g_ar_edge, g_ar_unseen, g_ar_dropped, g_ar_model, g_ar_simple;
+static uint64_t g_ar_frames, g_ar_shown, g_ar_view, g_ar_edge, g_ar_unseen, g_ar_dropped, g_ar_model, g_ar_simple, g_ar_cyl, g_ar_noground;
 
 static uint32_t arrows_va(void) { uint32_t h = MEM32(HUD_VA); return h ? h + ARROWS_OF_HUD : 0; }
 static uint32_t arrow_counter(void) { uint32_t p = MEM32(ARROW_COUNTER_VA); return p ? MEM32(p) : 0; }
@@ -2632,11 +2632,12 @@ static void arrows_report(void) {
     if (t - g_ar_t0 < 5000) return;
     if (g_ar_shown || g_ar_unseen)
         fprintf(stderr, "[3d] arrows: %llu shown in 3D over %llu frames (%llu over their targets: %llu as GTA III's arrow, %llu simple; "
-                "%llu on the edge), %llu left to the 2D (the sprite's colour not seen yet), %llu 2D triangles dropped\n",
+                "%llu on the edge; %llu cylinders, %llu places with no ground), %llu left to the 2D (the sprite's colour not seen yet), %llu 2D triangles dropped\n",
                 (unsigned long long)g_ar_shown, (unsigned long long)g_ar_frames, (unsigned long long)g_ar_view,
                 (unsigned long long)g_ar_model, (unsigned long long)g_ar_simple,
-                (unsigned long long)g_ar_edge, (unsigned long long)g_ar_unseen, (unsigned long long)g_ar_dropped);
-    g_ar_t0 = t, g_ar_frames = g_ar_shown = g_ar_view = g_ar_edge = g_ar_unseen = g_ar_dropped = g_ar_model = g_ar_simple = 0;
+                (unsigned long long)g_ar_edge, (unsigned long long)g_ar_cyl, (unsigned long long)g_ar_noground,
+                (unsigned long long)g_ar_unseen, (unsigned long long)g_ar_dropped);
+    g_ar_t0 = t, g_ar_frames = g_ar_shown = g_ar_view = g_ar_edge = g_ar_unseen = g_ar_dropped = g_ar_model = g_ar_simple = g_ar_cyl = g_ar_noground = 0;
 }
 static void marks_check(int i, uint32_t a, uint32_t tg, const float vp[16]);   /* GTA2_3D_CHECK=marks, beside fx_level_update */
 static int marks_class(uint32_t tg);                 /* the class of a target, from its type [tg+0x10] (beside marks_check) */
@@ -2655,11 +2656,16 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
     const g3c_model_t *am = mk && mk->have_arrow && mk->arrow.nparts ? &mk->arrow : NULL;
     int per = V3D_ARROW_VERTS;                       /* the vertices of one arrow over its target, at most */
     if (am && (int)(am->parts[0].nidx / 3 * 3) > per) per = (int)(am->parts[0].nidx / 3 * 3);
-    size_t room = (size_t)V3D_ARROW_N * (size_t)(2 * per + V3D_EDGE_VERTS);   /* each arrow, its ghost, its edge */
+    const g3c_model_t *cm = mk && mk->have_cyl && mk->cyl.nparts ? &mk->cyl : NULL;
+    id<MTLTexture> ztex = cm ? gta2_view3d_marks_texture(G3K_TEX_ZONE) : nil;
+    int cyl_ok = cm && ztex;                         /* GTA III's cylinder under a place: the model and its texture at hand */
+    int cper = cyl_ok ? (int)(cm->parts[0].nidx / 3 * 3) : 0;
+    size_t cbase = (size_t)V3D_ARROW_N * (size_t)(2 * per + V3D_EDGE_VERTS);   /* each arrow, its ghost, its edge ... */
+    size_t room = cbase + (size_t)V3D_ARROW_N * (size_t)cper;                     /* ... then each cylinder */
     id<MTLBuffer> vb = gta2_view3d_marks_ring(sizeof(v3d_svert_t) * room);
     if (!vb) return;                                 /* said once: g_arrow_drawn stays clear, the 2D draws them */
     v3d_svert_t *o = (v3d_svert_t *)vb.contents;
-    int n3 = 0, ne = 0;
+    int n3 = 0, ne = 0, nc = 0;
     v3d_svert_t edge[V3D_ARROW_N * V3D_EDGE_VERTS];
     uint8_t mark[V3D_ARROW_N] = { 0 };                /* drawn: 1 over its target, 2 on the edge (its 2D goes once drawn) */
     float right[2] = { view[0], view[4] }, rl = hypotf(right[0], right[1]);
@@ -2704,7 +2710,7 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
             fprintf(stderr, "[3d] arrow %d colour %d target kind %u at %.2f %.2f %.2f %s rgba %.2f %.2f %.2f %.2f tick %u\n", i, code,
                     MEM32(tg + 0x10), p[0], p[1], p[2], in ? "in view" : "out of view", rgba[0], rgba[1], rgba[2], rgba[3], TICK16());
         if (rgba[3] <= 0) { g_arrow_drawn[i] = 1; continue; }   /* the brief's flash, off: the 2D's goes too */
-        unsigned plan = v3d_mark_plan(in, marks_class(tg), am != NULL, 0, 0);   /* this pass draws no cylinder and no radar dot */
+        unsigned plan = v3d_mark_plan(in, marks_class(tg), am != NULL, cyl_ok, 0);   /* this pass draws no radar dot */
         if (plan & (V3D_MARK_MODEL | V3D_MARK_SIMPLE)) {
             float d = hypotf(hypotf(p[0] - g_cam.eye[0], p[1] - g_cam.eye[1]), p[2] - g_cam.eye[2]);
             float tip[3] = { p[0], p[1], p[2] + v3d_arrow_lift(g_game_t) }, sc = fmaxf(1.0f, d / 20.0f);   /* at least its size, and ~20 px far off */
@@ -2720,12 +2726,21 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
                 g_ar_simple++;
             }
             g_ar_view++, mark[i] = 1;
+            if (plan & V3D_MARK_CYLINDER) {          /* on the ground under the place; no ground, no cylinder (the arrow stays) */
+                float gz, foot[3] = { p[0], p[1], 0 };
+                if (!g_map_live || v3d_ground_z(&g_map, p[0], p[1], p[2], &gz) != 0) g_ar_noground++;
+                else {
+                    foot[2] = gz;
+                    int kc = v3d_mark_cylinder(o + cbase + (size_t)nc, cper, cm, foot, rgba);
+                    if (kc > 0) nc += kc, g_ar_cyl++;
+                }
+            }
         } else {
             ne += v3d_arrow_edge(edge + ne, clip, W, H, head, NULL, NULL);
             g_ar_edge++, mark[i] = 2;
         }
     }
-    if (!n3 && !ne) return;
+    if (!n3 && !ne && !nc) return;
     memcpy(o + n3, o, sizeof o[0] * (size_t)n3);     /* the same arrows again, faint: where a wall hides them */
     for (int k = n3; k < 2 * n3; k++) o[k].col[3] = ARROW_GHOST;
     memcpy(o + 2 * n3, edge, sizeof edge[0] * (size_t)ne);
@@ -2750,6 +2765,15 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
         [e setDepthStencilState:g_ds_on];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:(NSUInteger)n3];
         for (int i = 0; i < V3D_ARROW_N; i++) if (mark[i] == 1) g_arrow_drawn[i] = 1;
+    }
+    if (nc && bp && g_ds_test) {                     /* GTA III's cylinder: tested against the city, not written */
+        [e setVertexBytes:&w length:sizeof w atIndex:1];
+        [e setFragmentBytes:&w length:sizeof w atIndex:0];
+        [e setRenderPipelineState:bp];
+        [e setDepthStencilState:g_ds_test];
+        [e setFragmentTexture:ztex atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:cbase vertexCount:(NSUInteger)nc];
+        [e setFragmentTexture:g_atlas atIndex:0];
     }
     if (ne && bp) {
         [e setRenderPipelineState:bp];

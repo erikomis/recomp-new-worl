@@ -36,10 +36,10 @@ static int index_file(char *text, const char *want, char *file, size_t fn)
     while (line && *line) {
         char *f[4];
         int nf = 0;
-        char *p;
+        char *p, *sv;
         next = strchr(line, '\n');
         if (next) *next++ = 0;
-        for (p = strtok(line, " "); p && nf < 4; p = strtok(NULL, " ")) f[nf++] = p;
+        for (p = strtok_r(line, " ", &sv); p && nf < 4; p = strtok_r(NULL, " ", &sv)) f[nf++] = p;
         if (nf == 3 && !strcmp(f[0], "model") && !strcmp(f[1], want) && !strchr(f[2], '/') && strlen(f[2]) < fn
             && !found) {
             strcpy(file, f[2]);
