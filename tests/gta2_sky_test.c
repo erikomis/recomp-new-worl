@@ -315,6 +315,22 @@ static float horizon_at(float deg)
 static void test_horizon(void)
 {
     float h0 = horizon_at(0.0f), h20 = horizon_at(20.0f);
+    {   /* not a camera: a NaN in the eye or the forward gives 1e6 (only SkyBot), never -1e6 (all SkyTop) */
+        v3d_cam_t cam;
+        float view[16], proj[16], vp[16], fwd[3] = { 0, -1, 0 }, eye[3] = { 100, 100, 10 }, bad[3] = { NAN, NAN, NAN };
+        memset(&cam, 0, sizeof cam);
+        memcpy(cam.eye, eye, sizeof eye);
+        cam.look[0] = 100, cam.look[1] = 95, cam.look[2] = 10;
+        v3d_cam_matrices(&cam, 1.0f, 60.0f, view, proj);
+        mat_mul(proj, view, vp);
+        CHECK(v3d_sky_horizon_ndc(vp, bad, fwd) == 1e6f);
+        CHECK(v3d_sky_horizon_ndc(vp, eye, bad) == 1e6f);
+        fwd[2] = NAN;
+        CHECK(v3d_sky_horizon_ndc(vp, eye, fwd) == 1e6f);
+        fwd[0] = 0, fwd[1] = 0, fwd[2] = -1;             /* straight down: above the screen */
+        CHECK(v3d_sky_horizon_ndc(vp, eye, fwd) == 1e6f);
+        fwd[2] = 1;                                      /* straight up: below it */
+        CHECK(v3d_sky_horizon_ndc(vp, eye, fwd) == -1e6f); }
     CHECK(NEAR(h0, 0.0, 1e-4));
     CHECK(NEAR(h20, tan(20.0 * M_PI / 180.0) / tan(30.0 * M_PI / 180.0), 1e-3) && NEAR(h20, 0.630, 1e-3));
     if (!NEAR(h20, 0.630, 1e-3)) printf("  got %f\n", h20);

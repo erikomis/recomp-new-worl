@@ -487,9 +487,10 @@ float v3d_sky_horizon_ndc(const float vp[16], const float eye[3], const float fw
     p[0] = eye[0] + 1000.0f * fwd[0], p[1] = eye[1] + 1000.0f * fwd[1], p[2] = eye[2];
     y = vp[1] * p[0] + vp[5] * p[1] + vp[9] * p[2] + vp[13];
     w = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15];
+    if (isnan(w) || isnan(y) || isnan(fwd[2])) return 1e6f;   /* not a camera: only SkyBot */
     if (!(w > 1e-6f)) return fwd[2] < 0 ? 1e6f : -1e6f;
     y /= w;
-    if (isnan(y)) return 1e6f;                          /* not a camera: only SkyBot */
+    if (isnan(y)) return 1e6f;
     return y > 1e6f ? 1e6f : y < -1e6f ? -1e6f : y;
 }
 

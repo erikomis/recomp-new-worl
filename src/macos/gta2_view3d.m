@@ -676,7 +676,7 @@ static void atlas_free(void) {
 typedef struct { float p[3]; float uv[2]; uint32_t info; } v3d_vert_t;   /* the shaders' V */
 typedef struct { float vp[16]; float eye[4], fog[4], sky[4], lid[4], side[4], misc[4], tint[4], ao[4], tone[4], fog3[4]; } v3d_uni_t;   /* ...and U */
 _Static_assert(sizeof(v3d_uni_t) == 16 * 4 + 10 * 16, "v3d_uni_t is V3D_MSL_U: a float4x4 and ten float4, byte for byte");
-_Static_assert(sizeof(v3d_uni_t) <= 256, "the cars, effects, people and coronas keep a copy of U in 256 bytes");
+_Static_assert(sizeof(v3d_uni_t) <= 256, "the cars, effects, people, shadows and coronas keep a copy of U in 256 bytes");
 #define DMAP_PTR_VA 0x00662C08u
 #define STYLE_VA 0x00670684u
 #define FRONT_VA 0x005EC070u                         /* +0x403: the level's number (sub_0045E550) */
@@ -699,15 +699,17 @@ _Static_assert(sizeof(v3d_uni_t) <= 256, "the cars, effects, people and coronas 
  * readings' middles, held fixed: left 1.0, right 0.7, top 0.6, bottom 0.75. */
 static float g_lid_light[4] = { 1.0f, 0.87f, 0.73f, 0.60f };
 static float g_side_shade[4] = { 1.0f, 0.7f, 0.6f, 0.75f };   /* left, right, top, bottom */
-static const float k_sky[3] = { 0.48f, 0.55f, 0.62f };      /* the fog's colour by day: the game's light scales it */
-/* The classic sky's and fog's colour now: k_sky times the game's light a = g3s_game_light(scene) (gta2_sky.h), the
- * scene light being gta2_lighting.c's gta2_light_ambient (d3ddll's [0xE10838] over 255) read at the world's end
- * (gta2_view3d_draw_end, 0x0045A619). At the frame's start it is always the HUD's 1.0: the HUD's sub_004C6DA0 (called
- * at 0x004CA450) puts it back every frame while the lighting is on, and the world's draw sets the level's ambient only
- * later, through sub_0045A5A0 -> sub_00472110 (0x0045A5FA). At the world's end it is the level's: 0.30 in wil, ste and
- * bil with the lighting on, 1.00 with it off (the sky plan's Task 1), a = 1 in both, so k_sky is today's colour there;
- * a darker level's fog is darker. gta2_world_drawn, and so city_pass, runs straight after at the same address
- * (tools/patch_gen_gta2.py). */
+static const float k_sky[3] = { 0.48f, 0.55f, 0.62f };      /* the fog's colour by day: the level's ambient scales it */
+/* The scene light is gta2_lighting.c's gta2_light_ambient (d3ddll's [0xE10838] over 255). Read twice a frame:
+ * - classic_sky_update, at the frame's start (gta2_view3d_draw_begin), for the classic sky and fog: k_sky times it,
+ *   the read and formula of before the GTA III sky, so "3D sky" at classic is exactly that picture (the sky plan's
+ *   ruling K13). There the value is always the HUD's 1.0: the HUD's sub_004C6DA0 (called at 0x004CA450) puts it back
+ *   every frame while the lighting is on, and the world's draw sets the level's ambient only later, through
+ *   sub_0045A5A0 -> sub_00472110 (0x0045A5FA). So the classic colour is k_sky.
+ * - scene_update, at the world's end (gta2_view3d_draw_end, 0x0045A619), for the GTA III sky only: g_scene, the
+ *   level's own light there, 0.30 in wil, ste and bil with the lighting on and 1.00 with it off (the sky plan's Task
+ *   1). gta2_world_drawn, and so city_pass, runs straight after at the same address (tools/patch_gen_gta2.py). The game's
+ *   light of it (g3s_game_light) drives h1, the tone, GTA III's fog and the coronas' brightness, never the classic sky. */
 extern float gta2_light_ambient(void);
 /* gta2_hd.c: the HD pack on; a tile's scale in it (0 none); its image, if the
  * pack's indices are the tile's (1; 0 none, -1 refused). */
@@ -715,16 +717,24 @@ extern int gta2_hd_on(void);
 extern int gta2_hd_tile_scale(uint32_t tile);
 extern int gta2_hd_tile_image(uint32_t tile, const uint8_t idx[64 * 64], int *side, const uint8_t **rgba);
 static float g_sky[3] = { 0.48f, 0.55f, 0.62f };
-static float g_scene = 1.0f;                         /* the raw scene light at the world's end, for the GTA III sky */
-static void sky_update(void) {
-    g_scene = gta2_light_ambient();
-    float a = g3s_game_light(g_scene);
+static void classic_sky_update(void) {
+    float a = gta2_light_ambient();
     for (int i = 0; i < 3; i++) g_sky[i] = k_sky[i] * a;
+    static float said = -1;
+    if (fabsf(a - said) > 0.02f) {
+        said = a;
+        fprintf(stderr, "[3d] sky: the scene's ambient %.2f (d3ddll's [0xE10838] %.0f of 255): sky and fog %.3f %.3f %.3f\n",
+                a, a * 255.0f, g_sky[0], g_sky[1], g_sky[2]);
+    }
+}
+static float g_scene = 1.0f;                         /* the scene light at the world's end, for the GTA III sky only */
+static void scene_update(void) {
+    g_scene = gta2_light_ambient();
     static float said = -1;
     if (fabsf(g_scene - said) > 0.02f) {
         said = g_scene;
-        fprintf(stderr, "[3d] sky: the scene light %.2f at the world's end (d3ddll's [0xE10838] %.0f of 255), the game's light %.2f: "
-                        "classic sky and fog %.3f %.3f %.3f\n", g_scene, g_scene * 255.0f, a, g_sky[0], g_sky[1], g_sky[2]);
+        fprintf(stderr, "[3d] sky: the scene light at the world's end %.2f (d3ddll's [0xE10838] %.0f of 255): the game's light %.2f "
+                        "for the GTA III sky\n", g_scene, g_scene * 255.0f, g3s_game_light(g_scene));
     }
 }
 
@@ -3636,7 +3646,7 @@ void gta2_view3d_draw_begin(void) {
     fx_level_update();                               /* the particles' BASE, once a level */
     marks_level_update();                            /* the arrow targets' classes, once a level (the same key) */
     tiles_update();
-    if (g_tiles) anim_update();
+    if (g_tiles) anim_update(), classic_sky_update();
     tint_take();
     if (!city_ready()) return;                       /* no map or no tiles (said once): the world stays 2D */
     if (getenv("GTA2_3D_CULL")) g_cull = !strcmp(getenv("GTA2_3D_CULL"), "front") ? MTLCullModeFront : MTLCullModeNone;
@@ -3673,7 +3683,7 @@ void gta2_view3d_draw_end(void) {
     hle_metal_tri_hook = g_tr == 1 && g_phase && !td ? tri_hook : NULL;   /* the trace frame: the rest of it too */
     if (!g_phase) return;
     g_phase = 0;
-    sky_update();                                    /* the scene light now is the world's, not the HUD's 1.0 (see k_sky) */
+    scene_update();                                  /* the scene light now is the world's, not the HUD's 1.0 (see k_sky) */
     sprite_done();
     g_state = 0;
     if (fire_on()) fire_frame();

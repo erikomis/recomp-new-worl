@@ -102,7 +102,8 @@ float g3s_weight(int from, int to, float mix, int w);
 
 /* The NDC y of the horizon straight ahead: the point 1000 blocks along fwd from eye, its z put back to the eye's,
  * through vp (column-major, Metal clip space). A camera looking straight down or up (fwd with no x, y), or a point
- * behind the eye, puts the horizon off the screen: 1e6 looking down (above), -1e6 looking up (below); a NaN is 1e6. */
+ * behind the eye, puts the horizon off the screen: 1e6 looking down (above), -1e6 looking up (below); a NaN in vp, eye or fwd is 1e6
+ * (only SkyBot). */
 float v3d_sky_horizon_ndc(const float vp[16], const float eye[3], const float fwd[3]);
 /* re3's gradient band (CClouds::RenderBackground): from the horizon up half the screen's height, NDC 1.0. */
 #define V3D_SKY_BAND 1.0f

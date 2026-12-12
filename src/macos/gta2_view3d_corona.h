@@ -31,9 +31,9 @@ void v3d_corona_clear(v3d_corona_queue_t *q);
 /* Adds c to the slot: 0, or -1 (counted in lost) when the slot is out of range, the slot is full or
  * the intensity is not above 0. */
 int v3d_corona_push(v3d_corona_queue_t *q, int slot, const v3d_corona_t *c);
-/* The brightness from GTA2's scene light a (gta2_light_ambient(), 0..1):
- * clamp(max(V3D_CORONA_DAY, 1 - a), V3D_CORONA_DAY, 1). GTA2's daylight (1) gives GTA III's
- * midday, a dark level up to 1. */
+/* The brightness from GTA2's game light a (0..1: gta2_view3d_sky_light(), g3s_game_light of the scene
+ * light read at the world's end, in every "3D sky" mode): clamp(max(V3D_CORONA_DAY, 1 - a),
+ * V3D_CORONA_DAY, 1). GTA2's daylight (1) gives GTA III's midday, a dark level up to 1. */
 float v3d_corona_bright_ambient(float a);
 
 #ifdef __OBJC__
