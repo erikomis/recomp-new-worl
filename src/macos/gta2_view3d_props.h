@@ -74,7 +74,11 @@ typedef struct {
 #import <Metal/Metal.h>
 /* After the city's faces, in the same encoder: the placed props within far
  * blocks of the eye (the view's fog end), one instanced draw per model,
- * atomic and material: the solid materials only. u is the city's U (ulen
+ * atomic and material: the solid materials only. A hung lamp (Task 11: a
+ * lamp that cannot stand, GTA2's pole kept) is drawn as its model's head
+ * alone, lit with its lamp tile's lid level; no arm, no pole, no shadow;
+ * its matrix is the whole model's, so the model's 2dfx light lands on the
+ * head. u is the city's U (ulen
  * bytes; its eye, fog, lid light levels and tint are the props' too). The
  * encoder's pipeline, depth state, cull mode, buffers 0-3, fragment buffers
  * 0-1, texture 0 and sampler 0 are then the props', for the caller to set

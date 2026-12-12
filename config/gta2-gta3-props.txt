@@ -2,7 +2,7 @@
 # Names only, no game data. '#' starts a comment. The owner may edit this file.
 #
 # tile <style> <tile> <one|pair|patch> <model>[,<model>...] <lamp|trunk> [at <u> <v>] [pole <u> <v>]
-#      [below <tile>[,<tile>...]] [yaw <deg>]
+#      [below <tile>[,<tile>...]] [yaw <deg>] [heads <u> <v> [<u> <v>]]
 # object <gta2model> <gta3model|-> <whole|damaged|falling|lying|hide|signal|spin|decal> [yaw <deg>]
 #
 # <style> is the style the game loaded (wil, ste, bil); tile numbers are that style's. A tile line replaces that
@@ -15,10 +15,17 @@
 # pole or wall (u right, v down, in tile units before the face's flip and rotation; it may lie up to a tile past the
 # edge, where GTA2's pole column is). The model's base is checked where it lands: not on a road, not in a solid
 # block, not off the map, not more than a block from `pole` (reach), and its light within a block of the lid's
-# height (no stretching). A refused lamp keeps its tile, and the log counts why. `below` lists the flat sides that
-# draw GTA2's pole in the pole point's column; they are hidden when the model is placed. `pair` joins a tile with a
-# same-tile neighbour at the same level into one lamp; `one` places a lamp per tile. `yaw` turns the model about
-# its light after the fit.
+# height (no stretching), and it must not go through a drawn face (a wall, a girder, a deck). `below` lists the flat
+# sides that draw GTA2's pole in the pole point's column; they are hidden when the model is placed. `pair` joins a
+# tile with a same-tile neighbour at the same level into one lamp; `one` places a lamp per tile. `yaw` turns the model
+# about its light after the fit.
+#
+# A lamp that cannot stand (any of those reasons; also a lamp tile whose column has no ground) hangs instead (the
+# owner's "3D pendurado", 2026-12-12): the head of its model alone, no arm and no pole, at its place on the tile, its
+# light on `at` (or on each `heads` point: two heads on one tile, as GTA2 draws a crossbar), the top of the head at
+# the tile's height, turned as the standing lamp would be, its tile hidden and GTA2's own pole kept as it is. The log
+# counts both: why a lamp does not stand, and how many heads hang. Its tile stays only when the model is missing, has
+# no head, or its head alone would go through a wall.
 #
 # Trees: a `patch` is a 4-connected spread of the canopy tile at one level. The canopy picture is a quarter crown
 # centred on the tile's bottom-right corner (u 1, v 1); the face's flip and rotation take it to a corner of the block.
@@ -40,17 +47,20 @@
 # a single head on a short curved arm: its pole stands against the wall (0.07 off it) and the head hangs where
 # GTA2's does. lamppost3's longer arm (0.48) would put its pole inside the wall; doublestreetlght1 (0.55) is refused
 # as no ground (its base lands in the building). The pole point is nudged 0.05 off the wall into the lamp's own
-# cell. No GTA2 pole to hide.
+# cell. No GTA2 pole to hide. The 4 pairs that cannot stand (3 too high, 1 over the road) hang lamppost1's head.
 tile wil 203 pair lamppost1 lamp at 0.82 0.30 pole 0.90 0.05
 
 # 737: a wide fixture with four bulbs in a row, hanging from a bar along a building wall (0.30 off the wall, 1-2
 # blocks up). streetlamp2, two globes on a crossbar, turned a quarter so its globes run along the wall like the
-# bulbs; its post stands under the fixture on the pavement. No GTA2 pole to hide.
+# bulbs; its post stands under the fixture on the pavement. No GTA2 pole to hide. The 7 tall ones (4 blocks up, too
+# high to stand) hang streetlamp2's crossbar and two globes, the four-bulb bar matched here (Ruling AG): the one lamp
+# that hangs neither doublestreetlght1's nor lamppost1's head.
 tile wil 737 one streetlamp2 lamp at 0.49 0.30 pole 0.49 0.05 yaw 90
 
 # 750: a cobra head on a straight arm from a pole column (flat side 757, on a median) half a block past the bottom
-# edge. doublestreetlght1, a straight arm to a cobra head, its pole in GTA2's pole column. Most of these hang 4
-# blocks up: refused by the height rule (accepted by the owner).
+# edge. doublestreetlght1, a straight arm to a cobra head, its pole in GTA2's pole column. None stands (most are 4
+# blocks up): all 199 hang the cobra head alone at their place, GTA2's pole column kept (173 too high, 21 with no
+# ground at the foot, 3 through a wall, 1 road, 1 solid).
 tile wil 750 one doublestreetlght1 lamp at 0.49 0.62 pole 0.49 1.50 below 757
 
 # 856: the canopy, a bare-branched broadleaf crown seen from above, a quarter per tile (its centre on the tile's
@@ -70,13 +80,16 @@ tile wil 856 patch veg_tree1,veg_treea3,veg_treenew08,veg_treenew16 trunk
 # side carries a second 96 (one GTA2 lamp = pole + 2 tiles), the rest from sign gantries over the road. `one`: the
 # two lamps of a pole are not neighbours, and two 96 neighbours are two lamps on a gantry. doublestreetlght1: its
 # 0.55 arm puts its pole in GTA2's pole column, two of them back to back on a two-armed pole, as GTA2 draws it
-# (lamppost2, the GTA III double lamp, has its pole under the heads: on the road there). One head for two. Most
-# hang 3 blocks up (refused by the height rule, light 1.91) or from gantries over the road (refused as road).
-tile ste 96 one doublestreetlght1 lamp at 0.50 0.79 pole 0.50 1.50 below 97
+# (lamppost2, the GTA III double lamp, has its pole under the heads: on the road there). One head for two when it
+# stands. Most cannot stand: from gantries over the road (road) or 3 blocks up (height, light 1.91). All 417 of those
+# hang two cobra heads each, on the crossbar's two heads (`heads`), GTA2's pole kept (208 road, 192 height, 9 no
+# ground, 4 solid, 4 through a wall).
+tile ste 96 one doublestreetlght1 lamp at 0.50 0.79 pole 0.50 1.50 below 97 heads 0.30 0.79 0.70 0.79
 
 # 98: a cobra head on a long straight arm from a pole column (flat side 97) half a block past the left edge.
 # doublestreetlght1, the straight arm and cobra head; its arm is shorter than GTA2's (0.55 of 1.09), so its pole
-# lands in the lamp's own cell, over the road for 16 of ste's 17 98s: refused as road (the last by height).
+# lands in the lamp's own cell, over the road for 16 of ste's 17 98s: refused as road (the last by height). All 17
+# hang the cobra head alone, pointing from GTA2's pole column over the road.
 tile ste 98 one doublestreetlght1 lamp at 0.59 0.49 pole -0.50 0.50 below 97
 
 # 526: the canopy, the same picture as wil 856 (the same trees). ste's parks and fields have the most: 1449 tiles.
@@ -84,16 +97,17 @@ tile ste 526 patch veg_tree1,veg_treea3,veg_treenew08,veg_treenew16 trunk
 
 # ---- bil ----------------------------------------------------------------------------------------------------------
 
-# 576: the same picture as ste 96, the pole's flat side is 577. Most hang 4-5 blocks up: refused by height.
-tile bil 576 one doublestreetlght1 lamp at 0.50 0.79 pole 0.50 1.50 below 577
+# 576: the same picture as ste 96, the pole's flat side is 577. Most hang 4-5 blocks up, too high to stand: all 208
+# that cannot stand hang two heads each, as ste 96 (176 height, 20 no ground, 11 through a wall, 1 solid).
+tile bil 576 one doublestreetlght1 lamp at 0.50 0.79 pole 0.50 1.50 below 577 heads 0.30 0.79 0.70 0.79
 
 # 578: the same picture as ste 98, pole 577. As there, the base lands in the lamp's own cell, over the road for 54
-# of the 64: refused as road.
+# of the 64: refused as road. The 55 that cannot stand (54 road, 1 height) hang the cobra head alone.
 tile bil 578 one doublestreetlght1 lamp at 0.59 0.49 pole -0.50 0.50 below 577
 
 # 895: a lamp head on a diagonal bracket from a building wall at the left edge (head at the top left, 0.30 from the
 # bracket's end). A wall lamp like wil 203: lamppost1, its pole against the wall. The pole point is nudged 0.05
-# along the bracket off the wall. The high ones (3-5 blocks) are refused by height.
+# along the bracket off the wall. The 71 high ones (3-5 blocks) are too high to stand and hang lamppost1's head.
 tile bil 895 one lamppost1 lamp at 0.22 0.06 pole 0.04 0.23
 
 # 219: the canopy, the same picture as wil 856 (the same trees).

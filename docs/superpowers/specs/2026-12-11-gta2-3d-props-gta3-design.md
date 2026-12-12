@@ -11,6 +11,8 @@ Estado: aprovado pelo dono em 11 de dezembro de 2026. O dono escolheu cinco cois
 
 Em 11 de dezembro de 2026 o dono acrescentou à etapa 3 as armas, os power-ups, as fichas, as caveiras, a mina, o óleo e a sombra dos objetos.
 
+Em 12 de dezembro de 2026, depois da revisão final, o dono escolheu "3D pendurado" para os postes que ainda ficavam como ladrilhos 2D (os altos e os pendurados que o encaixe recusa): a cabeça do poste do GTA III (`lamppost1`, `doublestreetlght1` ou, nos 7 postes altos de wil 737, `streetlamp2`) fica pendurada no lugar exato do poste do GTA 2, sem poste novo, e o poste do próprio GTA 2 continua como está. Em ste 96 e bil 576 penduram-se duas cabeças, como no ladrilho. Plano: tarefa 11.
+
 ## Intenção
 
 No 3D do GTA 2, carros e pessoas já são desenhados com os modelos do GTA III de Xbox do dono:

@@ -311,10 +311,12 @@ Not yet, or not checked:
   are models -- the player turns back into a sprite while firing, drivers are
   not drawn, no weapons are held, GTA2's walk plays about 1.9 times fast, and
   SWAT, FBI and army stay sprites. Charring is near black, and fire was tuned
-  by eye. **Street objects:** GTA III's lamps light nothing yet, most of ste's
-  and bil's tall lamps stay GTA2 tiles, and the traffic lights over bil's
-  widest roads are GTA III's heads hung with no pole (no pole can reach
-  them).
+  by eye. **Street objects:** GTA III's lamps light nothing yet; the lamps
+  that cannot stand a GTA III post (ste's and bil's tall ones, those hanging
+  from girders and gantries) and the traffic lights over bil's widest roads
+  are GTA III's heads hung at GTA2's place with no pole (GTA2's own flat pole
+  kept); lamp tiles painted on a block with sides (mostly bil's beams over the
+  street) stay GTA2 tiles.
 
 Details in [docs/PROGRESS.md](docs/PROGRESS.md), [docs/macos.md](docs/macos.md)
 and [the GTA2 audit](docs/gta2-remaster-audit.md) (in Portuguese).

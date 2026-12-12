@@ -466,10 +466,18 @@ static int parse_below(char *s, g3o_tile_rule_t *r)
     return 0;
 }
 
+/* a whole token that reads as a number (in or out of a range) */
+static int is_number(const char *s)
+{
+    char *e;
+    (void)strtod(s, &e);
+    return e != s && !*e;
+}
+
 /* one tile line's tokens; the error text into err */
 static int parse_tile_line(char **tok, int nt, g3o_tile_rule_t *r, char *err, size_t en)
 {
-    int i, got_at = 0, got_pole = 0, got_below = 0, got_yaw = 0;
+    int i, got_at = 0, got_pole = 0, got_below = 0, got_yaw = 0, got_heads = 0;
     memset(r, 0, sizeof *r);
     if (nt < 6) { fail(err, en, "tile: wanted '<style> <tile> <one|pair|patch> <model[,model]> <lamp|trunk> ...'"); return -1; }
     if (strcmp(tok[1], "wil") && strcmp(tok[1], "ste") && strcmp(tok[1], "bil")) {
@@ -512,13 +520,29 @@ static int parse_tile_line(char **tok, int nt, g3o_tile_rule_t *r, char *err, si
                 if (parse_f(tok[i + 1], -360.0f, 360.0f, &r->yaw)) { fail(err, en, "yaw '%s' is not -360..360", tok[i + 1]); return -1; }
             }
             i += 2;
+        } else if (!strcmp(tok[i], "heads")) {             /* a hung lamp's head points: one or two (u, v) in 0..1 */
+            if (got_heads++) { fail(err, en, "heads given twice"); return -1; }
+            for (i++; i < nt && is_number(tok[i]); i += 2) {
+                if (r->nheads == 2) { fail(err, en, "heads takes at most two points"); return -1; }
+                if (i + 1 >= nt || !is_number(tok[i + 1])) { fail(err, en, "heads wants its points as pairs of numbers"); return -1; }
+                if (parse_f(tok[i], 0.0f, 1.0f, &r->heads[r->nheads][0]) || parse_f(tok[i + 1], 0.0f, 1.0f, &r->heads[r->nheads][1])) {
+                    fail(err, en, "heads '%s %s' is not two numbers in 0..1", tok[i], tok[i + 1]);
+                    return -1;
+                }
+                r->nheads++;
+            }
+            if (!r->nheads) { fail(err, en, "heads wants one or two points"); return -1; }
         } else {
             fail(err, en, "unknown word '%s'", tok[i]);
             return -1;
         }
     }
     if (r->role == G3O_LAMP && !(got_at && got_pole)) { fail(err, en, "a lamp needs at and pole"); return -1; }
-    if (r->role == G3O_TRUNK && (got_at || got_pole || got_below)) { fail(err, en, "a trunk takes no at, pole or below"); return -1; }
+    if (r->role == G3O_TRUNK && (got_at || got_pole || got_below || got_heads)) {
+        fail(err, en, "a trunk takes no at, pole, below or heads");
+        return -1;
+    }
+    if (r->nheads == 2 && r->group != G3O_ONE) { fail(err, en, "two heads points on a one line only (a pair hangs one head)"); return -1; }
     return 0;
 }
 
@@ -905,23 +929,16 @@ static const g3o_model_t *pick_model(const g3o_tile_rule_t *r, const g3o_cache_t
     return g3o_model(c, r->models[cell_hash(x, y, z) % (unsigned)r->nmodels]);
 }
 
-/* The lamp's fit. R_OK with the instance's matrix, else the reason.
- *  - The light reference is the mean of ALL the model's lights; the lamp point A is the mean of the group's at points.
- *  - The model's base Q is A minus the model's turned arm (the light reference's offset from the origin). The foot
- *    checks (offmap, no ground, road, solid) and the ground height are at Q, where the GTA III pole really stands.
- *    A lamp whose Q is more than a block from the tile's own pole point P is refused (R_REACH).
- *  - The `below` hide stays at P's column (GTA2's own pole, the one that is hidden): *bfx is its cell and *bglvl
- *    its ground's level, *bfx -1 when P has no ground to hide a pole from.
- *  - Two lights on a pair: the turn that puts the lights' line along the two at points, of the two (a half turn
- *    apart) the one whose Q is nearer P; a tie (symmetric lights: Q = A both ways) takes the first, so it is
- *    deterministic. */
-static int fit_lamp(const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_model_t *md, const grp_t *g, float mat[12],
-                    int *bfx, int *bfy, int *bglvl)
+/* The lamp's turn (fit_lamp's; a hung lamp's too, Task 11): theta, the rule's yaw added, with the group's lamp point A,
+ * its pole point P, the light reference L (model space) and its offset lw from the model's origin in the world's xy
+ * before the turn. */
+static float lamp_turn(const g3o_tile_rule_t *r, const g3o_model_t *md, const grp_t *g, float A[2], float P[2], float L[3],
+                       float lw[2])
 {
     const float s = V3D_PED_BLOCKS_PER_UNIT;
-    float at[2][2], pole[2][2], A[2] = { 0, 0 }, P[2] = { 0, 0 }, dir[2], L[3] = { 0, 0, 0 }, lw[2], theta, t[3], rl[2], Q[2];
-    float ground, lightz;
-    int k, rc, qx, qy, qlvl;
+    float at[2][2], pole[2][2], dir[2], theta;
+    int k;
+    A[0] = A[1] = P[0] = P[1] = L[0] = L[1] = L[2] = 0;
     for (k = 0; k < g->n; k++) {
         float q[2];
         tile_to_block(g->word[k], r->at, q);
@@ -948,7 +965,27 @@ static int fit_lamp(const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_mod
                     ? t1 : t0;
         }
     }
-    theta += r->yaw * 3.14159265358979f / 180.0f;
+    return theta + r->yaw * 3.14159265358979f / 180.0f;
+}
+
+/* The lamp's fit. R_OK with the instance's matrix, else the reason.
+ *  - The light reference is the mean of ALL the model's lights; the lamp point A is the mean of the group's at points.
+ *  - The model's base Q is A minus the model's turned arm (the light reference's offset from the origin). The foot
+ *    checks (offmap, no ground, road, solid) and the ground height are at Q, where the GTA III pole really stands.
+ *    A lamp whose Q is more than a block from the tile's own pole point P is refused (R_REACH).
+ *  - The `below` hide stays at P's column (GTA2's own pole, the one that is hidden): *bfx is its cell and *bglvl
+ *    its ground's level, *bfx -1 when P has no ground to hide a pole from.
+ *  - Two lights on a pair: the turn that puts the lights' line along the two at points, of the two (a half turn
+ *    apart) the one whose Q is nearer P; a tie (symmetric lights: Q = A both ways) takes the first, so it is
+ *    deterministic. */
+static int fit_lamp(const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_model_t *md, const grp_t *g, float mat[12],
+                    int *bfx, int *bfy, int *bglvl)
+{
+    const float s = V3D_PED_BLOCKS_PER_UNIT;
+    float A[2], P[2], L[3], lw[2], theta, t[3], rl[2], Q[2];
+    float ground, lightz;
+    int rc, qx, qy, qlvl;
+    theta = lamp_turn(r, md, g, A, P, L, lw);
     turn(theta, lw, rl);
     Q[0] = A[0] - rl[0], Q[1] = A[1] - rl[1];
     if (hypotf(Q[0] - P[0], Q[1] - P[1]) > 1.0f + EPS) return R_REACH;
@@ -1116,19 +1153,71 @@ static int tri_crosses(const float w[3][3], const face_t *f)
     return t0 <= t1;
 }
 
+/* ---- a lamp's head (Task 10's hung traffic heads; Task 11's hung lamps) ----
+ * The head is the triangles whose three vertices lie within the box of the model's lights grown by G3O_HEAD_GROW.
+ * g3o_head_tris, g3o_head_box and through_face's head check take them by head_bounds and head_tri, sub by sub. */
+
+/* The box of md's lights grown by G3O_HEAD_GROW (model units): 0 when md has no lights. */
+static int head_bounds(const g3o_model_t *md, float lo[3], float hi[3])
+{
+    if (!md->nlights) return 0;
+    for (int j = 0; j < 3; j++) lo[j] = 1e30f, hi[j] = -1e30f;
+    for (uint32_t k = 0; k < md->nlights; k++)
+        for (int j = 0; j < 3; j++) lo[j] = fminf(lo[j], md->lights[k].pos[j]), hi[j] = fmaxf(hi[j], md->lights[k].pos[j]);
+    for (int j = 0; j < 3; j++) lo[j] -= G3O_HEAD_GROW, hi[j] += G3O_HEAD_GROW;
+    return 1;
+}
+
+/* Whether the triangle at a->idx[i], [i + 1], [i + 2] is the head's: its three vertices within lo..hi. */
+static int head_tri(const g3o_atomic_t *a, uint32_t i, const float lo[3], const float hi[3])
+{
+    for (int c = 0; c < 3; c++) {
+        uint32_t vi = a->idx[i + c];
+        if (vi >= a->nverts) return 0;
+        for (int j = 0; j < 3; j++)
+            if (!(a->verts[vi].pos[j] >= lo[j] && a->verts[vi].pos[j] <= hi[j])) return 0;
+    }
+    return 1;
+}
+
+/* The triangles of sub si, as the head's loops walk them: i from first, while a whole triangle fits in the sub and in the
+ * atomic. */
+#define FOR_SUB_TRIS(a, si, i) \
+    for (uint32_t i = (a)->subs[si].first; i + 2 < (a)->subs[si].first + (a)->subs[si].count && i + 2 < (a)->nidx; i += 3)
+
+/* Whether the triangle at->idx[t..] at mat goes more than G3O_THROUGH past one of the faces f it crosses (past a side away
+ * from the model's origin, above a lid). */
+static int tri_through(const g3o_atomic_t *at, uint32_t t, const float mat[12], const face_t *f, int nf)
+{
+    float w[3][3];
+    int k, i;
+    for (k = 0; k < 3; k++) {
+        const float *q = at->verts[at->idx[t + k]].pos;
+        for (i = 0; i < 3; i++) w[k][i] = mat[4 * i] * q[0] + mat[4 * i + 1] * q[1] + mat[4 * i + 2] * q[2] + mat[4 * i + 3];
+    }
+    for (i = 0; i < nf; i++) {
+        float far = f[i].axis == 2 ? 1.0f : mat[f[i].axis == 0 ? 3 : 7] < f[i].c ? 1.0f : -1.0f, depth = 0;
+        if (!tri_crosses(w, &f[i])) continue;
+        for (k = 0; k < 3; k++) depth = fmaxf(depth, far * (w[k][f[i].axis] - f[i].c));
+        if (depth > G3O_THROUGH) return 1;
+    }
+    return 0;
+}
+
 /* R_WALL when the lamp's model, at mat, goes more than G3O_THROUGH past a drawn face it crosses: past a side away from
- * its base, above a lid; else R_OK. Looked at only where the model's box meets a drawn face. */
+ * its base, above a lid; else R_OK. Looked at only where the model's box meets a drawn face. head: the head's triangles
+ * alone (a hung lamp, Task 11), looked at where their box meets a face. */
 static int through_face(const g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const grp_t *g,
-                        const g3o_model_t *md, int atomic, const float mat[12])
+                        const g3o_model_t *md, int atomic, const float mat[12], int head)
 {
     const g3o_atomic_t *at = &md->atomics[atomic];
     face_t f[MAX_FACES];
-    float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+    float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f }, blo[3], bhi[3], glo[3], ghi[3];
     int nf, k, i;
-    uint32_t t;
+    if (!head) memcpy(blo, md->bbox_min, sizeof blo), memcpy(bhi, md->bbox_max, sizeof bhi);
+    else if (!g3o_head_box(md, atomic, blo, bhi) || !head_bounds(md, glo, ghi)) return R_OK;   /* no head: nothing to cross */
     for (k = 0; k < 8; k++) {
-        float q[3] = { k & 1 ? md->bbox_max[0] : md->bbox_min[0], k & 2 ? md->bbox_max[1] : md->bbox_min[1],
-                       k & 4 ? md->bbox_max[2] : md->bbox_min[2] };
+        float q[3] = { k & 1 ? bhi[0] : blo[0], k & 2 ? bhi[1] : blo[1], k & 4 ? bhi[2] : blo[2] };
         for (i = 0; i < 3; i++) {
             float v = mat[4 * i] * q[0] + mat[4 * i + 1] * q[1] + mat[4 * i + 2] * q[2] + mat[4 * i + 3];
             if (v < lo[i]) lo[i] = v;
@@ -1136,45 +1225,90 @@ static int through_face(const g3o_place_t *p, const v3d_dmap_t *m, const g3o_til
         }
     }
     nf = faces_near(p, m, r, g, lo, hi, f);
-    for (t = 0; nf && t + 2 < at->nidx; t += 3) {
-        float w[3][3];
-        for (k = 0; k < 3; k++) {
-            const float *q = at->verts[at->idx[t + k]].pos;
-            for (i = 0; i < 3; i++) w[k][i] = mat[4 * i] * q[0] + mat[4 * i + 1] * q[1] + mat[4 * i + 2] * q[2] + mat[4 * i + 3];
-        }
-        for (i = 0; i < nf; i++) {
-            float far = f[i].axis == 2 ? 1.0f : mat[f[i].axis == 0 ? 3 : 7] < f[i].c ? 1.0f : -1.0f, depth = 0;
-            if (!tri_crosses(w, &f[i])) continue;
-            for (k = 0; k < 3; k++) depth = fmaxf(depth, far * (w[k][f[i].axis] - f[i].c));
-            if (depth > G3O_THROUGH) return R_WALL;
-        }
+    if (!nf) return R_OK;
+    if (!head) {
+        for (uint32_t t = 0; t + 2 < at->nidx; t += 3)
+            if (tri_through(at, t, mat, f, nf)) return R_WALL;
+        return R_OK;
     }
+    for (uint32_t si = 0; si < at->nsub; si++)
+        FOR_SUB_TRIS(at, si, t)
+            if (head_tri(at, t, glo, ghi) && tri_through(at, t, mat, f, nf)) return R_WALL;
     return R_OK;
 }
 
-/* A lamp: placed, its lid hidden and its pole's sides kept for later (hide_below, once every lamp is judged); or refused,
- * its pole point's column then keeps GTA2's pole for every lamp (Ruling L: a lamp card is never left without its pole). */
-static void place_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, const grp_t *g)
+/* A lamp that does not stand (the fit refused it, or its column has no ground: nocol) hangs its head at its place (the
+ * owner's "3D pendurado", Task 11): turned as the fit turns it (lamp_turn), its lights' mean on each head point (the
+ * rule's heads, else at; a pair's: the mean of its tiles'), the top of its head at the lid's surface. Its lids are
+ * hidden, with no `below` entry (GTA2's pole stays). Kept as a tile, counted, when the model has no head triangle
+ * (keep_nohead), a head would go through a drawn face (keep_wall) or the pool cannot hold all its heads (full): all its
+ * heads go in, or none. */
+static void hang_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_model_t *md, const grp_t *g,
+                      int nocol)
 {
+    float A[2], P[2], L[3], lw[2], theta, mats[2][12], lo[3], hi[3];
+    int nh = r->nheads ? r->nheads : 1, h, k;
+    if (!g3o_head_box(md, md->whole, lo, hi)) { p->keep_nohead++; return; }
+    theta = lamp_turn(r, md, g, A, P, L, lw);
+    for (h = 0; h < nh; h++) {
+        float pt[2] = { A[0], A[1] };
+        if (r->nheads) {
+            pt[0] = pt[1] = 0;
+            for (k = 0; k < g->n; k++) {
+                float q[2];
+                tile_to_block(g->word[k], r->heads[h], q);
+                pt[0] += ((float)g->x[k] + q[0]) / (float)g->n, pt[1] += ((float)g->y[k] + q[1]) / (float)g->n;
+            }
+        }
+        if (g3o_lamp_hang(md, md->whole, theta, pt, (float)(g->z + 1), mats[h]) != R_OK) { p->keep_nohead++; return; }
+        if (through_face(p, m, r, g, md, md->whole, mats[h], 1) != R_OK) { p->keep_wall++; return; }
+    }
+    if (p->n + (uint32_t)nh > p->cap) { p->full++; return; }
+    for (h = 0; h < nh; h++) {
+        g3o_inst_t *in = &p->inst[p->n++];
+        memset(in, 0, sizeof *in);
+        in->model = md;
+        in->atomic = md->whole;
+        memcpy(in->m, mats[h], sizeof mats[h]);
+        in->chunk = chunk_of(g->x[0], g->y[0]);
+        in->chunk2 = chunk_of(g->x[g->n - 1], g->y[g->n - 1]);
+        in->hung = 1;
+        in->light = (uint8_t)(g->word[0] >> 10 & 3);   /* the light GTA2 drew the lamp's card with */
+    }
+    for (k = 0; k < g->n; k++) hide(p, g->x[k], g->y[k], g->z, V3D_LID);
+    p->hung++, p->hung_heads += (uint32_t)nh, p->hung_nocol += nocol != 0;
+}
+
+/* A lamp: placed, its lid hidden and its pole's sides kept for later (hide_below, once every lamp is judged); or not
+ * standing (the fit's reason counted; nocol: its column has no ground, no fit judged), its head then hung (hang_lamp) or
+ * its tile kept, and its pole point's column keeps GTA2's pole for every lamp (Ruling L: a lamp card or a hung head is
+ * never left without its pole). */
+static void place_lamp(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t *r, const g3o_cache_t *c, const grp_t *g,
+                       int nocol)
+{
+    enum { NOT_JUDGED = -2, FULL = -1 };
     const g3o_model_t *md = pick_model(r, c, g->x[0], g->y[0], g->z);
     float mat[12];
     int fx = 0, fy = 0, glvl = 0, rc = R_OK, k, pcx = 0, pcy = 0;
     if (!md || !md->nlights) p->nomodel++, rc = R_NOMODEL;
-    else if (p->n >= p->cap) p->full++, rc = -1;
+    else if (p->n >= p->cap) p->full++, rc = FULL;
+    else if (nocol) rc = NOT_JUDGED;
     else if ((rc = fit_lamp(m, r, md, g, mat, &fx, &fy, &glvl)) != R_OK) count_reason(p, rc);
-    else if ((rc = through_face(p, m, r, g, md, md->whole, mat)) != R_OK) count_reason(p, rc);
+    else if ((rc = through_face(p, m, r, g, md, md->whole, mat, 0)) != R_OK) count_reason(p, rc);
     if (rc != R_OK) {
+        if (rc != R_NOMODEL && rc != FULL) hang_lamp(p, m, r, md, g, nocol);
         if (pole_cell(r, g, &pcx, &pcy)) p->pole_left[pcy * 256 + pcx] = 1;
         return;
     }
     {
         g3o_inst_t *in = &p->inst[p->n++];
+        memset(in, 0, sizeof *in);
         in->model = md;
         in->atomic = md->whole;
         memcpy(in->m, mat, sizeof mat);
         in->chunk = chunk_of(g->x[0], g->y[0]);
         in->chunk2 = chunk_of(g->x[g->n - 1], g->y[g->n - 1]);
-        p->placed = p->n;
+        p->placed++;
     }
     for (k = 0; k < g->n; k++) hide(p, g->x[k], g->y[k], g->z, V3D_LID);
     if (fx >= 0 && r->nbelow) {
@@ -1199,11 +1333,12 @@ static int place_tree(g3o_place_t *p, const v3d_dmap_t *m, const g3o_tile_rule_t
         g3o_inst_t *in = &p->inst[p->n++];
         t[0] = (float)cx, t[1] = (float)cy, t[2] = g - s * md->bbox_min[2];
         make_matrix(mat, r->yaw * 3.14159265358979f / 180.0f, s, t);
+        memset(in, 0, sizeof *in);
         in->model = md;
         in->atomic = md->whole;
         memcpy(in->m, mat, sizeof mat);
         in->chunk = in->chunk2 = chunk_of(cx, cy);
-        p->placed = p->n;
+        p->placed++;
     }
     return R_OK;
 }
@@ -1305,6 +1440,7 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
     memset(p->pole_left, 0, 256 * 256);
     p->n = p->placed = p->road = p->solid = p->offmap = p->noground = p->height = p->nomodel = p->reach = p->wall = p->patch_partial = p->patch_stray = p->full = 0;
     p->pole_kept = p->nbelow = 0;
+    p->hung = p->hung_heads = p->hung_nocol = p->keep_nohead = p->keep_wall = 0;
     if (!m || !t || !style || !c) return 0;
     for (y = 0; y < 256; y++)
         for (x = 0; x < 256; x++)
@@ -1314,7 +1450,14 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
                 grp_t g;
                 if (w < 0 || p->state[cell_id(x, y, z)]) continue;
                 r = g3o_tile_rule(t, style, w & 0x3FF);
-                if (!r || !floating_ok(m, x, y, z)) continue;
+                if (!r) continue;
+                if (!floating_ok(m, x, y, z)) {             /* no ground in the column: a lamp hangs alone (Task 11), */
+                    if (r->group == G3O_PATCH) continue;    /* a canopy is left */
+                    g.n = 1, g.x[0] = x, g.y[0] = y, g.z = z, g.word[0] = (unsigned)w;
+                    p->state[cell_id(x, y, z)] = 1;
+                    place_lamp(p, m, r, c, &g, 1);
+                    continue;
+                }
                 if (r->group == G3O_PATCH) {
                     uint32_t head = 0, tail = 0;
                     p->queue[tail++] = cell_id(x, y, z);
@@ -1350,7 +1493,7 @@ int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, con
                         break;
                     }
                 }
-                place_lamp(p, m, r, c, &g);
+                place_lamp(p, m, r, c, &g, 0);
             }
     for (uint32_t i = 0; i < p->nbelow; i++) {        /* Ruling L: the pole goes only when every lamp whose pole point is in it was placed */
         if (p->pole_left[p->below[i].y * 256 + p->below[i].x]) p->pole_kept++;
@@ -1594,25 +1737,15 @@ int g3o_signal_hang(const g3o_model_t *md, int atomic, const float pos[3], float
 
 uint32_t g3o_head_tris(const g3o_model_t *md, int atomic, uint32_t *idx, uint32_t cap, uint32_t *sub_first, uint32_t *sub_count)
 {
-    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+    float lo[3], hi[3];
     const g3o_atomic_t *a;
     uint32_t n = 0;
-    if (!md || !idx || atomic < 0 || atomic >= (int)md->natomics || !md->nlights) return 0;
+    if (!md || !idx || atomic < 0 || atomic >= (int)md->natomics || !head_bounds(md, lo, hi)) return 0;
     a = &md->atomics[atomic];
-    for (uint32_t k = 0; k < md->nlights; k++)
-        for (int j = 0; j < 3; j++) lo[j] = fminf(lo[j], md->lights[k].pos[j]), hi[j] = fmaxf(hi[j], md->lights[k].pos[j]);
-    for (int j = 0; j < 3; j++) lo[j] -= G3O_HEAD_GROW, hi[j] += G3O_HEAD_GROW;
     for (uint32_t si = 0; si < a->nsub; si++) {
-        const g3c_sub_t *sb = &a->subs[si];
         if (sub_first) sub_first[si] = n;
-        for (uint32_t i = sb->first; i + 2 < sb->first + sb->count && i + 2 < a->nidx; i += 3) {
-            int in = 1;
-            for (int c = 0; c < 3 && in; c++) {
-                uint32_t vi = a->idx[i + c];
-                if (vi >= a->nverts) { in = 0; break; }
-                for (int j = 0; j < 3; j++) in &= a->verts[vi].pos[j] >= lo[j] && a->verts[vi].pos[j] <= hi[j];
-            }
-            if (!in) continue;
+        FOR_SUB_TRIS(a, si, i) {
+            if (!head_tri(a, i, lo, hi)) continue;
             if (n + 3 > cap) return 0;
             idx[n] = a->idx[i], idx[n + 1] = a->idx[i + 1], idx[n + 2] = a->idx[i + 2];
             n += 3;
@@ -1620,6 +1753,41 @@ uint32_t g3o_head_tris(const g3o_model_t *md, int atomic, uint32_t *idx, uint32_
         if (sub_count) sub_count[si] = n - (sub_first ? sub_first[si] : 0);
     }
     return n;
+}
+
+uint32_t g3o_head_box(const g3o_model_t *md, int atomic, float lo[3], float hi[3])
+{
+    float glo[3], ghi[3], blo[3] = { 1e30f, 1e30f, 1e30f }, bhi[3] = { -1e30f, -1e30f, -1e30f };
+    const g3o_atomic_t *a;
+    uint32_t n = 0;
+    if (!md || atomic < 0 || atomic >= (int)md->natomics || !head_bounds(md, glo, ghi)) return 0;
+    a = &md->atomics[atomic];
+    for (uint32_t si = 0; si < a->nsub; si++)
+        FOR_SUB_TRIS(a, si, i) {
+            if (!head_tri(a, i, glo, ghi)) continue;
+            for (int c = 0; c < 3; c++)
+                for (int j = 0; j < 3; j++) {
+                    float v = a->verts[a->idx[i + c]].pos[j];
+                    blo[j] = fminf(blo[j], v), bhi[j] = fmaxf(bhi[j], v);
+                }
+            n += 3;
+        }
+    if (n) memcpy(lo, blo, sizeof blo), memcpy(hi, bhi, sizeof bhi);
+    return n;
+}
+
+int g3o_lamp_hang(const g3o_model_t *md, int atomic, float theta, const float at[2], float top, float m[12])
+{
+    const float s = V3D_PED_BLOCKS_PER_UNIT;
+    float lo[3], hi[3], L[2] = { 0, 0 }, lm[2], lr[2], t[3];
+    if (!md || !md->nlights || !g3o_head_box(md, atomic, lo, hi)) return R_NOMODEL;   /* checks the atomic too */
+    for (uint32_t k = 0; k < md->nlights; k++)
+        for (int j = 0; j < 2; j++) L[j] += md->lights[k].pos[j] / (float)md->nlights;
+    lm[0] = L[0] * s, lm[1] = -L[1] * s;                /* the lights' mean from the origin in the world's xy, before the turn */
+    turn(theta, lm, lr);
+    t[0] = at[0] - lr[0], t[1] = at[1] - lr[1], t[2] = top - s * hi[2];   /* the head's top on top */
+    make_matrix(m, theta, s, t);
+    return R_OK;
 }
 
 float g3o_object_floor(const v3d_dmap_t *map, const float pos[3])

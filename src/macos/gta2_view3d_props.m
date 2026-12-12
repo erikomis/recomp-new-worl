@@ -26,10 +26,17 @@
  *    the prelight plus the cars' ambient (0.55), times the scene's tint and
  *    the light level of the ground's lid at the foot (the lid word's bits
  *    10-11, the city's own lid levels);
+ *  - the hung lamps (Task 11, the owner's "3D pendurado"): a lamp that cannot
+ *    stand is a placement instance flagged hung, drawn with its model's head
+ *    triangles alone (head_make's index buffers, as the hung traffic heads):
+ *    grouped apart from the standing instances of the same model, culled by
+ *    the head's own box, lit by the props' rule with its lamp tile's lid
+ *    level (the instance's light) in place of the foot's; no shadow;
  *  - the logs: a line at the cache's open (and once, the models the table
- *    names that the cache lacks), a line a level with the props placed and the
- *    tiles kept by reason, and every 5 s under GTA2_3D_CHECK=props the props
- *    drawn a frame.
+ *    names that the cache lacks), a line a level with the props placed, the
+ *    heads hung, why lamps do not stand and the tiles kept by reason, and
+ *    every 5 s under GTA2_3D_CHECK=props the props drawn a frame (the hung
+ *    heads among them).
  *
  * Stage 3, the loose objects (the spec's "No jogo: objetos soltos"): the
  * sprite pass hands over each sprite of type 4 or 5 with its object's model
@@ -92,12 +99,14 @@ typedef struct {
     id<MTLBuffer> vb[G3O_MAX_ATOMICS], ib[G3O_MAX_ATOMICS];
     uint8_t *trans[G3O_MAX_ATOMICS];                 /* a sub-mesh's material is see-through */
     int any_trans[G3O_MAX_ATOMICS];
-    /* a traffic light's heads alone (g3o_head_tris), made at the first hung one: their indices, by sub-mesh */
+    /* a model's heads alone (g3o_head_tris), made at the first hung one (a traffic light's, a hung lamp's): their
+     * indices, by sub-mesh */
     int hstate[G3O_MAX_ATOMICS];                     /* 0 not made, 1 made, -1 could not be */
     id<MTLBuffer> hb[G3O_MAX_ATOMICS];
     uint32_t *hfirst[G3O_MAX_ATOMICS], *hcount[G3O_MAX_ATOMICS];
 } gmodel_t;
-typedef struct { int mi, atomic; uint32_t first, count, nvis; } group_t;   /* instances [first, first + count) of the buffer */
+typedef struct { int mi, atomic, hung; uint32_t first, count, nvis; } group_t;   /* instances [first, first + count) of the
+                                                                                  * buffer; hung: the heads alone */
 typedef struct { float r[12]; float misc[4]; } ginst_t;                    /* the shader's OI: 64 bytes */
 typedef struct { float d; uint32_t i; } far_t;
 typedef struct { float col[4]; float light[4]; } od_t;                     /* the shader's OD */
@@ -116,7 +125,8 @@ static int g_draw_thread_set;
 static gmodel_t *g_gm;
 static id<MTLTexture> *g_tex;
 static int8_t *g_tex_state;                          /* 0 not made, 1 made, -1 could not be */
-static uint32_t *g_gcount;                           /* [nmodels * 2]: instances by model and atomic, then where they go */
+static uint32_t *g_gcount;                           /* [nmodels * G3O_MAX_ATOMICS * 2]: instances by model, atomic and hung, then
+                                                        where they go */
 static group_t *g_groups;
 static int g_ngroups;
 static float (*g_pos)[4];                            /* an instance's centre and radius (blocks), in the buffer's order */
@@ -133,7 +143,7 @@ static g3o_spin_sizes_t g_spin_sz;                   /* each pickup kind's large
 
 /* GTA2_3D_CHECK=props: the 5 s line's counts. */
 static uint32_t g_rep_t0;
-static uint64_t g_rep_frames, g_n_drawn, g_n_far, g_n_draws;
+static uint64_t g_rep_frames, g_n_drawn, g_n_hung, g_n_far, g_n_draws;
 
 static int check_on(void) {
     static int on = -1;
@@ -217,8 +227,8 @@ static void cache_open(void) {
     g_gm = calloc(nm, sizeof *g_gm);
     g_tex = calloc(nt, sizeof *g_tex);
     g_tex_state = calloc(nt, 1);
-    g_gcount = calloc((size_t)nm * G3O_MAX_ATOMICS, sizeof *g_gcount);
-    g_groups = calloc((size_t)nm * G3O_MAX_ATOMICS, sizeof *g_groups);
+    g_gcount = calloc((size_t)nm * G3O_MAX_ATOMICS * 2, sizeof *g_gcount);
+    g_groups = calloc((size_t)nm * G3O_MAX_ATOMICS * 2, sizeof *g_groups);
     g_skip_old = calloc(CELLS, 1);
     g_pos = calloc(POOL, sizeof *g_pos);
     g_far = calloc(POOL, sizeof *g_far);
@@ -342,7 +352,8 @@ static int model_make(id<MTLDevice> dev, int mi, int ai) {
     return 0;
 }
 
-/* A signal's heads alone on the GPU (g3o_head_tris), after model_make. -1 if they cannot be (said once). */
+/* A model's heads alone on the GPU (g3o_head_tris: a traffic light hung past the reach, a hung lamp), after model_make.
+ * -1 if they cannot be (said once). */
 static int head_make(id<MTLDevice> dev, int mi, int ai) {
     gmodel_t *g = &g_gm[mi];
     if (g->hstate[ai]) return g->hstate[ai] > 0 ? 0 : -1;
@@ -357,8 +368,8 @@ static int head_make(id<MTLDevice> dev, int mi, int ai) {
     free(ix);
     if (!g->hb[ai]) {
         free(g->hfirst[ai]), free(g->hcount[ai]), g->hfirst[ai] = g->hcount[ai] = NULL;
-        fprintf(stderr, "[3d] props: %s has no heads to hang (%u triangles within its lights' box) or no buffer for them; "
-                "its traffic lights past the reach keep their cards\n", m->name, n / 3);
+        fprintf(stderr, "[3d] props: %s has no heads to hang (%u triangles within its lights' box) or no buffer for them\n",
+                m->name, n / 3);
         return -1;
     }
     g->hstate[ai] = 1;
@@ -378,20 +389,26 @@ static int foot_light(const v3d_dmap_t *m, const g3o_inst_t *in) {
     return floor_light(m, in->m[3], in->m[7], in->m[11] + in->m[10] * in->model->bbox_min[2]);
 }
 
-/* The placement's instances on the GPU, grouped by model and atomic, and their models' buffers. -1 if any cannot be
- * (said): the caller takes the props away. */
+/* An instance's group: by model, atomic and hung. */
+static uint32_t group_key(const g3o_inst_t *in) {
+    return ((uint32_t)(in->model - g_c.models) * G3O_MAX_ATOMICS + (uint32_t)in->atomic) * 2 + (in->hung ? 1u : 0u);
+}
+
+/* The placement's instances on the GPU, grouped by model, atomic and hung, and their models' buffers (a hung group's
+ * heads too: placement hung only models with a head, so a failure there is the GPU's or the memory's). -1 if any cannot
+ * be (said): the caller takes the props away. */
 static int instances_make(id<MTLDevice> dev, const v3d_dmap_t *m) {
-    uint32_t nk = g_c.nmodels * G3O_MAX_ATOMICS, n = g_p.n;
+    uint32_t nk = g_c.nmodels * G3O_MAX_ATOMICS * 2, n = g_p.n;
     [g_inst release], g_inst = nil;
     g_ngroups = 0;
     memset(g_gcount, 0, sizeof *g_gcount * nk);
-    for (uint32_t i = 0; i < n; i++) g_gcount[(uint32_t)(g_p.inst[i].model - g_c.models) * G3O_MAX_ATOMICS + (uint32_t)g_p.inst[i].atomic]++;
+    for (uint32_t i = 0; i < n; i++) g_gcount[group_key(&g_p.inst[i])]++;
     uint32_t at = 0;
     for (uint32_t k = 0; k < nk; k++) {
         if (!g_gcount[k]) continue;
-        int mi = (int)(k / G3O_MAX_ATOMICS), ai = (int)(k % G3O_MAX_ATOMICS);
-        if (model_make(dev, mi, ai) != 0) return -1;
-        g_groups[g_ngroups++] = (group_t){ mi, ai, at, g_gcount[k], 0 };
+        int mi = (int)(k / 2 / G3O_MAX_ATOMICS), ai = (int)(k / 2 % G3O_MAX_ATOMICS), hung = (int)(k % 2);
+        if (model_make(dev, mi, ai) != 0 || (hung && head_make(dev, mi, ai) != 0)) return -1;
+        g_groups[g_ngroups++] = (group_t){ mi, ai, hung, at, g_gcount[k], 0 };
         uint32_t c = g_gcount[k];
         g_gcount[k] = at, at += c;                   /* now where the next of them goes */
     }
@@ -405,12 +422,15 @@ static int instances_make(id<MTLDevice> dev, const v3d_dmap_t *m) {
     for (uint32_t i = 0; i < n; i++) {
         const g3o_inst_t *in = &g_p.inst[i];
         const g3o_model_t *md = in->model;
-        uint32_t slot = g_gcount[(uint32_t)(md - g_c.models) * G3O_MAX_ATOMICS + (uint32_t)in->atomic]++;
+        uint32_t slot = g_gcount[group_key(in)]++;
         memcpy(gi[slot].r, in->m, sizeof gi[slot].r);
-        gi[slot].misc[0] = (float)foot_light(m, in), gi[slot].misc[1] = gi[slot].misc[2] = gi[slot].misc[3] = 0;
-        float c[3], h = 0;
+        /* a hung head's light is its lamp tile's lid level (it has no foot) */
+        gi[slot].misc[0] = in->hung ? (float)in->light : (float)foot_light(m, in), gi[slot].misc[1] = gi[slot].misc[2] = gi[slot].misc[3] = 0;
+        float c[3], h = 0, lo[3], hi[3];
+        if (!in->hung || !g3o_head_box(md, in->atomic, lo, hi))   /* culled by its head's box when hung */
+            memcpy(lo, md->bbox_min, sizeof lo), memcpy(hi, md->bbox_max, sizeof hi);
         for (int r = 0; r < 3; r++) {
-            float mc = 0.5f * (md->bbox_min[r] + md->bbox_max[r]), e = md->bbox_max[r] - md->bbox_min[r];
+            float mc = 0.5f * (lo[r] + hi[r]), e = hi[r] - lo[r];
             c[r] = mc, h += e * e;
         }
         for (int r = 0; r < 3; r++) g_pos[slot][r] = in->m[4 * r] * c[0] + in->m[4 * r + 1] * c[1] + in->m[4 * r + 2] * c[2] + in->m[4 * r + 3];
@@ -445,7 +465,7 @@ static int drop(uint8_t dirty[V3D_NCHUNK]) {
 static int place(const v3d_dmap_t *m, int anew, uint8_t dirty[V3D_NCHUNK]) {
     id<MTLDevice> dev = (id<MTLDevice>)hle_metal_device();
     int first = !g_placed;
-    uint32_t was = g_placed ? g_p.n : 0;
+    uint32_t was = g_placed ? g_p.placed : 0, was_hung = g_placed ? g_p.hung_heads : 0;
     if (g_placed) memcpy(g_skip_old, g_p.skip, CELLS);
     else memset(g_skip_old, 0, CELLS);
     const char *st = v3d_style_name();
@@ -468,13 +488,16 @@ static int place(const v3d_dmap_t *m, int anew, uint8_t dirty[V3D_NCHUNK]) {
         if (!st)
             fprintf(stderr, "[3d] props: the level's style is not wil, ste or bil; no props placed, the tiles stay\n");
         else
-            fprintf(stderr, "[3d] props: %s: %u GTA III props placed; tiles kept: road %u, solid %u, off the map %u, no ground %u, "
-                    "height %u, reach %u, through a wall %u, no model %u, patch partly refused %u, patch with a tile in no crown %u, "
-                    "pool full %u; GTA2 poles kept %u (%.1f ms, %d chunks made again)\n",
-                    st, g_p.n, g_p.road, g_p.solid, g_p.offmap, g_p.noground, g_p.height, g_p.reach, g_p.wall, g_p.nomodel,
-                    g_p.patch_partial, g_p.patch_stray, g_p.full, g_p.pole_kept, ms, n);
-    } else if (g_p.n != was) {
-        fprintf(stderr, "[3d] props: the map changed: %u props placed (%u before), %d chunks made again (%.1f ms)\n", g_p.n, was, n, ms);
+            fprintf(stderr, "[3d] props: %s: %u GTA III props placed, %u lamp heads hung (%u lamps); lamps not standing: road %u, "
+                    "solid %u, off the map %u, no ground %u, height %u, reach %u, through a wall %u, no ground in the column %u; "
+                    "tiles kept: no model %u, no head %u, head through a wall %u, patch partly refused %u, patch with a tile in no "
+                    "crown %u, pool full %u; GTA2 poles kept %u (%.1f ms, %d chunks made again)\n",
+                    st, g_p.placed, g_p.hung_heads, g_p.hung, g_p.road, g_p.solid, g_p.offmap, g_p.noground, g_p.height, g_p.reach,
+                    g_p.wall, g_p.hung_nocol, g_p.nomodel, g_p.keep_nohead, g_p.keep_wall, g_p.patch_partial, g_p.patch_stray,
+                    g_p.full, g_p.pole_kept, ms, n);
+    } else if (g_p.placed != was || g_p.hung_heads != was_hung) {
+        fprintf(stderr, "[3d] props: the map changed: %u props placed and %u heads hung (%u and %u before), %d chunks made again "
+                "(%.1f ms)\n", g_p.placed, g_p.hung_heads, was, was_hung, n, ms);
     }
     return n;
 }
@@ -518,7 +541,7 @@ static int far_first(const void *a, const void *b) {
     return x < y ? 1 : x > y ? -1 : 0;
 }
 
-/* A group's materials of one kind (solid, or see-through), for its instances listed in g_vis. */
+/* A group's materials of one kind (solid, or see-through), for its instances listed in g_vis; a hung group's heads alone. */
 static void draw_group(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, const group_t *g, int trans) {
     const gmodel_t *gm = &g_gm[g->mi];
     const g3o_atomic_t *a = &g_c.models[g->mi].atomics[g->atomic];
@@ -529,14 +552,16 @@ static void draw_group(id<MTLRenderCommandEncoder> e, id<MTLDevice> dev, const g
         [e setVertexBytes:vis + off length:sizeof *vis * cnt atIndex:3];
         for (uint32_t s = 0; s < a->nsub; s++) {
             const g3c_sub_t *sb = &a->subs[s];
-            if (gm->trans[g->atomic][s] != trans || !sb->count) continue;
+            uint32_t icount = g->hung ? gm->hcount[g->atomic][s] : sb->count, ifirst = g->hung ? gm->hfirst[g->atomic][s] : sb->first;
+            if (gm->trans[g->atomic][s] != trans || !icount) continue;
             id<MTLTexture> t = sb->tex != G3C_NO_TEXTURE ? texture(dev, sb->tex) : nil;
             od_t d = { { sb->rgba[0] / 255.0f, sb->rgba[1] / 255.0f, sb->rgba[2] / 255.0f, sb->rgba[3] / 255.0f },
                        { AMBIENT, t ? 1.0f : 0.0f, trans ? 1.0f : 0.0f, 1.0f } };   /* light.w 1: no fade */
             [e setFragmentBytes:&d length:sizeof d atIndex:1];
             [e setFragmentTexture:t ? t : g_white atIndex:0];
-            [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sb->count indexType:MTLIndexTypeUInt32
-                         indexBuffer:gm->ib[g->atomic] indexBufferOffset:(NSUInteger)sb->first * 4 instanceCount:cnt];
+            [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:icount indexType:MTLIndexTypeUInt32
+                         indexBuffer:g->hung ? gm->hb[g->atomic] : gm->ib[g->atomic] indexBufferOffset:(NSUInteger)ifirst * 4
+                       instanceCount:cnt];
             g_n_draws++;
         }
     }
@@ -588,6 +613,7 @@ void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], c
             g_vis[g->first + g->nvis++] = i;
         }
         g_n_drawn += g->nvis;
+        if (g->hung) g_n_hung += g->nvis;
         if (!g->nvis) continue;
         any_trans |= g_gm[g->mi].any_trans[g->atomic];
         draw_group(e, dev, g, 0);
@@ -599,9 +625,10 @@ void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], c
     if (!g_rep_t0) g_rep_t0 = t;
     if (t - g_rep_t0 < 5000) return;
     double f = (double)g_rep_frames;
-    fprintf(stderr, "[3d] props: a frame over %llu frames: %.1f GTA III props drawn of %u placed (%.1f past the fog, %.1f draws)\n",
-            (unsigned long long)g_rep_frames, g_n_drawn / f, g_p.n, g_n_far / f, g_n_draws / f);
-    g_rep_t0 = t, g_rep_frames = g_n_drawn = g_n_far = g_n_draws = 0;
+    fprintf(stderr, "[3d] props: a frame over %llu frames: %.1f GTA III props drawn (%.1f of them hung lamp heads) of %u placed "
+            "(%.1f past the fog, %.1f draws)\n", (unsigned long long)g_rep_frames, g_n_drawn / f, g_n_hung / f, g_p.n, g_n_far / f,
+            g_n_draws / f);
+    g_rep_t0 = t, g_rep_frames = g_n_drawn = g_n_hung = g_n_far = g_n_draws = 0;
 }
 
 /* ---- the loose objects (stage 3) ----

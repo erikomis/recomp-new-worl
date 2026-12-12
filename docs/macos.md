@@ -1616,12 +1616,29 @@ phones, the traffic light, the pickups) GTA III models.
   - *Lamps (stage 1).* A lamp tile (wil 203, 737, 750; ste 96, 98; bil 576,
     578, 895) is replaced by a GTA III post standing on the pavement at the
     tile's pole point, its light on the tile's lamp, GTA2's flat pole sides
-    hidden only when every lamp hanging from that pole stands. A lamp is not
-    placed, and the tile stays, when its foot would be on a road, in a solid
-    block, off the map or with no ground, when its light would be more than
-    a level from the tile's, more than a block from GTA2's pole, or when the
-    model would go through a drawn face (a wall, a fence, the railway
-    girder's lattice, a deck over it) by more than 1/16 block.
+    hidden only when every lamp hanging from that pole stands. A lamp does
+    not stand when its foot would be on a road, in a solid block, off the map
+    or with no ground, when its light would be more than a level from the
+    tile's, more than a block from GTA2's pole, or when the model would go
+    through a drawn face (a wall, a fence, the railway girder's lattice, a
+    deck over it) by more than 1/16 block. It then hangs (below).
+  - *Hung lamps (the owner's "3D pendurado", 2026-12-12).* A lamp that
+    cannot stand, and a lamp tile whose column has no ground, keeps GTA2's
+    own pole and hangs the head of its GTA III model at its place: the
+    head's triangles alone (those within the lights' box grown by 0.6 unit,
+    as the hung traffic heads), no arm, no pole, no shadow. Its light is on
+    the tile's lamp point, the top of the head at the tile's height (the lid
+    the card was drawn on), turned as the standing lamp would be (the head
+    points away from GTA2's pole column, the way the tile's arm reaches); the
+    tile is hidden. The head is the tile line's own model: `lamppost1` (wil
+    203, bil 895), `doublestreetlght1`'s cobra head (wil 750, ste 96 and 98,
+    bil 576 and 578), `streetlamp2`'s crossbar and globes for wil 737's tall
+    four-bulb fixtures. ste 96 and bil 576 hang two heads, on the crossbar's
+    two points (the table's `heads`). It is lit as the standing props, with
+    its tile's light level; at night it darkens with the city's tone, and
+    its 2dfx light lands on the head (the night work's). The tile stays only
+    when the model is missing or has no head, or the head alone would go
+    through a drawn face (none on the three maps).
   - *Trees (stage 2).* One GTA III broadleaf tree (`veg_tree1`, `veg_treea3`,
     `veg_treenew08`, `veg_treenew16`) per GTA2 crown, its trunk on the
     crown's centre; the crown's canopy lids and the spire GTA2 builds over
@@ -1690,10 +1707,56 @@ phones, the traffic light, the pickups) GTA III models.
 
     Every crown has its tree and no patch is refused (patch partly refused 0,
     a tile in no crown 0); no lamp is off the map, out of reach, without a
-    model, or left for a full pool. ste's and bil's tall lamps are kept as
-    tiles: their light would hang more than a level over the post's base
-    (ste 193 and bil 248 refused for height, wil 183), so ste shows 2 GTA
-    III lamps (`doublestreetlght1`).
+    model, or left for a full pool. ste's and bil's tall lamps cannot stand:
+    their light would hang more than a level over the post's base (ste 193
+    and bil 248 refused for height, wil 183), so ste shows 2 standing GTA
+    III lamps (`doublestreetlght1`). Since Task 11 every one of those lamps
+    hangs its head instead (below).
+  - *Hung lamps* (Task 11, `work/o11/`): the placement line now says `%u
+    GTA III props placed, %u lamp heads hung (%u lamps)`, then why lamps do
+    not stand, then the tiles kept. The census on the three maps (a scratch
+    tool on the placement code, the shipped table, the scratch cache):
+
+    | City | standing (unchanged) | lamps hung | heads hung | column with no ground | tiles kept | GTA2 poles kept |
+    |---|---|---|---|---|---|---|
+    | wil | 775 | 210 | 210 | 0 | 0 | 0 |
+    | ste | 366 | 434 | 851 | 0 | 0 | 0 |
+    | bil | 182 | 334 | 542 | 0 | 0 | 0 |
+
+    The reasons a lamp does not stand are unchanged (the table above); no
+    floating lamp tile is left on any map. The lamp tiles that are not
+    floating lids (painted on a block that has side faces, a slope or a
+    ground type: bil's beams over the street, slopes, kerbs) were never
+    placed, before or now, and stay GTA2's: wil 58, ste 25, bil 368, listed
+    in `work/o11/nonfloat-*.txt`. Heads: `lamppost1` 39 of its 132 indices,
+    the top 0.036 block over its light; `doublestreetlght1` 84 of 195, 0.022;
+    `streetlamp2` 174 of 246, 0.053 (its post below 4.8 units left out, a
+    stub at the crossbar kept). A head reaches 0.08 block from its light
+    (`streetlamp2`'s bar 0.15); 38 `lamppost1` heads pass their block's edge
+    by at most 0.026, through no drawn face. Placement 1.7-2.4 ms
+    (offline).
+    In the game (`work/o11/`) the placement lines match the census in the
+    three cities (`775 GTA III props placed, 210 lamp heads hung (210
+    lamps)`, `366 ..., 851 ... (434 lamps)`, `182 ..., 542 ... (334
+    lamps)`); a frame on the routes drew 36-84 hung heads. Captured before/after on the same tick: ste 96's
+    gantry shows two GTA III heads per tile where the flat cards stood
+    edge-on, bil's railway girder shows heads along the beam, and the same
+    route with `props3d=tiles` is pixel-identical before and after.
+    `--fps 120`, bil at 1080p, gta3 against tiles, four alternating runs
+    (`work/o11/fps`, `fps3`):
+
+    | Run | gta3 mean (lowest window) | GPU ms a flip | tiles mean (lowest window) | GPU ms a flip |
+    |---|---|---|---|---|
+    | 1 | 119.9 (119.6) | 1.36 | 120.0 (119.8) | 1.36 |
+    | 2 | 120.0 (119.8) | 1.79 | 116.7 (107.0) | 1.48 |
+    | 3 | 110.5 (107.4) | 1.62 | 119.9 (119.6) | 1.61 |
+    | 4 | 120.1 (120.0) | 1.30 | 119.9 (119.8) | 2.36 |
+
+    The 107 windows came once in each mode, with the load average near 6;
+    the GPU time moves by up to 1 ms between runs of the same mode, so no
+    cost of the hung heads is shown (GPU means 1.52 against 1.70 ms).
+    `leaks` at 75 s of a bil run: 418 leaks / 19968 bytes, none in the game
+    or the 3D view (earlier readings 418-419).
   - *Two defects found in the captures and fixed.* (1) Bil's three
     `doublestreetlght1` at (75.66, 121.5-123.5) stood on the lower deck of
     the railway's lattice girder, inside it, their arms out through the
@@ -1830,9 +1893,14 @@ phones, the traffic light, the pickups) GTA III models.
   - No lights yet: GTA III's lamps and the traffic light's lamps (the lit
     lens aside) light nothing; the 25 2dfx lights the converter reads stay in
     the cache for the night work.
-  - ste's and bil's tall lamps stay GTA2 tiles (refused for height: ste 193,
-    bil 248; wil 183), and so do the 18 lamps hanging from a girder, gantry
-    or deck ("through a wall").
+  - The lamps that cannot stand (ste's and bil's tall ones, the 18 hanging
+    from a girder, gantry or deck, the rest) are GTA III heads hung with no
+    arm, no pole and no shadow at GTA2's place, GTA2's flat pole kept: a
+    head hangs from nothing of GTA III's. Their light at night is the night
+    work's.
+  - The lamp tiles painted on a block with side faces, a slope or a ground
+    type (not floating lids: wil 58, ste 25, bil 368, most of them bil 576
+    on beams over the street) are not placed and stay GTA2 tiles.
   - The traffic light: in bil 6 of the 10 met have no pole within reach and
     are GTA III's heads hung with no pole, seen from a distance only; a
     fitted one's blob shadow is the box of pole and arm, a strip under the

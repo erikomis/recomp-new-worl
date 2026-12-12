@@ -4586,8 +4586,10 @@ as execuções, 3,0 a 3,8 ms):
 | bil | 182 | 63 | 119 | 54 | 20 | 248 | 11 | sólido 1 |
 
 Toda copa tem a sua árvore e nenhum grupo é recusado. Os postes altos de ste
-e bil ficam como ladrilhos (a luz ficaria mais de um nível acima da base do
-poste): ste mostra só 2 postes do GTA III.
+e bil não ficam de pé (a luz ficaria mais de um nível acima da base do
+poste): ste mostra só 2 postes do GTA III em pé. Desde a Tarefa 11 (abaixo,
+"Postes pendurados"), todo poste que não fica de pé pendura a cabeça do
+modelo do GTA III no lugar do ladrilho.
 
 **O que as capturas mostram** (pasta do dono `work/o10/owner/`, com
 `INDEX.txt`; capturas ao vivo 1280x720 e, para as vistas de cima, desenhos
@@ -4735,9 +4737,72 @@ teclas) e foi refeito.
 **Limites.** Ainda sem luzes: os postes e o semáforo (fora a lente acesa) não
 iluminam nada; as 25 luzes 2dfx que o conversor lê ficam no cache para o
 trabalho da noite. Os postes altos de ste e bil e os 18 pendurados em viga,
-pórtico ou piso ficam ladrilhos do GTA 2. Os semáforos das avenidas largas de
+pórtico ou piso são cabeças do GTA III penduradas no lugar do GTA 2, sem
+braço, sem poste e sem sombra, com o poste chato do GTA 2 mantido (Tarefa
+11). Os ladrilhos de poste pintados num bloco com paredes, rampa ou tipo de
+chão (não são tampas soltas: wil 58, ste 25, bil 368, quase todos bil 576
+nas vigas sobre a rua) não são colocados e ficam do GTA 2. Os semáforos das avenidas largas de
 bil são cabeças penduradas sem poste, vistas só de longe. A luz dos
 coletáveis é fixa (não segue a tampa nem a noite).
 Balas em voo (tipos 254 e 265) são do traçador do plano dos tiros com "3D
 effects" em GTA III; os impactos (tipo 120) ficam cartas do GTA 2.
 Postes e árvores sem sombra; a câmera pode entrar numa copa.
+
+## Vista 3D com objetos do GTA III: postes pendurados (12 de dezembro de 2026)
+
+O dono escolheu "3D pendurado" para os postes que ainda ficavam como
+ladrilhos 2D (tarefa 11 do plano dos objetos). Todo poste que o encaixe não
+deixa ficar de pé, e todo ladrilho de poste cuja coluna não tem chão, agora
+pendura a cabeça do modelo do GTA III no lugar exato do poste do GTA 2, sem
+poste novo, e o poste chato do GTA 2 fica como está. Da cabeça só se
+desenham os triângulos dentro da caixa das luzes do modelo, crescida 0,6
+unidade, como nos semáforos pendurados: sem braço, sem poste, sem sombra. A
+luz fica no ponto do poste do ladrilho, o alto da cabeça na altura da tampa
+onde o ladrilho era desenhado, e a cabeça vira como viraria o poste de pé
+(apontando para longe da coluna do poste do GTA 2). O modelo é o da própria
+linha da tabela: `lamppost1` (wil 203, bil 895), a cabeça de
+`doublestreetlght1` (wil 750, ste 96 e 98, bil 576 e 578) e a travessa com
+globos de `streetlamp2` nos 7 postes altos de wil 737. ste 96 e bil 576
+penduram duas cabeças, nos dois pontos da travessa (a palavra nova `heads`
+da tabela).
+
+**Contagem** (ferramenta de rascunho sobre o código de colocação, a tabela
+entregue e o cache de rascunho; a mesma linha no jogo):
+
+| Cidade | de pé (igual) | postes pendurados | cabeças | ladrilhos mantidos | postes do GTA 2 mantidos |
+|---|---|---|---|---|---|
+| wil | 775 | 210 | 210 | 0 | 0 |
+| ste | 366 | 434 | 851 | 0 | 0 |
+| bil | 182 | 334 | 542 | 0 | 0 |
+
+Nenhum poste ficou sem pendurar: nenhum sem modelo, sem cabeça ou com a
+cabeça atravessando uma face desenhada. Os motivos de não ficar de pé são os
+mesmos da tarefa 10. 38 cabeças de `lamppost1` passam da borda do bloco em
+até 0,026 bloco, sem atravessar face desenhada.
+
+**No jogo** (`work/o11/`, com `INDEX.txt`; o "antes" é o binário da base no
+mesmo tique da mesma rota): no pórtico de ste 96, onde as cartas chatas
+apareciam de lado como traços pretos, ficam duas cabeças do GTA III por
+ladrilho (`ste-gantry-00240-x4.png`); na viga do trem de bil aparecem
+cabeças ao longo da viga (`girder-00990-x4.png`); as 576 distantes de bil
+viram pares de cabeças (`bilw-00760-x6.png`). A mesma rota com
+`props3d=tiles` sai idêntica pixel a pixel antes e depois. A rota de wil não
+enquadrou o poste 750 que mirava (fica atrás da faixa do nome do bairro); as
+vistas de cima e de lado desenhadas fora do jogo (`work/o11/ortho/`) mostram
+cada ladrilho amarelo trocado pela cabeça em wil 737, wil 750, ste 96 e bil
+576.
+
+**Custo.** `--fps 120`, bil em 1080p, gta3 contra ladrilhos, quatro
+execuções alternadas: médias 119,9 / 120,0 / 110,5 / 120,1 contra 120,0 /
+116,7 / 119,9 / 119,9; as janelas de 107 vieram uma vez em cada modo, com a
+carga perto de 6; o tempo de GPU varia até 1 ms entre execuções do mesmo
+modo (médias 1,52 contra 1,70 ms). Nenhum custo aparece. `leaks` aos 75 s
+de uma execução em bil: 418 vazamentos / 19968 bytes, nenhum do jogo ou da
+vista 3D (as leituras anteriores foram 418 e 419).
+
+**Limites.** Os ladrilhos de poste pintados num bloco que tem paredes,
+rampa ou tipo de chão não são tampas soltas e nunca foram colocados, nem
+antes nem agora: wil 58, ste 25, bil 368 (bil 576 nas vigas sobre a rua é a
+maior parte), listados com o lugar em `work/o11/nonfloat-*.txt`. Continuam
+ladrilhos do GTA 2. As cabeças penduradas não têm luz própria: a luz 2dfx
+delas é do trabalho da noite.

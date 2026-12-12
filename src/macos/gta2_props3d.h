@@ -28,7 +28,7 @@
  *
  * The table. "tile <style> <tile> <one|pair|patch> <model>[,<model>...]
  * <lamp|trunk> [at <u> <v>] [pole <u> <v>] [below <tile>[,<tile>...]]
- * [yaw <deg>]", "object <gta2model> <gta3model|-> <whole|damaged|falling|
+ * [yaw <deg>] [heads <u> <v> [<u> <v>]]", "object <gta2model> <gta3model|-> <whole|damaged|falling|
  * lying|hide|signal|spin|decal> [yaw <deg>]", '#' starts a comment (hide,
  * signal, spin and decal take no yaw; '-', no model, is the model of decal
  * and hide only, and decal takes no other). at and pole are points of the tile
@@ -36,6 +36,20 @@
  * half a block past the lamp tile's edge), before the face's flip and
  * rotation. A lamp tile needs both, a trunk neither. A list of models is
  * picked by a hash of the group's first cell (a patch: each tree's corner).
+ * heads (a lamp only, each 0..1, at most once; two points on a `one` line
+ * only) gives the points of the tile where a hung lamp's heads hang (below).
+ *
+ * Hung lamps (the owner's "3D pendurado", 2026-12-12, Task 11). A lamp group
+ * the fit refuses, whatever the reason (road, solid, off the map, no ground,
+ * height, reach, through a wall), and a lamp lid whose column has no ground
+ * at all, keeps GTA2's pole and hangs the head of its model alone, no arm and
+ * no pole (g3o_head_tris' triangles), at its place: the lights' mean on the
+ * head point (heads', else at; a pair: the mean of its tiles'), the head's
+ * top at the lid's surface (z + 1), turned as the standing fit turns it. Its
+ * lids are hidden; its pole point's column keeps GTA2's pole (Ruling L). The
+ * tile stays only when the model is missing or has no lights (nomodel), has
+ * no head triangle (keep_nohead), its head alone would go through a drawn
+ * face by more than G3O_THROUGH (keep_wall), or the pool is full (full).
  *
  * Trees (decision of the owner, 2026-12-11, replacing the fixed 2x2 grid).
  * A patch is the 4-connected tiles of one patch rule at one level. The
@@ -131,6 +145,8 @@ typedef struct {
     int nbelow;
     uint16_t below[G3O_MAX_BELOW];  /* side tiles hidden in the pole's column, lamp only */
     float yaw;                      /* degrees, added to the fit */
+    int nheads;                     /* lamp only: 0 a hung lamp hangs one head at `at`; 1 or 2 the points below */
+    float heads[2][2];              /* the hung heads' points of the tile (u, v, 0..1), before the face's flip and rotation */
 } g3o_tile_rule_t;
 
 enum { G3O_OBJ_WHOLE, G3O_OBJ_DAMAGED, G3O_OBJ_FALLING, G3O_OBJ_LYING, G3O_OBJ_HIDE, G3O_OBJ_SIGNAL, G3O_OBJ_SPIN, G3O_OBJ_DECAL };
@@ -161,6 +177,8 @@ typedef struct {
     int atomic;                     /* the whole atomic's index */
     float m[12];                    /* model to world, 3 x 4 row-major */
     uint16_t chunk, chunk2;         /* the 16x16 chunks (cy * 16 + cx) of the first and the second tile of the group; equal when alone */
+    uint8_t hung;                   /* 1: a hung lamp's head, its head triangles alone drawn (g3o_head_tris) */
+    uint8_t light;                  /* a hung head's light level (0..3): its lamp tile's, bits 10-11 of the hidden lid word */
 } g3o_inst_t;
 
 typedef struct {
@@ -176,8 +194,14 @@ typedef struct {
      * reason too; reach: the model's base would stand more
      * than a block from the tile's own pole point; wall: the model would go through a drawn face, a wall, a fence, a
      * girder's side or a deck, G3O_THROUGH; pole_kept: a placed lamp's GTA2 pole column whose sides stay, because
-     * another lamp whose pole point falls in it was not placed, Ruling L) */
+     * another lamp whose pole point falls in it was not placed, Ruling L). road .. wall count the fit's refusals: why a
+     * lamp does not stand, whether it then hangs or keeps its tile. placed counts the standing props (lamps and trees);
+     * hung the lamp groups hung, hung_heads their instances (2 for a `heads` pair), hung_nocol those of hung whose
+     * column has no ground; keep_nohead the lamps kept as tiles because the model has no head triangle, keep_wall because
+     * the head alone would go through a drawn face. n = placed + hung_heads, and every lamp group is exactly one of:
+     * standing, hung, nomodel, keep_nohead, keep_wall or full. */
     uint32_t placed, road, solid, offmap, noground, height, nomodel, reach, wall, patch_partial, patch_stray, full, pole_kept;
+    uint32_t hung, hung_heads, hung_nocol, keep_nohead, keep_wall;
     uint8_t *skip;                  /* [256*256*8]: bit V3D_* kind of the block (x, y, z) is hidden */
     uint8_t *state;                 /* scratch of g3o_place_map */
     uint32_t *queue;                /* scratch of g3o_place_map */
@@ -197,7 +221,9 @@ void g3o_place_free(g3o_place_t *p);                /* safe twice */
  * crown hides its canopy lids and, on each, GTA2's spire (the 3-sided
  * diagonal slope, codes 49-52 with lid tile 1023, that rises to the crown's
  * centre); a lamp whose model would go through a drawn face is refused
- * (wall, G3O_THROUGH). */
+ * (wall, G3O_THROUGH). A lamp that does not stand, and a lamp lid whose
+ * column has no ground, hangs its head (hung, above) unless its model has no
+ * head, its head would go through a drawn face or the pool is full. */
 int g3o_place_map(g3o_place_t *p, const v3d_dmap_t *m, const g3o_table_t *t, const char *style, const g3o_cache_t *c);
 /* The callback of v3d_chunk_faces_skip: p is the g3o_place_t. */
 int g3o_skip(void *p, int x, int y, int z, int kind);
@@ -355,13 +381,23 @@ int g3o_signal_fit(const v3d_dmap_t *map, const g3o_model_t *md, int atomic, con
  * or G3O_FIT_NOMODEL for no model, no lights or no pole (the arm's direction is the pole's to the lights). */
 int g3o_signal_hang(const g3o_model_t *md, int atomic, const float pos[3], float heading, float m[12], float head[3]);
 
-/* A traffic light's heads alone: the atomic's triangles whose three vertices lie within the box of the model's
- * lights grown by G3O_HEAD_GROW (model units) each way (trafficlight1's heads reach 0.24-0.29 about their lamps and
- * their hoods 0.6 over the top one; its arm and pole run out of that box). idx gets them, sub by sub in the atomic's
- * order (the atomic's own indices), sub_first[s] and sub_count[s] (the atomic's nsub of each) where each sub's are in
- * idx. Returns how many indices; 0 when md has no lights, the atomic is out of range, or cap is too small. */
+/* A traffic light's or a lamp's heads alone: the atomic's triangles whose three vertices lie within the box of the
+ * model's lights grown by G3O_HEAD_GROW (model units) each way (trafficlight1's heads reach 0.24-0.29 about their lamps
+ * and their hoods 0.6 over the top one; its arm and pole run out of that box; a lamp's arm root and pole likewise).
+ * idx gets them, sub by sub in the atomic's order (the atomic's own indices), sub_first[s] and sub_count[s] (the
+ * atomic's nsub of each) where each sub's are in idx. Returns how many indices; 0 when md has no lights, the atomic is
+ * out of range, or cap is too small. */
 #define G3O_HEAD_GROW 0.6f
 uint32_t g3o_head_tris(const g3o_model_t *md, int atomic, uint32_t *idx, uint32_t cap, uint32_t *sub_first, uint32_t *sub_count);
+/* The head g3o_head_tris takes, measured: its index count (as g3o_head_tris counts it) and the box of those triangles'
+ * vertices in model space. 0 for no model, no lights, an atomic out of range or no head triangle, lo and hi untouched.
+ * g3o_head_tris, g3o_head_box and the placement's head check through a drawn face share one triangle test. */
+uint32_t g3o_head_box(const g3o_model_t *md, int atomic, float lo[3], float hi[3]);
+/* A hung lamp's matrix (Task 11): the model turned by theta (radians, as the placement's make_matrix turns it: model +Y
+ * north, theta in the world's (x, y) numbers) at GTA III's size, the mean of its lights in xy on at (blocks) and the top
+ * of its head triangles (g3o_head_box) at top. G3O_FIT_OK, or G3O_FIT_NOMODEL for a NULL model, no lights, an atomic out
+ * of range or no head triangle. */
+int g3o_lamp_hang(const g3o_model_t *md, int atomic, float theta, const float at[2], float top, float m[12]);
 
 /* The lamp GTA2's lamp bar lights (kind 0xFF, its frame set by the junction
  * code sub_004C3C70): 549 red the top lamp, 551 amber the middle, 550 green
