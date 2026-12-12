@@ -19,11 +19,16 @@ Até hoje se achava que o estado das luzes não podia ser lido. O comentário em
   | 0, 1, 2, 3 | amassado traseiro direito, traseiro esquerdo, dianteiro esquerdo, dianteiro direito | `sub_00422F00`, um caso por canto |
   | 4 | para-brisa | o mesmo, caso 4 |
   | 5 / 22 | luz de freio esquerda / direita | `sub_004213D0` liga, `sub_00421430` desliga |
-  | 6 / 23 | farol esquerdo / direito | `sub_00425590` liga, `sub_00425650` desliga |
-  | 11 / 28 | farol esquerdo / direito do carro de farol escamoteável (CARI `+0x0D` bit 2) | `sub_00425590` |
+  | 6 / 23 | farol esquerdo / direito aceso, em todo modelo (também no de farol escamoteável) | `sub_00425590` liga, `sub_00423C30` no escamoteável, `sub_00425650` desliga |
+  | 11 / 28 | primeiro quadro do farol escamoteável subindo, não luz acesa (CARI `+0x0D & 2`); nos outros modelos, quadro 1 das portas 2 e 3 | `sub_00425590` liga; `sub_00423C30` passa 11→12→13→14→6 e 28→29→30→31→23 |
   | 7–10, 24–27, 11–14, 28–31 | quadros das portas 0, 1, 2 e 3 | o tique da porta (peds2) |
-  | 15 / 16 | luz do teto, fases A e B da sirene; o 15 é também a luz do táxi junto com os faróis | `0x00422BD0`, `0x00422AA0`, `0x00425636` |
+  | 15 / 16 | 16: fase B da sirene. 15 tem quatro escritores: a fase A da sirene; a luz de teto com os faróis (CARI `+0x0C & 0x04`); a luz de táxi livre a cada tique (`+0x0C & 0x20`, motor ligado e `[car+4] == 0`); e um decalque, **não luz** (`+0x0C & 0x40`, modelo diferente de 19, ligado uma vez na criação do carro: a antena da van de TV, modelo 67) | `0x00422BD0`, `0x00422AA0`, `0x00425636`, `sub_00423B50`, `0x00426C32` |
   | 17 / 18 | luz de emergência traseira direita / esquerda | `0x004229E0`, `0x00422920` |
+
+  **Correção de 11 de dezembro de 2026 (rodada de rastreio da Task 1;** `.superpowers/sdd/cardetail-research/trace-findings.md`**).** A tabela acima já está corrigida; o que ela dizia antes:
+  - o farol aceso é 6/23 em todo modelo. Antes a linha 11/28 dizia "farol esquerdo / direito do carro de farol escamoteável (CARI `+0x0D` bit 2)". Na verdade 11/28 são só o primeiro quadro do farol subindo: `sub_00423C30` chega a 6/23 em uns 12 tiques. A flag é `+0x0D & 2` (o valor 2), e em wil só o modelo 46 a tem;
+  - o bit 15 tem quatro escritores. Antes a linha dizia "o 15 é também a luz do táxi junto com os faróis". O táxi liga o 15 pela flag `0x20`, a cada tique; a luz de teto `0x04` vale para outros modelos (o cavalo mecânico 63). O decalque (`0x40`, modelo 67: o delta 15 tem 340 pixels) não é luz e entra em `V3D_CARLIGHT_NOT_LIGHT[]`, junto com os bits 11 a 20 do modelo 19;
+  - a frente do carro fica embaixo na imagem do GTA 2. O delta 5 (freio) ocupa as primeiras linhas, e o delta 6 (farol) as últimas, em x maior que a metade da imagem, que é o lado esquerdo. Isso confirma o lado. Antes isso não estava escrito.
 
 - **A luz quebra junto com o amassado (H).** O farol só acende se o canto da frente daquele lado não está amassado. A luz de freio e a de emergência traseira seguem a mesma regra com o canto de trás. O amassado do canto também apaga a luz. Assim a máscara já diz o que está quebrado.
 - **O lado (H).** A porta 0 usa o delta 7, sem espelho, e fica do lado esquerdo do carro (rastreio da etapa 2 das pessoas, 4 modelos). Portanto o delta sem espelho é o lado esquerdo, que no GTA III é o −x.
@@ -111,7 +116,7 @@ Até hoje se achava que o estado das luzes não podia ser lido. O comentário em
 
 - **O conversor.** Guarda `corona` (e `coronastar`, se o construtor usar) do `particle.txd` pelo nome, sem linha no índice, como as sombras guardam `shad_car`. A versão não muda.
 - **A escolha dos bits.**
-  - Faróis: os bits 6 e 23, ou 11 e 28 se a flag do CARI disser que o farol é escamoteável.
+  - Faróis: os bits 6 e 23 em todo modelo; os 11 a 14 e 28 a 31 do escamoteável são o farol subindo (correção de 11 de dezembro, acima).
   - Freio: os bits 5 e 22.
   - O CARI do modelo é lido uma vez por estilo carregado, em `[[0x670684]+0x5C][modelo]+0x0C/+0x0D`.
 - **O lugar.** O lado esquerdo usa o ponto do modelo com o x negativo, e o direito com o x positivo. Os pontos passam pelo mesmo encaixe do carro (`g3c_fit`, rampa e altura).
@@ -128,7 +133,7 @@ Até hoje se achava que o estado das luzes não podia ser lido. O comentário em
   - A cor é a média dos pixels mais claros do delta, pela paleta do carro.
 - **O desenho.** A corona acende quando o bit está ligado, então a alternância é a do jogo.
 - **Quando não dá.** Se o delta não puder ser lido, não há corona daquele delta, e o log diz o modelo. Não há ponto inventado.
-- **Os bits que não são luz.** Os bits 11 a 20 do modelo 19, e os que o comando de script `0x0047D1E0` escreve, são um mostrador, não uma luz. Eles ficam fora e são contados no log.
+- **Os bits que não são luz.** Os bits 11 a 20 do modelo 19, e os que o comando de script `0x0047D1E0` escreve, são um mostrador, não uma luz. O bit 15 de um modelo com decalque de teto (CARI `+0x0C & 0x40`, modelo diferente de 19; em wil o 67) é o decalque, também não luz (correção de 11 de dezembro, acima). Eles ficam fora e são contados no log.
 
 ## Fora do escopo
 
