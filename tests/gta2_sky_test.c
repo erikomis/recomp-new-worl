@@ -392,6 +392,44 @@ static void test_fog_blocks(void)
     CHECK(NEAR(f[1], 377.6, 1e-2) && NEAR(f[0], -5.664, 1e-3));
 }
 
+static void test_sun_dir(void)
+{
+    float d[3];
+    g3s_sun_dir(6.0f, d);
+    CHECK(NEAR(d[2], 0, 1e-5) && NEAR(d[0], -0.8, 1e-5) && NEAR(d[1], -0.6, 1e-5));
+    g3s_sun_dir(18.0f, d);
+    CHECK(NEAR(d[2], 0, 1e-5));
+    g3s_sun_dir(12.0f, d);
+    CHECK(NEAR(d[2], 1, 1e-5) && NEAR(d[0], 0, 1e-5) && NEAR(d[1], 0, 1e-5));
+    g3s_sun_dir(9.0f, d);
+    {
+        double hl = sqrt((double)d[0] * d[0] + (double)d[1] * d[1]);
+        CHECK(hl > 0.1 && NEAR(d[0] / hl, -0.8, 1e-5) && NEAR(d[1] / hl, -0.6, 1e-5));
+        CHECK(NEAR(d[2], sin(3.14159265358979 * 0.5 * sin(3.14159265358979 / 4)), 1e-5));
+        CHECK(NEAR(sqrt((double)d[0] * d[0] + (double)d[1] * d[1] + (double)d[2] * d[2]), 1, 1e-5));
+    }
+    g3s_sun_dir(0.0f, d);
+    CHECK(d[2] < 0);                                 /* under the horizon at midnight */
+    g3s_sun_dir(30.0f, d);                           /* modulo 24: 6:00 */
+    CHECK(NEAR(d[2], 0, 1e-5) && d[0] < 0);
+}
+
+static void test_night_sky(void)
+{
+    static const struct { float h, f, c, moon, stars; } k[] = {
+        { 3, 0, 0, 1, 1 }, { 3, 0.25f, 0.5f, 0.5f, 0.5f }, { 1.5f, 0, 0, 0.5f, 1 }, { 22.5f, 0, 0, 0, 0.5f },
+        { 5.5f, 0, 0, 0.1667f, 0.5f }, { 12, 0, 0, 0, 0 }, { 6, 0, 0, 0, 0 }, { 0, 0, 0, 0, 1 }, { 23, 0, 0, 0, 1 },
+        { 21.99f, 0, 0, 0, 0 }, { 3, 1, 0, 0, 0 }, { 3, 0, 1, 0, 0 } };
+    for (unsigned i = 0; i < sizeof k / sizeof *k; i++) {
+        float m = -1, s = -1;
+        g3s_night_sky(k[i].h, k[i].f, k[i].c, &m, &s);
+        if (!NEAR(m, k[i].moon, 1e-3) || !NEAR(s, k[i].stars, 1e-3))
+            printf("night_sky %u: hour %g gave %g %g, wanted %g %g\n", i, (double)k[i].h, (double)m, (double)s,
+                   (double)k[i].moon, (double)k[i].stars);
+        CHECK(NEAR(m, k[i].moon, 1e-3) && NEAR(s, k[i].stars, 1e-3));
+    }
+}
+
 int main(int argc, char **argv)
 {
     char why[256];
@@ -421,6 +459,8 @@ int main(int argc, char **argv)
     test_hour_run();
     test_env_parse();
     test_fog_blocks();
+    test_sun_dir();
+    test_night_sky();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_sky: all tests passed\n");
     return 0;

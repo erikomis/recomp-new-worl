@@ -260,7 +260,9 @@ int gta2_view3d_sky_uniforms(float sky[4], float tone[4], float fog3[4]) {
     return 1;
 }
 
+static void skyobj_free(void);
 static void gpu_free(void) {
+    skyobj_free();
     [g_pp release], g_pp = nil;
     [g_ds release], g_ds = nil;
 }
@@ -298,6 +300,215 @@ static int gpu_init(id<MTLDevice> dev) {
     return 0;
 }
 
+/* ---- the sun, moon, clouds and stars (sky Task 9), drawn after the gradient ----
+ * Every number here is by eye except where a line says re3's (Clouds.cpp, CClouds::Render), and has its reason beside it
+ * or in gta2_sky.h. Drawn only with the GTA III sky on (K13: classic draws nothing here). */
+typedef struct { float pos[4], cb[4], ct[4], sz[4]; } skyobj_t;     /* the shader's SKI */
+#define SKYOBJ_MAX 16                                /* one group's instances: the clouds' 12, the stars' 12 */
+
+static id<MTLRenderPipelineState> g_so_add, g_so_alpha;
+static id<MTLSamplerState> g_so_smp;
+static int g_so_gpu;                                 /* 1 made, -1 could not be (said) */
+
+static void skyobj_free(void) {
+    [g_so_add release], g_so_add = nil;
+    [g_so_alpha release], g_so_alpha = nil;
+    [g_so_smp release], g_so_smp = nil;
+}
+
+static int skyobj_init(id<MTLDevice> dev) {
+    if (g_so_gpu) return g_so_gpu > 0 ? 0 : -1;
+    g_so_gpu = -1;
+    @autoreleasepool {
+        NSError *err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:k_v3d_skyobj_src] options:nil error:&err];
+        if (!lib) {
+            fprintf(stderr, "[3d] sky: the sun, moon, clouds and stars did not compile: %s; none of them\n",
+                    err ? err.localizedDescription.UTF8String : "?");
+            return -1;
+        }
+        id<MTLFunction> v = [lib newFunctionWithName:@"v3d_skyobj_vs"];
+        id<MTLFunction> fa = [lib newFunctionWithName:@"v3d_skyobj_add_fs"], fb = [lib newFunctionWithName:@"v3d_skyobj_alpha_fs"];
+        for (int k = 0; k < 2; k++) {
+            MTLRenderPipelineDescriptor *d = [[MTLRenderPipelineDescriptor alloc] init];
+            d.vertexFunction = v, d.fragmentFunction = k ? fb : fa;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+            d.colorAttachments[0].blendingEnabled = YES;
+            d.colorAttachments[0].sourceRGBBlendFactor = k ? MTLBlendFactorSourceAlpha : MTLBlendFactorOne;
+            d.colorAttachments[0].destinationRGBBlendFactor = k ? MTLBlendFactorOneMinusSourceAlpha : MTLBlendFactorOne;
+            d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
+            d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;      /* the target's alpha is left alone */
+            id<MTLRenderPipelineState> pp = v && (k ? fb : fa) ? [dev newRenderPipelineStateWithDescriptor:d error:&err] : nil;
+            if (!pp) fprintf(stderr, "[3d] sky: sun/moon/clouds/stars pipeline: %s\n", err ? err.localizedDescription.UTF8String : "?");
+            if (k) g_so_alpha = pp; else g_so_add = pp;
+            [d release];
+        }
+        [v release], [fa release], [fb release], [lib release];
+        MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
+        sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear, sd.mipFilter = MTLSamplerMipFilterNotMipmapped;
+        sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        g_so_smp = [dev newSamplerStateWithDescriptor:sd];
+        [sd release];
+    }
+    if (!g_so_add || !g_so_alpha || !g_so_smp) {
+        fprintf(stderr, "[3d] sky: the sun, moon, clouds and stars' GPU objects could not be made; none of them\n");
+        skyobj_free();
+        return -1;
+    }
+    g_so_gpu = 1;
+    return 0;
+}
+
+/* Adds one quad: centre c, half sides hx and hy (blocks), bottom edge colour cb, top edge colour ct (rgba). */
+static void so_add(skyobj_t *list, int *n, const float c[3], float hx, float hy, const float cb[4], const float ct[4]) {
+    if (*n >= SKYOBJ_MAX) return;
+    skyobj_t *o = &list[(*n)++];
+    o->pos[0] = c[0], o->pos[1] = c[1], o->pos[2] = c[2], o->pos[3] = 0;
+    memcpy(o->cb, cb, sizeof o->cb), memcpy(o->ct, ct, sizeof o->ct);
+    o->sz[0] = hx, o->sz[1] = hy, o->sz[2] = o->sz[3] = 0;
+}
+
+/* One draw: the list's quads in the texture `name` (nothing if the cache lacks it or it could not be made). */
+static void so_draw(id<MTLRenderCommandEncoder> e, const char *name, const skyobj_t *list, int n, int alpha) {
+    if (n <= 0) return;
+    id<MTLTexture> t = gta2_view3d_sky_texture(e.device, name);
+    if (!t) return;
+    [e setRenderPipelineState:alpha ? g_so_alpha : g_so_add];
+    [e setVertexBytes:list length:(NSUInteger)n * sizeof *list atIndex:0];
+    [e setFragmentTexture:t atIndex:0];
+    [e setFragmentSamplerState:g_so_smp atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)n];
+}
+
+static void so_at(const float eye[3], const float d[3], float out[3]) {
+    for (int i = 0; i < 3; i++) out[i] = eye[i] + d[i] * V3D_SKY_DIST;
+}
+
+/* The point of the sky at elevation el (degrees) and azimuth az (degrees, from +x toward +y). */
+static void so_dir_az_el(float az, float el, float d[3]) {
+    float a = az * (float)M_PI / 180.0f, e = el * (float)M_PI / 180.0f;
+    d[0] = cosf(e) * cosf(a), d[1] = cosf(e) * sinf(a), d[2] = sinf(e);
+}
+
+/* The "R" of re3's stars, laid out by eye (re3's table is not copied), 11 points on a grid of 0.05 tangent units: the
+ * stem of 5, the bowl of 4, the leg of 2. x grows to the camera's right, y up. */
+static const float k_star_r[11][2] = {
+    { 0, 0 }, { 0, 1 }, { 0, 2 }, { 0, 3 }, { 0, 4 },
+    { 1, 4 }, { 1.8f, 3.4f }, { 1.8f, 2.6f }, { 1, 2 },
+    { 1.4f, 1 }, { 2, 0 } };
+#define STAR_STEP 0.05f          /* a grid unit as a tangent: 3 degrees, so the R is 6 by 12 degrees, small and legible */
+#define STAR_U0 (-0.22f)         /* the R's left edge, to the camera's left of the middle (the big star takes the right) */
+#define STAR_V0 0.10f            /* its foot over the horizon: 6 degrees; the top is at 17, in the band the camera sees */
+#define STAR_HALF 1.5f           /* a star's half side in blocks: 1.1 degrees at V3D_SKY_DIST */
+#define STAR_BIG_U 0.22f         /* the big star: right of the R, mid height */
+#define STAR_BIG_V 0.26f
+#define STAR_BIG_HALF 4.0f       /* its half side, a bit under 3 times a star's */
+
+/* Camera-fixed star positions: the camera's heading on the ground (forward, else the view's up when looking down) and
+ * its right, not its pitch, so the R stays over the horizon ahead while the city turns under it. 0 when there is no heading. */
+static int so_heading(const float view[16], float hf[3], float hr[3]) {
+    float f[2] = { view[2], view[6] }, u[2] = { view[1], view[5] }, r[2] = { view[0], view[4] };
+    float lf = hypotf(f[0], f[1]), lr = hypotf(r[0], r[1]);
+    if (lf < 0.05f) lf = hypotf(u[0], u[1]), f[0] = u[0], f[1] = u[1];     /* looking straight down: up is ahead */
+    if (lf < 0.05f || lr < 0.05f || isnan(lf) || isnan(lr)) return 0;
+    hf[0] = f[0] / lf, hf[1] = f[1] / lf, hf[2] = 0;
+    hr[0] = r[0] / lr, hr[1] = r[1] / lr, hr[2] = 0;
+    return 1;
+}
+
+static void so_star_dir(const float hf[3], const float hr[3], float u, float v, float d[3]) {
+    float x = hf[0] + hr[0] * u, y = hf[1] + hr[1] * u, z = v, l = sqrtf(x * x + y * y + z * z);
+    d[0] = x / l, d[1] = y / l, d[2] = z / l;
+}
+
+/* Called from gta2_view3d_sky_draw after the gradient. */
+static void skyobj_draw(id<MTLRenderCommandEncoder> e, const float vp[16], const float view[16], const float eye[3]) {
+    if (skyobj_init(e.device) != 0) return;
+    float cam[8] = { view[0], view[4], view[8], 0, view[1], view[5], view[9], 0 };   /* the view's x (right) and y (up) rows */
+    float foggy = gta2_view3d_sky_weight(G3S_FOGGY);
+    float cover = gta2_view3d_sky_weight(G3S_CLOUDY) + gta2_view3d_sky_weight(G3S_RAINY);
+    float moon, stars, vis = 1.0f - fmaxf(foggy, cover);
+    vis = vis < 0.0f ? 0.0f : vis > 1.0f ? 1.0f : vis;
+    g3s_night_sky(g_hour, foggy, cover, &moon, &stars);
+    skyobj_t list[SKYOBJ_MAX];
+    int n;
+    float c[3], d[3];
+    [e setDepthStencilState:g_ds];
+    [e setCullMode:MTLCullModeNone];
+    [e setVertexBytes:cam length:sizeof cam atIndex:1];
+    [e setVertexBytes:vp length:16 * sizeof *vp atIndex:2];
+
+    /* The clouds: a ring of V3D_CLOUDS quads, 30 degrees apart, cloud1-3 in turn, each at its own elevation of 4 to 10
+     * degrees (a fixed shuffle, so neighbours differ), a wide low quad (half 38 by 9 blocks: 29 by 7 degrees, so the
+     * ring is nearly joined). Each quad's bottom edge is BottomCloud, its top edge TopCloud, both half way to
+     * LowClouds (re3's ring colour); alpha 0.6 times the texture's. Alpha-blended, so drawn first. */
+    for (int k = 0; k < 3; k++) {
+        static const char *const tn[3] = { "cloud1", "cloud2", "cloud3" };
+        float lo[4], bo[4], to[4], cb[4], ct[4];
+        for (int i = 0; i < 3; i++) {
+            lo[i] = g_row.c[G3S_LOW_CLOUDS + i] / 255.0f;
+            bo[i] = g_row.c[G3S_BOTTOM_CLOUD + i] / 255.0f, to[i] = g_row.c[G3S_TOP_CLOUD + i] / 255.0f;
+            cb[i] = 0.5f * (lo[i] + bo[i]), ct[i] = 0.5f * (lo[i] + to[i]);
+        }
+        cb[3] = ct[3] = 0.6f;
+        n = 0;
+        for (int i = k; i < V3D_CLOUDS; i += 3) {
+            so_dir_az_el((float)i * (360.0f / V3D_CLOUDS), 4.0f + 6.0f * (float)((i * 7) % V3D_CLOUDS) / (V3D_CLOUDS - 1), d);
+            so_at(eye, d, c);
+            so_add(list, &n, c, 38.0f, 9.0f, cb, ct);
+        }
+        so_draw(e, tn[k], list, n, 1);
+    }
+
+    /* The sun, above the horizon only: the core (SunCore, SunSz x V3D_SUN_SCALE) and the wide corona (SunCorona), both
+     * the "corona" texture, additive, faded by the same cover as the night's sky (a cloudy or foggy day hides it). */
+    g3s_sun_dir(g_hour, d);
+    if (d[2] > 0.0f && vis > 0.0f) {
+        float sz = g_row.c[G3S_SUN_SZ] * V3D_SUN_SCALE, k0[4], k1[4];
+        for (int i = 0; i < 3; i++)
+            k0[i] = g_row.c[G3S_SUN_CORE + i] / 255.0f * vis, k1[i] = g_row.c[G3S_SUN_CORONA + i] / 255.0f * vis;
+        k0[3] = k1[3] = 1.0f;
+        n = 0;
+        so_at(eye, d, c);
+        so_add(list, &n, c, sz * V3D_SUN_CORONA_X, sz * V3D_SUN_CORONA_X, k1, k1);
+        so_add(list, &n, c, sz, sz, k0, k0);
+        so_draw(e, "corona", list, n, 0);
+    }
+
+    /* The moon: "coronamoon", brightness `moon`, at the sun's azimuth turned half a circle (0.8, 0.6) and V3D_MOON_ELEV. */
+    if (moon > 0.0f) {
+        float k0[4] = { moon, moon, moon, 1 };
+        float el = V3D_MOON_ELEV * (float)M_PI / 180.0f;
+        d[0] = 0.8f * cosf(el), d[1] = 0.6f * cosf(el), d[2] = sinf(el);
+        n = 0;
+        so_at(eye, d, c);
+        so_add(list, &n, c, V3D_MOON_SIZE, V3D_MOON_SIZE, k0, k0);
+        so_draw(e, "coronamoon", list, n, 0);
+    }
+
+    /* The stars: 11 "coronastar" sprites in an R and one big star that twinkles, fixed to the camera's heading,
+     * additive, brightness `stars` (re3 confirmed by Task 1). The twinkle is two slow sines, 0.6 to 1.0 of the
+     * brightness, on the host's clock: it is a look, not a game state. */
+    float hf[3], hr[3];
+    if (stars > 0.0f && so_heading(view, hf, hr)) {
+        float w = 0.85f * stars, k0[4] = { w, w, w, 1 };
+        n = 0;
+        for (int i = 0; i < 11; i++) {
+            so_star_dir(hf, hr, STAR_U0 + k_star_r[i][0] * STAR_STEP, STAR_V0 + k_star_r[i][1] * STAR_STEP, d);
+            so_at(eye, d, c);
+            so_add(list, &n, c, STAR_HALF, STAR_HALF, k0, k0);
+        }
+        double t = now_s();
+        float tw = 0.8f + 0.2f * sinf((float)(t * 3.1)) * sinf((float)(t * 1.3 + 1.0));
+        float kb = 0.85f * stars * tw, k1[4] = { kb, kb, kb, 1 };
+        so_star_dir(hf, hr, STAR_BIG_U, STAR_BIG_V, d);
+        so_at(eye, d, c);
+        so_add(list, &n, c, STAR_BIG_HALF, STAR_BIG_HALF, k1, k1);
+        so_draw(e, "coronastar", list, n, 0);
+    }
+}
+
 void gta2_view3d_sky_draw(id<MTLRenderCommandEncoder> e, const float vp[16], const float view[16], const float eye[3]) {
     if (!g_on || g_exit || !e || gpu_init(e.device) != 0) return;
     /* The view is column-major: its z row, the camera's forward, is 2, 6, 10. */
@@ -311,6 +522,7 @@ void gta2_view3d_sky_draw(id<MTLRenderCommandEncoder> e, const float vp[16], con
     [e setCullMode:MTLCullModeNone];
     [e setFragmentBytes:&k length:sizeof k atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    skyobj_draw(e, vp, view, eye);                   /* then the clouds, sun, moon and stars (K13: only here, never classic) */
 }
 
 id<MTLTexture> gta2_view3d_sky_texture(id<MTLDevice> dev, const char *name) {

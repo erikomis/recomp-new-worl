@@ -111,4 +111,29 @@ float v3d_sky_horizon_ndc(const float vp[16], const float eye[3], const float fw
  * everywhere: only SkyBot shows. */
 float v3d_sky_grad(float y, float horizon);
 
+/* The sun, moon, clouds and stars (gta2_view3d_sky.m), all by eye except where a line says re3 (Clouds.cpp), each with its reason. */
+/* How far the sun, moon, clouds and stars stand from the eye, in blocks: inside the far plane (200), outside the city's fog. */
+#define V3D_SKY_DIST 150.0f
+/* The sun's half side in blocks per unit of the row's SunSz: SunSz is about 10 to 30 in the time cycle, so the core is a
+ * few degrees across at V3D_SKY_DIST, a sun a player can see, not the 0.5 degrees of the real one. */
+#define V3D_SUN_SCALE 0.25f
+/* The sun's wide corona is this many times its core's size. */
+#define V3D_SUN_CORONA_X 3.0f
+/* The moon's elevation in degrees, at the sun's azimuth turned half a circle: GTA2's camera looks 18 to 20 degrees
+ * down, so the sky it sees is the first few tens of degrees over the horizon, and a moon any higher would never show. */
+#define V3D_MOON_ELEV 14.0f
+/* The moon's half side in blocks: about 7 degrees across, a little bigger than the sun's core by day. */
+#define V3D_MOON_SIZE 9.0f
+/* The ring of clouds: this many quads at V3D_SKY_DIST, 30 degrees apart, 4 to 10 degrees up. */
+#define V3D_CLOUDS 12
+
+/* The sun's direction, a unit vector: its horizontal part along the cars' fixed sun (-0.4, -0.3) normalized, its
+ * elevation 90 degrees x sin(pi (hour - 6) / 12), positive from 6:00 to 18:00 (the hour is taken modulo 24). */
+void g3s_sun_dir(float hour, float out[3]);
+/* The moon's and the stars' brightness, 0..1 (re3's CClouds::Render; the cloud cover is our reading of it): the
+ * moon 1 - |hour - 3| / 3 from 0:00 to 6:00, else 0; the stars 1 from 23:00 to 4:59, fading in through 22:00-23:00 and
+ * out through 5:00-6:00, else 0. Both times 1 - max(foggy, cover), foggy the FOGGY weight, cover the CLOUDY plus RAINY
+ * weights. moon and stars may not be NULL. */
+void g3s_night_sky(float hour, float foggy, float cover, float *moon, float *stars);
+
 #endif

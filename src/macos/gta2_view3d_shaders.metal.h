@@ -519,4 +519,32 @@ static const char *k_v3d_sky_src __attribute__((unused)) =
 "    return float4(mix(k.bot.rgb, k.top.rgb, saturate((in.y - k.band.x) / k.band.y)), 1);\n"
 "}\n";
 
+/* The sun, moon, clouds and stars (gta2_view3d_sky.m), a library of its own, drawn after the gradient: camera-facing quads
+ * of 4 strip vertices, instanced. An instance (SKI, 64 bytes): the centre (world, w unused), the colour of its bottom
+ * edge, of its top edge, and the half sides (x right, y up). Vertex buffer 0 the instances, 1 the camera's right and up
+ * (two float4), 2 the view-projection (float4x4). The pass does not test or write depth. Fragments: v3d_skyobj_add_fs
+ * gives colour x the texture's rgb (the sun, moon and stars, blended ONE, ONE); v3d_skyobj_alpha_fs gives colour x rgb
+ * with the texture's alpha x the colour's alpha (the clouds, blended SRCALPHA, ONE_MINUS_SRCALPHA). */
+static const char *k_v3d_skyobj_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"struct SKI { float4 pos; float4 cb; float4 ct; float4 sz; };\n"
+"struct SKP { float4 pos [[position]]; float2 uv; float4 col; };\n"
+"vertex SKP v3d_skyobj_vs(uint vid [[vertex_id]], uint iid [[instance_id]], const device SKI *ins [[buffer(0)]],\n"
+"                         constant float4 *cam [[buffer(1)]], constant float4x4 &vp [[buffer(2)]]) {\n"
+"    SKI s = ins[iid];\n"
+"    float2 k = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
+"    float3 q = s.pos.xyz + cam[0].xyz * (k.x * s.sz.x) + cam[1].xyz * (k.y * s.sz.y);\n"
+"    SKP o; o.pos = vp * float4(q, 1); o.uv = float2(k.x * 0.5 + 0.5, 0.5 - k.y * 0.5);\n"
+"    o.col = k.y > 0 ? s.ct : s.cb;\n"
+"    return o;\n"
+"}\n"
+"fragment float4 v3d_skyobj_add_fs(SKP in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+"    return float4(in.col.rgb * t.sample(s, in.uv).rgb, 1);\n"
+"}\n"
+"fragment float4 v3d_skyobj_alpha_fs(SKP in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+"    float4 x = t.sample(s, in.uv);\n"
+"    return float4(in.col.rgb * x.rgb, x.a * in.col.a);\n"
+"}\n";
+
 #endif

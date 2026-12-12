@@ -499,3 +499,30 @@ float v3d_sky_grad(float y, float horizon)
     float t = (y - horizon) / V3D_SKY_BAND;
     return t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
 }
+
+void g3s_sun_dir(float hour, float out[3])
+{
+    static const float k_pi = 3.14159265358979f;
+    float h = fmodf(hour, 24.0f), el, hx = -0.4f, hy = -0.3f, l = sqrtf(hx * hx + hy * hy), c;
+    if (isnan(h)) h = 12.0f;
+    if (h < 0.0f) h += 24.0f;
+    el = (k_pi * 0.5f) * sinf(k_pi * (h - 6.0f) / 12.0f);
+    c = cosf(el);
+    out[0] = hx / l * c, out[1] = hy / l * c, out[2] = sinf(el);
+}
+
+void g3s_night_sky(float hour, float foggy, float cover, float *moon, float *stars)
+{
+    float h = fmodf(hour, 24.0f), m = 0.0f, s = 0.0f, k;
+    if (isnan(h)) h = 12.0f;
+    if (h < 0.0f) h += 24.0f;
+    if (h < 6.0f) m = 1.0f - fabsf(h - 3.0f) / 3.0f;
+    if (h >= 23.0f || h < 5.0f) s = 1.0f;
+    else if (h >= 22.0f) s = h - 22.0f;
+    else if (h >= 5.0f && h < 6.0f) s = 6.0f - h;
+    if (isnan(foggy)) foggy = 0.0f;
+    if (isnan(cover)) cover = 0.0f;
+    k = 1.0f - (foggy > cover ? foggy : cover);
+    k = k < 0.0f ? 0.0f : k > 1.0f ? 1.0f : k;
+    *moon = m * k, *stars = s * k;
+}
