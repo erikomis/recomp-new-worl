@@ -112,6 +112,16 @@ A fonte é a pesquisa de 11 de dezembro de 2026, `.superpowers/sdd/sky-research/
 O GTA 2 não tem relógio. A única coisa parecida é a luz da cena, um número só por fase, e nas três cidades da história ela lê 1,00. Então "a hora" vem de um destes lugares (as quatro fontes entram, como o dono decidiu, e o padrão é a h1):
 
 - **(h1) Da luz da cidade do GTA 2.** Luz 1,0 é meio-dia; luz menor é uma hora da tarde ou da noite com o mesmo brilho no `timecyc.dat`.
+  > Nota (12 de dezembro de 2026, revisão K11 do plano, a partir de `.superpowers/sdd/sky-research/trace-findings.md`): com a iluminação do jogo ligada (o padrão), as cidades da história leem 0,30, não 1,00. As frases "nas três cidades da história ela lê 1,00" (acima), "Luz 1,0 dá 12h" (etapa 2) e "com a luz em 1,0" (decisão 6) partem do valor antigo.
+  > - O plano mede a luz do jogo como `a = min(1, luz da cena ÷ 0,30)`, lida no fim do mundo. A h1, o `E` da etapa 3 e o céu "classic" usam `a`.
+  > - Assim a cidade da história continua sendo dia na h1, como a decisão do dono supõe, e uma hora de noite (h2 a h4) a escurece uma vez. Uma fase mais escura que 0,30 conta como mais tarde.
+  > - Com a luz crua de 0,30, a h1 daria meia-noite em toda cidade, e `E` seria 1 sempre: a noite nunca escureceria a cidade.
+  > - A decisão 6 fica: a lista de luzes se enche, mas as poças continuam vindo do `2dfx`.
+  > - "A cor da água" em "Fora do escopo" são, na verdade, a cor do borrão de movimento (nota da tarefa 1 acima). O borrão também fica fora.
+  > - Confirmados no re3 pela tarefa 1:
+  >   - o gradiente vai do horizonte até meia tela acima, e acima disso fica só SkyTop;
+  >   - a lua brilha mais às 3h, das 0h às 6h;
+  >   - as estrelas existem, 11 `coronastar` em forma de "R" mais uma grande, das 22h às 6h. O plano as desenha com a forma do "R" feita por nós.
   - A favor: não inventa relógio, fica igual ao 2D.
   - Contra: hoje, nas cidades da história, é meio-dia para sempre. Nada de noite, poste aceso ou farol. Só mudaria se a rodada de leitura achar fases escuras.
 - **(h2) Um relógio próprio do 3D,** que anda com os ticks do jogo (para quando o jogo para) e dá a volta em 24 horas como o do GTA III.
