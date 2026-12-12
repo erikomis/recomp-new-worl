@@ -1333,11 +1333,57 @@ follow "3D cars".
 - The width can differ from GTA2's collision box, by design: the model keeps
   GTA III's proportions and is scaled uniformly from the length.
 - A GTA2 model the table gives `none` stays the box with its sprite; no key
-  uses `none` now. All 83 keys have a GTA III model (the trains, trailers and
-  tractor units are given the nearest GTA III vehicle, so they differ in
-  shape from their sprites; the ten wreck keys 72-81 are civilian cars marked
-  `burnt`). The table file lists each line with its reason; edit it to change
-  a match.
+  uses `none` now. All 83 keys have a GTA III model (the trains, truck cabs
+  and trailers are models cut from GTA III's own, below; the ten wreck keys
+  72-81 are civilian cars marked `burnt`). The table file lists each line with
+  its reason; edit it to change a match.
+- **Trains, truck cabs and trailers: convert again.** The converter also
+  writes four models cut from the disc's own (`tools/gta3_xbox/derived.txt`,
+  no stretching): `train_s`, GTA III's subway carriage with its middle slice
+  (y -4.2..4.2) removed and the cut closed, 11.6 long, for the train's
+  carriages 59 and its locomotive 60; `train_flat`, that carriage above its
+  floor erased, a flat wagon for 61 and the transporter 66; `linerun_cab`,
+  the Linerunner without its box and tail, for the cabs 63 and 64; and
+  `linerun_box`, the Linerunner behind its cab, for the tanker 55 and the
+  container 65. The converter's summary has a `derived:` line with each
+  one's size; a model it cannot cut is listed as "not written" and the
+  cache stays valid. The table's lines take two tokens for them: `or=<name>`,
+  the model drawn when the first is not in the cache (so an older cache draws
+  the earlier stand-ins, coach, barracks, flatbed, yankee and the whole
+  Linerunner, never a box; the log says "<name> not in the cache; using
+  <or>"), and `at=front|back`, which moves a model smaller than its sprite
+  to that end of it (55 and 65: `scale=0.371 at=front`, the box against the
+  hitch). `scale=` and `at=` belong to the first model only: the `or=` model
+  is drawn whole, at scale 1 and centred. Seen in play (2026-12-12): the
+  trains at ste's station as GTA III carriages end to end with no gap and
+  no visible seam at the closed cut, the cabs 63 and 64 as the Linerunner's
+  cab, and bil's parked transporter as the flat wagon. Limits:
+  - the box trailers (55, 65) are drawn at the cab's true scale, so the box
+    fills about 0.74 of the trailer's 2.0 blocks, not the 1.1 first
+    estimated; the box is no longer than that on the disc;
+  - the locomotive (60) is the same carriage as the others (GTA III's train
+    has no engine car), and the Box Car (6) stays the Securicar, so a train
+    ends in a van;
+  - no articulated truck (a cab with its trailer) came on screen in any
+    scripted run, so the cab-trailer joint (overlap or gap) and the `at=front`
+    end were not seen; no car rode on a transporter, so the carried cars'
+    height over `train_flat`'s deck was not seen either; wil's train ramp and
+    its curve into the tunnel were not reached on screen;
+  - no train piece reached a wreck stage in any run (stage 0 throughout, so
+    no smoke from a subway car seen);
+  - GTA III's baggage cart (`trailer.dff`, a map object with the right
+    width-to-length) was compared on the transporter and not chosen: it has
+    to be turned 90 degrees, and fitted to the transporter's length (about
+    2.7 times the cars' scale) it stands tall and boxy beside them.
+  With the new cache (2026-12-12): the walk (986 ticks), the drive (1431)
+  and the ste route past the trains (2777) differ in 0 ticks between "GTA
+  III models" and "Boxes"; `leaks` at 140 s on the ste route counted 419
+  (20048 bytes) with the models and 417 (19904) with boxes, the 2 blocks in
+  one of the system's XPC cycles and none naming the game or the 3D view;
+  `--fps 120` at 1080p in wil's drive, three alternating rounds, read
+  112.5 / 116.1 / 115.1 frames a second with the new cache and 112.5 /
+  114.9 / 112.8 with the one before it (lowest windows 95-108 and 107-108),
+  ticks 30.2-30.4: no cost shown (that drive meets no train).
 - A burnt car that the game turns into a wreck keeps its model and is charred
   and dented from the explosion; the wreck sprite's key (72..81) is the
   game's own placed wreck. No placed wreck was met in any test run (none at

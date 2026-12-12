@@ -662,7 +662,7 @@ static int model_of(int key) {
             r = (int)(m - g_c.models);
             if (say && alt) fprintf(stderr, "[3d] cars: key %d -> %s not in the cache; using %s\n", key, en->name, en->alt);
             if (say) fprintf(stderr, "[3d] cars: key %d -> %s%s%s\n", key, m->name, en->flip ? " (turned)" : "",
-                             en->scale != 1.0f ? " (scaled)" : "");
+                             g3c_entry_scale(en, alt) != 1.0f ? " (scaled)" : "");   /* the or= model: scale 1 */
         }
     }
     if (key < KEYS) g_keymodel[key] = r;

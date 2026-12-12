@@ -4931,3 +4931,93 @@ chão no seu ponto acende a coroa mas não deita a poça de luz
 (`v3d_shadow_mesh` procura o chão só dois andares abaixo): wil 197, ste 446,
 bil 504 das cabeças penduradas, das tarefas 11 e 12 (a linha do registro
 "heads too high for a light pool").
+
+## Vista 3D com trens do GTA III: medido e escrito (12 de dezembro de 2026)
+
+O lote único de execuções do plano dos trens (tarefa 5). O cache novo foi convertido
+com o conversor do `main` (19c0e56) em `work/vehicles2/gta3-cars` (fora do git):
+`converted 52 cars, 7 wheels, 256 textures` e
+`derived: train_s (train, closed y -4.2..4.2: 11.60 x 3.06 x 3.80 ...), train_flat (... 11.60 x 3.00 x 1.20 ...),
+linerun_cab (... 6.86 x 3.22 x 3.75 ...), linerun_box (... 5.09 x 2.82 x 3.35 ...); not written: none`.
+O "antes" é o cache instalado hoje (`build-macos/bin/gta3-cars`, só leitura), que não tem os quatro modelos:
+com a tabela nova ele desenha os `or=` (o log diz `key 59 -> train_s not in the cache; using coach`, e
+`using barracks`, `using flatbed`, `using yankee`). Nenhuma caixa em nenhuma execução: todas as linhas de 5 s
+dizem `boxes 0.0`. Todas as execuções pelo `slot.sh`, sem som (`GTA_AUDIO_MUTE=1`), 1280x720 salvo indicação.
+
+**Capturas** (`work/vehicles2/after/`; execuções em `work/vehicles2/t5/`, roteiros `run5.sh`,
+`session5a.sh` a `session5d.sh`):
+- **Trem na estação** (ste, `route.keys`, tique 1290): `ste-train-at-station-new-t1290.png` contra
+  `...-today-t1290.png`. Com o cache novo, o trem são vagões do metrô do GTA III encostados, sem vão entre eles;
+  o recorte ampliado (`ste-train-at-station-new-crop-t1290.png`) não mostra emenda no corte fechado do
+  vagão encurtado nem buraco para dentro da malha. Hoje: ônibus `coach` e o caminhão `barracks`.
+  O último vagão do trem é o 6 (Box Car), que continua o Securicar. Dois trens se cruzando:
+  `ste-two-trains-*-t1350.png`; o trem rumo à rampa: `ste-train-toward-ramp-*-t1500.png` (de longe; a rampa
+  em si fica fora do quadro).
+- **Cavalos sozinhos:** 64 em ste (`ste-cab64-far-*-t2080.png`, longe) e 63 em bil vindo de frente para o
+  jogador (`bil-cab63-front-*-t870.png`): `linerun_cab` contra `yankee`.
+- **A cegonha 66** parada em bil (34,2; 92,0), alcançada pela segunda rota de bil (o jogador a ~5 blocos):
+  `bil-66-transporter-new-train_flat-t600.png` (o vagão plataforma, piso e truques, sem buraco),
+  `...-today-flatbed-t600.png` (o caminhão do exército) e a comparação `...-comparison-trailer-t600.png`,
+  com o carrinho de bagagem do GTA III (`trailer.dff`, objeto de mapa de `gta3.IDE`, txd `luggage`) girado 90°
+  num cache de comparação no scratchpad (não versionado, não escolhido: decisão 5). Os três recortes lado a lado:
+  `bil-66-crops-new-today-trailer-t600.png`. O carrinho fica alto e largo demais ao lado dos carros.
+- **Não alcançado:** a rampa e a curva do trem de wil (x 141,5; y 199 a 213, a curva em y 198,5 num túnel).
+  Na rota de wil o jogador renasce no hospital (152,5; 197,5) no tique 3886, de costas para a rampa; a
+  tentativa de virar para oeste levou o jogador para a escadaria do hospital
+  (`wil-ramp-not-reached-hospital-steps-t5060.png`). O trem passa ali nos tiques 5040 a 5120 (o log diz
+  `key 60 ... at 141.50 207.38 2.38 ... -> train_s`, depois `at 142.62 198.50 1.00`), mas fora da tela.
+  Por isso não se verificou na tela se o trem atravessa o teto do túnel; em ste não há túnel no trecho visto.
+- **Não alcançado:** o caminhão articulado (cavalo com reboque) de lado e de cima, e a cegonha com carros.
+  Em nenhuma execução (as 8 da tarefa 1 e as 12 de captura desta) um 55 ou 65 apareceu, nenhum 66 disse
+  `hitch front|back` (o único 66, o de bil, diz `hitch none (no cab within 2.5 blocks)`) e nenhum carro
+  ficou sobre um 66 (nenhuma linha `on 66: dz`).
+
+**As verificações do construtor:**
+- **Destroço do trem:** nenhum vagão chegou ao estado de destroço. Em todas as linhas `vehicles2` das chaves
+  6, 59, 60 e 61 (ste-new 318, ste-old 320, wil 15-16, e as da tarefa 1) o `stage` é 0; só o 6 teve
+  `damage 0x0076` em dois quadros (ste-new) e quatro (ste-old). Fumaça de um vagão do metrô: não vista.
+- **Junta cavalo-reboque:** não medida (nenhum caminhão articulado na tela). `at=front` dos 55/65 segue o que
+  a regra T2 deu, sem confirmação. Limite registrado, nada ajustado.
+- **Altura dos carros na cegonha** contra o piso do `train_flat` (`on 66: dz`): não medida (o 66 sempre
+  vazio). Limite registrado.
+- **66 contra `trailer.dff`:** feito (acima).
+
+**Replay** (`session5c.sh`, sem o registro `vehicles2`, `tools/compare_gta2_replay.py`): "Carros 3D" em
+"Modelos do GTA III" (cache novo) contra "caixas", na caminhada (`replay-walk`, 1080p), no passeio de carro
+(`classic-driving`) e na rota `route.keys` de ste:
+`walk: ticks: 986 in common, 0 differ`, `drive: ticks: 1431 in common, 0 differ`,
+`route: ticks: 2777 in common, 0 differ`. Com os modelos, o maior número de carros desenhados num quadro
+médio de 5 s foi 10,7 no passeio e 31,3 na rota (que passa pelos trens e pelo cavalo 64); na caminhada nenhum
+carro entra no quadro (0,0).
+
+**Leaks** (`route.keys` em ste, 1080p, `--fps 120`, lido a 140 s): com "Modelos do GTA III" (cache novo)
+`419 leaks for 20048 total leaked bytes`; com "caixas" `417 leaks for 19904 total leaked bytes`. Os mesmos
+grupos nos dois: os ciclos do XPC do sistema (`NSXPCConnection` `LNDaemonApplicationInterface`, `xpc_connection_t`,
+`dispatch_mach_t`); a diferença de 2 blocos (144 bytes) está num desses ciclos (139 contra 137 nós).
+Nenhuma linha nomeia o jogo ou a vista 3D (`gta2_`, `v3d_`, `g3c_`, `hle_`, `d3d_metal`: 0 nos dois).
+Pegada 884 MB contra 863 MB.
+
+**FPS** (wil, `classic-driving`, 1920x1080, `--fps 120`, 50 s, sem capturas, cache de hoje contra o novo,
+3 rodadas alternadas, a primeira janela de 5 s fora; `work/t10/fpsparse.py -w`):
+
+| Rodada | Cache novo: média (menor janela) | Cache de hoje: média (menor janela) |
+|---|---|---|
+| 1 (novo, depois hoje) | 112,5 (95,0) | 112,5 (107,6) |
+| 2 (hoje, depois novo) | 116,1 (108,0) | 114,9 (107,4) |
+| 3 (novo, depois hoje) | 115,1 (108,0) | 112,8 (107,8) |
+
+Os tiques ficaram em 30,2 a 30,4; GPU 1,30 a 1,66 ms por flip (novo) e 1,23 a 1,42 (hoje). A janela de 95 da
+rodada 1 do cache novo é uma só (a primeira execução da sessão); nas outras duas o mínimo é igual. Sem
+mudança de ritmo. A rota de wil não passa por trens; o custo dos modelos novos não aparece nela.
+
+**Limites** (também em `docs/macos.md`): o baú dos reboques 55/65 ocupa uns 0,74 dos 2,0 blocos, na escala
+verdadeira do cavalo (regra T3; os "uns 1,1" eram estimativa); a locomotiva (60) é o próprio vagão; o 6 continua
+o Securicar; a junta cavalo-reboque, a altura dos carros na cegonha, a rampa e a curva de wil e o destroço de
+um vagão não foram vistos.
+
+**O registro do modelo:** a linha `[3d] cars: key K -> <modelo> (scaled)` agora só diz `(scaled)` quando o
+modelo desenhado tem escala diferente de 1 (`g3c_entry_scale(en, alt)`): o modelo `or=` é desenhado na escala 1
+(regra T4) e não diz mais `(scaled)`. Só texto de log; `g3c_entry_scale` já tem teste (`test_at_shift`).
+
+**Instalação:** não feita por esta tarefa (a pasta `build-macos/bin/gta3-cars` é usada por outras execuções);
+fica com o controlador, após a revisão final.
