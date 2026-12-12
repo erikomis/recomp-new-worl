@@ -983,6 +983,8 @@ class PropsCache:
 def write_prop(path, m):
     if not 1 <= len(m.atomics) <= 2:
         raise ValueError("%d atomics, 1 or 2 wanted" % len(m.atomics))
+    if not any(a.role == 0 for a in m.atomics):     # gta2_props3d.c refuses it ("no whole atomic"), and the cache with it
+        raise ValueError("no whole atomic (role 0)")
     with open(path, "wb") as f:
         f.write(_PROP_HEAD.pack(PROP_MAGIC, VERSION, *m.bbox_min, *m.bbox_max))
         f.write(_U32.pack(len(m.lights)))

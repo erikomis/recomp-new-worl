@@ -67,6 +67,8 @@ def atomic_index(clump, atomics):
 
 def make_atomic(role, g, dicts, textures, model):
     uvs = g.uvs or [(0.0, 0.0)] * len(g.positions)
+    # No prelight on the disc (the weapons, the mine): black, which the C reader takes as "none" (g3o_atomic_prelit)
+    # and lights such a model by the card it replaces, not by the cars' rule on black.
     prelight = g.prelight or [(0, 0, 0, 255)] * len(g.positions)
     verts = [tuple(p) + tuple(uv) + tuple(c) for p, uv, c in zip(g.positions, uvs, prelight)]
     indices, subs = [], []
@@ -85,11 +87,11 @@ def prop_model(clump, obj, lights, dicts, textures):
     """The cache.PropModel of a prop clump."""
     by_index = atomic_index(clump, [a for a in clump.atomics if a.geometry.positions and a.geometry.triangles])
     atomics = [(role, by_index[i]) for i, role in ide.atomic_roles(obj.dists) if i in by_index]
-    if not atomics:
+    whole = [a for r, a in atomics if r == 0]
+    if not whole:                    # a damaged atomic alone: the C loader refuses it, and with it the whole cache
         raise Skip("no atomic for IDE distance index 0")
     out = [make_atomic(role, a.geometry, dicts, textures, obj.model) for role, a in atomics]
-    first = [a for r, a in atomics if r == 0] or [atomics[0][1]]
-    pos = first[0].geometry.positions
+    pos = whole[0].geometry.positions
     lo = tuple(min(p[k] for p in pos) for k in range(3))
     hi = tuple(max(p[k] for p in pos) for k in range(3))
     return cache.PropModel(lo, hi, [cache.PropLight(l.pos, l.rgba, l.corona_size, l.range, l.flash) for l in lights],

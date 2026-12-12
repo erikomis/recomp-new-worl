@@ -135,6 +135,25 @@ class Synthetic(unittest.TestCase):
         with self.assertRaisesRegex(props.Skip, "0 atomics named bat_l0"):
             props.weapon_atomic(clump, "bat")
 
+    def test_whole_atomic_required(self):
+        """A model whose clump has only the damaged atomic (IDE distance index 1, no index 0) is a Skip with its
+        reason, said once by the summary line: the C loader refuses a .g3o with no whole atomic, and with it the
+        whole cache. write_prop refuses to write one."""
+        from types import SimpleNamespace as NS
+        g = NS(positions=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)], triangles=[(0, 1, 2)], tri_materials=[0],
+               materials=[NS(texture=None, rgba=(255, 255, 255, 255))], uvs=None, prelight=None)
+        obj = NS(model="thing", dists=[59.0, 58.0])
+        only_damaged = NS(frames=[NS(name="thing_L1")], atomics=[NS(frame=0, geometry=g)])
+        with self.assertRaisesRegex(props.Skip, "no atomic for IDE distance index 0"):
+            props.prop_model(only_damaged, obj, [], ({}, {}), None)
+        both = NS(frames=[NS(name="thing_L0"), NS(name="thing_L1")], atomics=[NS(frame=0, geometry=g), NS(frame=1, geometry=g)])
+        self.assertEqual([a.role for a in props.prop_model(both, obj, [], ({}, {}), None).atomics], [0, 1])
+        m = cache.props_fixture().models["testcone.g3o"]
+        damaged_only = cache.PropModel(m.bbox_min, m.bbox_max, m.lights, [m.atomics[1]])
+        with self.assertRaisesRegex(ValueError, "no whole atomic"):
+            cache.write_prop(str(self.dir / "bad.g3o"), damaged_only)
+        self.assertFalse((self.dir / "bad.g3o").exists())
+
     def test_damaged_rule(self):
         roles = lambda d: tuple(r for _, r in ide.atomic_roles(d))
         self.assertEqual(roles((59, 58)), (0, 1))
