@@ -80,19 +80,23 @@ A fonte é a pesquisa de 11 de dezembro de 2026, `.superpowers/sdd/sky-research/
 
 - **A luz da cena** é um número de 0 a 1, `gta2_light_ambient()` (`src/macos/gta2_lighting.c:146-157`, d3ddll `[0x00E10838]`). O jogo põe 1,0 no começo da fase e, a cada quadro em que a iluminação está ligada (`[0x595011]`), o ambiente da fase.
 - **A luz lida até hoje foi 1,00 em wil, ste e bil** (`docs/macos.md`, "No night level was reached"). Não se sabe se a rodada tinha a iluminação do jogo ligada. Ou seja: hoje, nas três cidades da história, o jogo diz "dia claro".
+  > Correção (11 de dezembro de 2026, rodada de leitura da tarefa 1, `.superpowers/sdd/sky-research/trace-findings.md`): com a iluminação do jogo ligada (o padrão; o host não grava `Screen\lighting`, e o jogo lê 1 quando falta) a luz da cena é **0,30** em wil, ste e bil (0,10 no primeiro segundo), igual ao ambiente da fase `[[0x6633C8]]`; só com a iluminação desligada fica 1,00. O 1,00 de antes foi lido no começo do quadro (`gta2_view3d_draw_begin`), depois que o HUD devolve 1,0 a cada quadro (`sub_004C6DA0`, chamado em 0x004CA450) e antes de o desenho do mundo pôr o ambiente da fase (`sub_00472110`). A luz certa se lê no fim do mundo (`gta2_view3d_draw_end`).
 - **O 3D escurece a cidade** pela média das cores de vértice que o jogo dá aos ladrilhos (`g_tint`, `gta2_view3d.m:186-215`). Os carros e as pessoas levam o sombreado do sprite do jogo, e os objetos levam `g_tint`. **Tudo o que o jogo escurece já chega escuro ao 3D.**
 - **As luzes do jogo** (faróis, postes do mapa, fogo, explosões) ficam numa lista de registros de 44 bytes em `0x00E459E0`, com a contagem em `0x00E43E38`. O 2D já usa essa lista para a luz por pixel (`--lighting pixel`). Não se sabe:
   - se a lista se enche quando a luz da cena é 1,0 (d3ddll só aplica as luzes abaixo de 255);
   - se a posição é do mundo ou relativa à câmera (`gta2_view3d.m` cita `x - camx` em `sub_0046BBF0`);
   - qual função põe os faróis nela.
+  > Correção (11 de dezembro de 2026, `.superpowers/sdd/sky-research/trace-findings.md`): a lista se enche a cada quadro sempre que a iluminação do jogo está ligada, com qualquer luz da cena (24 a 29 luzes nas três cidades; o enchimento só testa `[0x595011]`, 0x00472406), e fica vazia com ela desligada. As posições são do mundo (blocos), não relativas à câmera. Cada semáforo põe nela uma luz na posição da caixa, na cor da barra. Os faróis não foram rastreados (a pesquisa dos detalhes dos carros os substitui).
 - **O estado do farol do carro não é legível** (`gta2_view3d_cars.m:36-50`: "no lights ... none was found readable").
 - **O motorista do carro** é legível, `car+0x54` (plano das pessoas, etapa 2).
 - **O semáforo** não é ladrilho. O jogo o faz como objeto de código: tipo 170, a caixa (sprite 548), e tipo 255, a barra da lâmpada, com os quadros **549 vermelho, 550 verde, 551 amarelo** (`config/gta2-gta3-props.txt`, achado da tarefa 3 dos objetos). A tarefa 9 dos objetos decide se ele vira `trafficlight1`.
+  > Correção (11 de dezembro de 2026, `.superpowers/sdd/sky-research/trace-findings.md`): cada barra tem uma caixa só, a 0,094 bloco, com o mesmo rumo, a corrida toda. Barras viradas para lados opostos mostram sempre o mesmo quadro; barras cruzadas (90 graus) diferem. O ciclo: 100 ticks verde, 24 amarelo, 402 vermelho.
 - **O relógio do jogo:** o contador de ticks `0x005E5BF8` (`TICK_VA`) já é lido pelo 3D. Ele para quando o jogo para.
 
 ### No disco do GTA III (disco)
 
 - **`data/timecyc.dat`:** 22 216 bytes, 4 climas na ordem SUNNY, CLOUDY, RAINY, FOGGY, cada um com 24 linhas de hora, 40 números por linha. As colunas: Amb (3), Dir (3), SkyTop (3), SkyBot (3), SunCore (3), SunCorona (3), SunSz, SprSz, SprBght, Shdw, LightShd, TreeShd, FarClp, FogSt, LightOnGround, LowClouds (3), TopCloud (3), BottomCloud (3) e 4 números sem nome (água, palpite da pesquisa, não usados aqui).
+  > Correção (11 de dezembro de 2026, re3 `Timecycle.cpp`, `CTimeCycle::Initialise`; `.superpowers/sdd/sky-research/trace-findings.md`): os 4 últimos números são a cor do borrão de movimento (R, G, B, A), não água. A ordem das outras 36 colunas confere.
 - **Exemplos do ensolarado:**
   - meio-dia: Amb 85 85 85, Dir 255 255 255, céu 90 200 255 em cima e 255 255 255 embaixo, SprBght 0,3, Shdw 150, LightShd 0, FarClp 2000, FogSt 10;
   - meia-noite: Amb 74 74 46, Dir 100 100 105, céu 0 0 5 em cima e 5 5 5 embaixo, SprBght 1,0, Shdw 200, LightShd 100;
@@ -124,6 +128,7 @@ E o clima, que o GTA 2 também não tem:
 - **(c1) Muda sozinho com o tempo,** como no GTA III. (não escolhido)
   - A favor: vivo, sem menu.
   - Contra: arbitrário, pode esconder o visual do 2D com chuva na hora errada, difícil de capturar. A sequência de climas do GTA III fica no código do jogo, não num arquivo de dados (re3, lembrado). Para usar a dele, o construtor teria que achá-la no executável do disco (`default.xbe`) com endereço confirmado; se não achar, a sequência é uma tabela nossa, escrita no documento, sorteada com semente fixa pelos ticks.
+  > Nota (11 de dezembro de 2026, re3 `Weather.cpp`, `.superpowers/sdd/sky-research/trace-findings.md`): confirmado, a sequência é uma lista de 64 climas no código, um passo por hora do jogo.
 - **(c2) Segue o relógio real.** (não escolhido) Sem rede e sem dependência nova, não há clima real para seguir. Só a hora pode vir do relógio; o clima ficaria em c1 ou c3.
 - **(c3) Escolhido no menu:** ensolarado, nublado, chuva, neblina. (escolhido pelo dono)
   - A favor: opcional de verdade, determinístico, segue o padrão das opções que já existem.
@@ -201,9 +206,13 @@ Um roteiro em wil, ste e bil, com o log ligado, que responde ao que ainda é sup
 - **Aceso ou apagado.**
   - Tipo 0: sempre aceso.
   - Tipo 1 ("só à noite"): o GTA III acende por uma faixa de horas no código (re3, lembrado). O construtor confirma a faixa no re3. Se não puder confirmar, a regra sai dos dados: aceso quando LightShd da hora é maior que 0, o que no ensolarado vai de umas 19h a umas 8h.
+    > Correção (11 de dezembro de 2026, re3 `Coronas.cpp`, `CEntity::ProcessLightsForEntity`; `.superpowers/sdd/sky-research/trace-findings.md`): confirmado no re3, "só à noite" é hora > 18 ou hora < 7 (acesa das 19h às 6h59). A alternativa por LightShd não é necessária.
   - Os tipos de pisca (2 a 11, 13 e 14) seguem o relógio da tela, com o ritmo do re3 confirmado pelo construtor. Sem confirmação, ficam acesos fixos e o documento diz.
+    > Correção (11 de dezembro de 2026, `.superpowers/sdd/sky-research/trace-findings.md`): ritmos confirmados no re3 (pisca 1, 2 e 3: 512, 1024 e 2048 ms acesa e apagada, com atraso de 128, 256 e 512 ms por luz do modelo; tremula pelo byte aleatório do objeto). A tabela está nos achados.
 - **A corona.** Um cartão aditivo virado para a câmera, com a textura que o `2dfx` nomeia (`coronastar`), na posição da luz já levada pelo encaixe do objeto. O tamanho é o da corona × SprSz, o brilho é SprBght, a cor é a do `2dfx`, e ela some até a distância da corona (metros convertidos). Tem teste de profundidade no seu ponto. Vai por instâncias, um desenho para todas.
+  > Correção (11 de dezembro de 2026, re3 `Coronas.cpp`; `.superpowers/sdd/sky-research/trace-findings.md`): no GTA III a corona de uma luz `2dfx` usa o tamanho e a cor do `2dfx` como estão (sem SprSz e sem SprBght); acesa inteira até metade da distância da corona e some em linha reta até ela. SprSz e SprBght entram na corona do semáforo (1,75 × SprSz; cor × SprBght × 0,7).
 - **A poça no chão.** Para luzes com alcance e tamanho de poça maiores que 0, a textura de sombra do `2dfx` (`shad_exp`) deitada no chão, aditiva, na cor da luz, do tamanho da poça, com força = força do `2dfx` × LightShd ÷ 100. Ela usa o caminho do módulo das sombras, que já deita a mancha no chão de cada bloco com rampa, com uma segunda fila aditiva.
+  > Correção (11 de dezembro de 2026, re3 `Coronas.cpp`; `.superpowers/sdd/sky-research/trace-findings.md`): no GTA III a força da poça é cor × SprBght × força do `2dfx` ÷ 255, não × LightShd ÷ 100. A poça do semáforo é cor × LightOnGround ÷ 8, a qualquer hora.
 - **O semáforo** (só se a tarefa 9 dos objetos desenhar o `trafficlight1`):
   - a cor vem do quadro da barra de tipo 255 do jogo, a cada quadro: 549 vermelho, 550 verde, 551 amarelo;
   - em cada cabeça do `trafficlight1`, acende só a lâmpada daquela cor. Qual das três alturas é qual cor, o construtor decide olhando a textura do modelo, e escreve;
@@ -234,6 +243,7 @@ Se nenhum dos dois passar, não há farol, e o documento diz por quê (a nota do
   - a quantidade de gotas no GTA III é do código, não dos dados (re3, lembrado). Aqui ela é escolhida a olho com captura e escrita no documento.
 - **Nublado e neblina:** só céu, tom e neblina, sem partícula.
 - **A troca de clima** mistura os dois climas em alguns segundos, como o GTA III, seguindo o clima escolhido no menu (c3).
+  > Correção (11 de dezembro de 2026, re3 `Weather.cpp`, `CWeather::Update`; `.superpowers/sdd/sky-research/trace-findings.md`): no GTA III a troca mistura os dois climas pelos minutos ÷ 60, ou seja, uma hora do jogo, 60 segundos reais (1000 ms por minuto do jogo). Uma troca mais curta no menu é escolha nossa e fica escrita.
 
 ### Etapa 7: sol, lua e nuvens
 

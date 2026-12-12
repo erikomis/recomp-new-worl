@@ -4466,3 +4466,67 @@ ambulância (17/18), o modelo 46 e o modelo 19. Essas linhas ficam pelo código.
 
 **Repetição:** o mesmo roteiro com `cardetail,trace` e `GTA2_HD_TRACE=1` contra nada: 4727 ticks em comum, 0
 diferentes.
+
+## Vista 3D com o céu do GTA III: a luz da cena, a lista de luzes e o semáforo, rastreados (11 de dezembro de 2026)
+
+**O registro.** `GTA2_3D_CHECK=sky` (`gta2_view3d.m`, `sky_trace_log`, chamado em `gta2_view3d_draw_end`) só lê, com
+leituras conferidas (`guest_read`), e não escreve nada no jogo:
+- uma vez por segundo, a luz da cena (`gta2_light_ambient()`, o `[0xE10838]` do d3ddll), o byte da opção de
+  iluminação `[0x595011]`, o ambiente da própria fase (`[[0x6633C8]]`, Q14), a fase e o estilo;
+- a cada quadro, a contagem `[0xE43E38]` e os 8 primeiros registros de `0xE459E0`, cada posição também menos a da
+  câmera de desenho (`[0x5E3CC4]` +0x98..+0xA0);
+- a cada tick, cada barra de semáforo desenhada (tipo 255), com o quadro e o rumo, e a caixa (tipo 170) mais perto a
+  até 1 bloco.
+
+A palavra é inteira (`gta2_view3d_check_word`). Para ligar e desligar a iluminação do jogo, `GTA2_GAME_LIGHTING=0|1`
+(`gta2_main.c`, `gta2_registry_seed`) grava `Screen\lighting` no registro, como a caixa "Lighting" do GTA2 Manager. O
+jogo lê esse valor em `sub_004CB1D0` e, quando ele falta, usa 1. Sem a variável nada muda.
+
+**As rodadas.** Uma sessão do slot, sem som, 1280x720. Cada cidade (wil, ste e bil) roda duas vezes, cerca de 60 s
+de jogo, com a iluminação ligada e desligada. O começo de cada cidade já mostra um cruzamento com semáforo, e o
+jogador anda um pouco para a frente e para trás. A evidência fica local em `work/sky/` e a tabela completa em
+`.superpowers/sdd/sky-research/trace-findings.md`.
+
+**O que se viu:**
+- **Luz da cena com a iluminação ligada** (o padrão do jogo, que todas as rodadas anteriores usaram sem saber): é
+  **0,30** em wil, ste e bil (0,10 no primeiro segundo), igual ao ambiente da fase.
+- **Luz da cena com a iluminação desligada:** fica no 1,00 que o começo da fase põe.
+- **Lista de luzes, iluminação ligada:** 24 a 29 luzes por quadro, em posições do mundo, e não relativas à câmera (as
+  posições ficaram paradas com a câmera andando, 2192 de 2192 pares em wil). Ela se enche sem olhar a luz da cena,
+  porque o enchimento só testa `[0x595011]` (0x00472406).
+- **Lista de luzes, iluminação desligada:** vazia.
+- **Luz do semáforo na lista:** cada semáforo põe lá uma luz na posição da caixa, na cor da barra.
+- **Barra e caixa:** cada barra tem uma caixa só, a 0,094 bloco e com o mesmo rumo, a corrida toda.
+- **Os dois lados do semáforo:** barras viradas para lados opostos mostram sempre o mesmo quadro (wil, 1752 pares, 0
+  diferentes). Barras cruzadas diferem.
+- **O ciclo do semáforo:** 100 ticks verde, 24 amarelo e 402 vermelho, nas três cidades, com a iluminação ligada ou
+  desligada.
+
+**Correções ao "O que se sabe" da especificação** (também anotadas, com data, na própria especificação):
+- **A luz "1,00 em wil, ste e bil" estava errada.** Ela foi lida no começo do quadro (`gta2_view3d_draw_begin`, o
+  `sky_update` de hoje). Nesse momento ainda vale o 1,0 que o HUD devolve a cada quadro (`sub_004C6DA0`, chamado em
+  0x004CA450), porque o desenho do mundo só põe o ambiente da fase depois (`sub_00472110`). Hoje o céu e a neblina do
+  3D ficam em dia claro, enquanto os ladrilhos chegam escurecidos. As tarefas 3 e 4 têm que ler a luz no fim do mundo.
+- **A lista de luzes se enche** sempre que a iluminação está ligada, com qualquer luz, em posições do mundo.
+- **Os 4 números sem nome do `timecyc.dat`** são a cor do borrão de movimento (R, G, B, A), e não água.
+
+**re3** (o código público, só o comportamento, sem copiar código; arquivos `Timecycle.cpp`, `Weather.cpp`,
+`Clouds.cpp`, `Coronas.cpp`, `TrafficLights.cpp`):
+- **Mistura de horas e climas:** confirmada. É bilinear, pelos minutos ÷ 60 e pelo valor de interpolação do clima. A
+  cor da neblina é (céu de cima + 2 × céu de baixo) ÷ 3.
+- **Gradiente na tela:** confirmado. Vai do céu de baixo na linha do horizonte ao de cima, meia tela acima, com uma
+  faixa na cor da neblina no horizonte. Com a câmera olhando quase reto para baixo, o fundo é cinza 50, 50, 50.
+- **"Só à noite":** confirmado, das 19h às 6h59 (hora > 18 ou < 7). `G3S_NIGHT_FROM` = 19 e `G3S_NIGHT_TO` = 7.
+- **Ritmos de pisca:** confirmados. Os piscas 1, 2 e 3 ficam 512, 1024 e 2048 ms acesos e o mesmo tempo apagados,
+  com atraso de 128, 256 e 512 ms por luz do modelo. A tremulação usa o byte aleatório do objeto.
+- **Estrelas:** confirmadas. São 11 `coronastar` em forma de "R" e uma estrela grande, inteiras das 23h às 4h59,
+  entrando às 22h e saindo às 5h.
+- **Troca de clima:** confirmada. Leva uma hora do jogo, ou seja, 60 s reais, e não "alguns segundos".
+- **Duas correções à etapa 4:**
+  - a poça de uma luz `2dfx` vale cor × SprBght × força ÷ 255, e não × LightShd;
+  - a corona `2dfx` usa o tamanho e a cor do `2dfx` sem SprSz e sem SprBght, que só entram na corona do semáforo.
+
+**Não alcançado:** as fases bônus e de multijogador.
+
+**Repetição:** wil com a iluminação ligada e o registro desligado, contra a mesma rodada com `sky`: 1703 ticks em
+comum, 0 diferentes.

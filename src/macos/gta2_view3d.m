@@ -3319,6 +3319,7 @@ static void fire_frame(void) {
 static void ped_log(void);
 static void peds2_log(void);
 static void cardetail_log(void);
+static void sky_trace_log(void);
 
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
@@ -3410,6 +3411,7 @@ void gta2_view3d_draw_end(void) {
     ped_log();                                       /* GTA2_3D_CHECK=peds */
     peds2_log();                                     /* GTA2_3D_CHECK=peds2 */
     cardetail_log();                                 /* GTA2_3D_CHECK=cardetail */
+    sky_trace_log();                                 /* GTA2_3D_CHECK=sky */
     live_report(g_nspr);
     double used = 100.0 * (double)g_used_px / ((double)ATLAS * ATLAS);
     if (used > g_ck_used_max) g_ck_used_max = used;
@@ -4274,6 +4276,133 @@ static void cardetail_log(void) {
                 t16, s->car, model, mask, c[0xA4 - 0x74], c[0x9C - 0x74], cs, as, cnt, (unsigned)(c[0] | c[1] << 8), drv, s->pos[0],
                 s->pos[1], s->heading * 180.0f / 3.14159265f);
         if (have_abs) cd_model_note(style, model, abs, cari);
+    }
+}
+
+/* ---- GTA2_3D_CHECK=sky: the scene light, the light list and the traffic lights, traced (GTA3 sky, Task 1; a diagnostic) ----
+ * docs/superpowers/specs/2026-12-11-gta2-3d-sky-gta3-design.md, "Etapa 0". Off unless GTA2_3D_CHECK holds the word
+ * "sky". Every read is checked (guest_read); nothing is written; static state only.
+ *  - Once a second (hle_ticks_ms): the scene's ambient (gta2_light_ambient: d3ddll's [0xE10838] over 255), the lighting
+ *    option byte [0x595011] (sub_004CB1D0 sets it from the registry's Screen\lighting, 1 when the value is missing),
+ *    the level's own ambient, the Q14 dword [[0x6633C8]] that sub_00472110 hands gbh_SetAmbient while the option is on
+ *    (0x0045A5FA, 0x00472129..0x00472132), the level (level_name) and the style (v3d_style_name).
+ *  - Each frame: the light count [0xE43E38] (gbh_ResetLights, sub_00E01D40, zeroes it; gbh_AddLight, sub_00E01D70,
+ *    adds one) and the first SKY_LIGHTS of the 44-byte records from 0xE459E0 (gta2_lighting.c's layout: +0 the word,
+ *    bits 16-17 the type; +4 intensity, +8 radius, +14..+1C the place, +20..+28 the colour, floats), each place also
+ *    less the render camera's ([0x5E3CC4] +0x98, +0x9C, +0xA0, Q14 blocks): a world place stays put while the camera
+ *    moves, a camera-relative one moves with it.
+ *  - Each world tick (TICK16 changes): each traffic light's lamp bar drawn this frame (a loose object of kind
+ *    V3D_SIGNAL_LAMP_KIND, obj_read), its frame [spr+0x22] (549 red, 550 green, 551 amber), its heading [spr+0] and its
+ *    place [spr+0x14..+0x1C], read again from the sprite (the props' lamp may have moved s->pos), and the housing (kind
+ *    SKY_HOUSING_KIND, 0xAA) drawn nearest it within 1 block (x and y), with that housing's heading and the distance. */
+#define SKY_LIGHTS 8
+#define SKY_HOUSING_KIND 170
+#define SKY_AMBIENT_VA 0x00E10838u
+#define SKY_LIGHT_COUNT_VA 0x00E43E38u
+#define SKY_LIGHT_TABLE_VA 0x00E459E0u
+#define SKY_OPTION_VA 0x00595011u
+#define SKY_LEVEL_AMBIENT_VA 0x006633C8u
+static int sky_trace_on(void) {
+    static int on = -1;
+    if (on < 0) on = check_word("sky");
+    return on;
+}
+/* A sprite's place (blocks), raw heading and frame, read from the sprite itself: 0 ok */
+static int sky_spr_read(uint32_t spr, float pos[3], uint16_t *ang, uint16_t *frame) {
+    int32_t p[3];
+    if (!spr || guest_read(spr + 0x14, p, sizeof p) || guest_read(spr, ang, 2) || guest_read(spr + 0x22, frame, 2)) return -1;
+    for (int i = 0; i < 3; i++) pos[i] = (float)p[i] / 16384.0f;
+    return 0;
+}
+static void sky_trace_log(void) {
+    if (!sky_trace_on()) return;
+    static int said_on;
+    static uint32_t last_sec;
+    static uint32_t last16 = 0xFFFFFFFFu;
+    static uint64_t frame;
+    uint32_t now = hle_ticks_ms(), t16 = TICK16();
+    frame++;
+    if (!said_on)
+        said_on = 1, fprintf(stderr, "[3d] sky: on: a scene line a second (ambient, the lighting option [0x595011], the level's ambient "
+                                     "[[0x6633C8]] Q14), a lights line a frame (count [0xE43E38], the first %d records of 0xE459E0, place "
+                                     "and place less the render camera's), a signal line a tick for each drawn lamp bar (kind %d) and its "
+                                     "housing (kind %d) within 1 block\n", SKY_LIGHTS, V3D_SIGNAL_LAMP_KIND, SKY_HOUSING_KIND);
+    if (!last_sec || now - last_sec >= 1000) {       /* the scene's light, once a second */
+        last_sec = now;
+        char lname[64], opt_s[8], lvl_s[48];
+        uint8_t opt = 0;
+        uint32_t lvl = 0, raw = 0;
+        int32_t q = 0;
+        float d3d = 0;
+        if (!guest_read(SKY_OPTION_VA, &opt, 1)) snprintf(opt_s, sizeof opt_s, "%u", opt); else snprintf(opt_s, sizeof opt_s, "-");
+        if (!guest_read(SKY_LEVEL_AMBIENT_VA, &lvl, 4) && lvl && !guest_read(lvl, &q, 4))
+            snprintf(lvl_s, sizeof lvl_s, "%d (%.3f)", (int)q, (double)q / 16384.0);
+        else snprintf(lvl_s, sizeof lvl_s, "-");
+        int d_ok = !guest_read(SKY_AMBIENT_VA, &raw, 4);
+        memcpy(&d3d, &raw, 4);
+        const char *st = v3d_style_name();
+        fprintf(stderr, "[3d] sky: scene tick %u level %s style %s ambient %.3f (d3ddll %s%.1f of 255) lighting %s level-ambient %s\n", t16,
+                level_name(lname, sizeof lname), st ? st : "unknown", (double)gta2_light_ambient(), d_ok ? "" : "unread ", (double)d3d, opt_s,
+                lvl_s);
+    }
+    {                                                /* the light list, each frame */
+        int32_t n = 0, cq[3] = { 0, 0, 0 };
+        uint32_t rc = 0;
+        int n_ok = !guest_read(SKY_LIGHT_COUNT_VA, &n, 4);
+        int c_ok = !guest_read(RENDER_CAM_VA, &rc, 4) && rc && !guest_read(rc + 0x98, cq, sizeof cq);
+        float cam[3] = { (float)cq[0] / 16384.0f, (float)cq[1] / 16384.0f, (float)cq[2] / 16384.0f };
+        char line[1600];
+        size_t len = (size_t)snprintf(line, sizeof line, "[3d] sky: lights frame %llu tick %u count %s%d cam %s%.3f %.3f %.3f",
+                                      (unsigned long long)frame, t16, n_ok ? "" : "unread ", (int)n, c_ok ? "" : "unread ", (double)cam[0],
+                                      (double)cam[1], (double)cam[2]);
+        int show = n_ok && n > 0 ? (n < SKY_LIGHTS ? (int)n : SKY_LIGHTS) : 0;
+        for (int i = 0; i < show && len < sizeof line; i++) {
+            uint32_t r[11];
+            float f[11];
+            if (guest_read(SKY_LIGHT_TABLE_VA + 44u * (uint32_t)i, r, sizeof r)) {
+                len += (size_t)snprintf(line + len, sizeof line - len, " | %d unread", i);
+                continue;
+            }
+            memcpy(f, r, sizeof f);
+            len += (size_t)snprintf(line + len, sizeof line - len, " | %d w %08X t%u i %.2f r %.2f at %.3f %.3f %.3f rel %.3f %.3f %.3f c %.2f %.2f %.2f",
+                                    i, r[0], (r[0] >> 16) & 3, (double)f[1], (double)f[2], (double)f[5], (double)f[6], (double)f[7],
+                                    (double)(f[5] - cam[0]), (double)(f[6] - cam[1]), (double)(f[7] - cam[2]), (double)f[8], (double)f[9],
+                                    (double)f[10]);
+        }
+        fprintf(stderr, "%s\n", line);
+    }
+    if (t16 == last16) return;                       /* the traffic lights, once a world tick */
+    last16 = t16;
+    uint32_t done[64];
+    int ndone = 0;
+    for (int i = 0; i < g_nspr && ndone < 64; i++) {
+        const v3d_sprite_t *s = &g_spr[i];
+        if (s->kind != K_OBJECT || !s->obj || s->obj_model != V3D_SIGNAL_LAMP_KIND) continue;
+        int dup = 0;
+        for (int k = 0; k < ndone && !dup; k++) dup = done[k] == s->obj;
+        if (dup) continue;
+        done[ndone++] = s->obj;
+        float bp[3];
+        uint16_t ba = 0, bf = 0;
+        if (sky_spr_read(s->va, bp, &ba, &bf)) continue;
+        int best = -1;
+        float bd = 1.0f, hp[3] = { 0, 0, 0 };
+        uint16_t ha = 0, hf = 0;
+        for (int j = 0; j < g_nspr; j++) {
+            const v3d_sprite_t *h = &g_spr[j];
+            float p[3];
+            uint16_t a = 0, f = 0;
+            if (h->kind != K_OBJECT || !h->obj || h->obj_model != SKY_HOUSING_KIND || sky_spr_read(h->va, p, &a, &f)) continue;
+            float d = hypotf(p[0] - bp[0], p[1] - bp[1]);
+            if (d <= bd) bd = d, best = j, memcpy(hp, p, sizeof hp), ha = a, hf = f;
+        }
+        char hs[160];
+        if (best < 0) snprintf(hs, sizeof hs, "housing none within 1 block");
+        else
+            snprintf(hs, sizeof hs, "housing %08X frame %u ang %u (%.1f) at %.3f %.3f %.3f d %.3f", g_spr[best].obj, hf, ha,
+                     (double)(v3d_heading_of_ang16(ha) * 180.0f / 3.14159265f), (double)hp[0], (double)hp[1], (double)hp[2], (double)bd);
+        fprintf(stderr, "[3d] sky: signal tick %u bar %08X frame %u ang %u (%.1f) at %.3f %.3f %.3f %s\n", t16, s->obj, bf, ba,
+                (double)(v3d_heading_of_ang16(ba) * 180.0f / 3.14159265f), (double)bp[0], (double)bp[1], (double)bp[2], hs);
     }
 }
 

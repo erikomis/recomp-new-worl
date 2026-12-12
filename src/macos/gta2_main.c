@@ -274,6 +274,12 @@ static void gta2_registry_seed(void) {
      * DirectSound3D provider (gta_mss.c's, in software) -- positioned,
      * fading with distance -- rather than the thinner stereo fallback. */
     hle_reg_set_dword(0x80000002u, "SOFTWARE\\DMA Design Ltd\\GTA2\\Sound", "do_3d_sound", 1);
+    /* "Lighting", the GTA2 Manager's box: Screen\lighting, which sub_004CB1D0 reads into [0x595011] (missing: 1, the
+     * game's default, and what runs unless asked). GTA2_GAME_LIGHTING=0 or 1 sets it, for a check of the game's own
+     * lighting off and on (the sky trace, GTA2_3D_CHECK=sky). */
+    const char *gl = getenv("GTA2_GAME_LIGHTING");
+    if (gl && (!strcmp(gl, "0") || !strcmp(gl, "1")))
+        hle_reg_set_dword(0x80000002u, "SOFTWARE\\DMA Design Ltd\\GTA2\\Screen", "lighting", (uint32_t)(gl[0] - '0'));
 }
 
 static const win32hle_shim g_gta2_shims[] = {
