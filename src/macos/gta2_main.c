@@ -571,9 +571,8 @@ static int hand_parse(const char *cmd, hand_t *it) {
     else if (sscanf(cmd, "wheel=%d%n", &it->a, &n) == 1 && !cmd[n] && it->a >= -100 && it->a <= 100) it->kind = HAND_WHEEL;
     else if (!strcasecmp(cmd, "controls3d")) it->kind = HAND_CONTROLS3D;
     else if (!strncasecmp(cmd, "camyaw=", 7)) {      /* degrees: 0 north, clockwise */
-        char *end;
-        double deg = strtod(cmd + 7, &end);
-        if (end == cmd + 7 || *end || !isfinite(deg)) return 0;
+        double deg;
+        if (!gta2_controls3d_camyaw_of(cmd, &deg)) return 0;
         it->kind = HAND_CAMYAW;
     }
     else if (!strncasecmp(cmd, "keydown=", 8) || !strncasecmp(cmd, "keyup=", 6)) {

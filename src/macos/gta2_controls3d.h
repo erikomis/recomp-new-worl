@@ -92,6 +92,13 @@ int      c3_moves_default(const c3_bind_t b[12]);  /* 1: bindings 0-3 are the ar
  * debug keys (C and Home) while `debug_keys`, GTA2's do_debug_keys byte
  * (0x5EAD87), is nonzero (C16). */
 unsigned c3_free_keys(const c3_bind_t b[12], int debug_keys);
+/* The camera keys the host took (C3K_* bits, gta2_controls3d_host.c) after something its key hook did not see
+ * (F10's menu closed: screen.c's menu eats the key-ups; focus came back). `phys`: the C3K_* keys held now;
+ * `caps_locked`: Caps Lock's lock (SDL on macOS gives it as the key's down and up); `caps_game`: the game has a
+ * Caps Lock down the hook passed; `may_take`: the camera keys GTA2 leaves free. A taken key now up is let go and
+ * none is added, except Caps Lock, which follows its lock: kept or added while locked (added only when the host
+ * may take it and the game has no down of it), let go when unlocked. */
+unsigned c3_cam_resync(unsigned taken, unsigned phys, int caps_locked, int caps_game, unsigned may_take);
 int      c3_step(int run);                         /* the turn step after `run` ticks held: 20, 40, then 48; 0 for run 0 */
 
 #endif

@@ -68,6 +68,10 @@ static int g_invert;
 static void (*g_rel_saved)(int on);
 static int g_rel_game, g_rel_host;
 static int g_raw_x, g_raw_y, g_raw_ok;
+/* What the key hook cannot see (I1): F10's menu eats every key-up while open,
+ * and focus can go and come back; the host's keyboard state is read again then. */
+static int g_menu_was, g_focus_was;
+static int g_caps_game;                  /* the game has a Caps Lock down the hook passed */
 
 /* The key hook F10's was (gta_menu.c's menu_key). */
 static int (*g_prev_key)(int sdl_scancode, int down);
@@ -117,6 +121,7 @@ static void read_bindings(void) {
         return;
     }
     g_free = c3_free_keys(b, debug != 0);
+    g_menu_was = 1;                               /* the keys read again at the next pump, now that the free ones are known */
     unsigned unbound = c3_free_keys(b, 0);
     char taken[96] = "", left[160] = "";
     for (int k = C3K_Q; k <= C3K_CAPS; k++) {
@@ -161,12 +166,18 @@ static int key_hook(int sdl_scancode, int down) {
     if (k < 0) return 0;
     unsigned bit = 1u << k;
     if (!down) {
-        if (!(g_keys_down & bit)) return 0;
+        if (!(g_keys_down & bit)) {
+            if (k == C3K_CAPS) g_caps_game = 0;
+            return 0;
+        }
         g_keys_down &= ~bit;
         return 1;
     }
     if (g_keys_down & bit) return 1;              /* a repeat */
-    if (!active() || !g_bind_ok || !(g_free & bit & CAM_KEYS)) return 0;
+    if (!active() || !g_bind_ok || !(g_free & bit & CAM_KEYS)) {
+        if (k == C3K_CAPS) g_caps_game = 1;
+        return 0;
+    }
     g_keys_down |= bit;
     if (k == C3K_R) g_centre = 1;
     else if (k == C3K_C || k == C3K_HOME) g_dist = (g_dist + 1) % 3;
@@ -212,12 +223,32 @@ void gta2_controls3d_start(void) {
     log_option();
 }
 
+/* The camera keys as the keyboard holds them now, after the menu closed or
+ * focus came back (outside audit mode: the script's ups reach the hook). */
+static void keys_resync(void) {
+    static const SDL_Scancode sc[C3K_COUNT] = { [C3K_Q] = SDL_SCANCODE_Q, [C3K_E] = SDL_SCANCODE_E, [C3K_R] = SDL_SCANCODE_R,
+                                                [C3K_C] = SDL_SCANCODE_C, [C3K_HOME] = SDL_SCANCODE_HOME };
+    const Uint8 *kb = SDL_GetKeyboardState(NULL);
+    unsigned phys = 0;
+    for (int k = C3K_Q; k <= C3K_HOME; k++) if (kb[sc[k]]) phys |= 1u << k;
+    unsigned was = g_keys_down;
+    g_keys_down = c3_cam_resync(g_keys_down, phys, (SDL_GetModState() & KMOD_CAPS) != 0, g_caps_game,
+                                g_bind_ok ? g_free & CAM_KEYS : 0);
+    if (g_keys_down != was) fprintf(stderr, "[3d] controls: camera keys resynced (%#x to %#x)\n", was, g_keys_down);
+}
+
 void gta2_controls3d_frame(void) {
     int want = gta2_controls3d_wanted();
     if (want != g_want_seen) {
         g_want_seen = want;
         log_option();
         if (want) g_bind_read = 0;               /* read again at the next tick: the controls may have changed while off */
+        g_menu_was = 1, g_focus_was = 0;          /* turned on: the keys read at the first pump the menu is closed */
+    }
+    if (want && !g_audit) {
+        int menu = hle_screen_menu_open(), focus = focused();
+        if (!menu && (g_menu_was || (focus && !g_focus_was))) keys_resync();
+        g_menu_was = menu, g_focus_was = focus;
     }
     int live = want && gta2_view3d_drawn() && !hle_screen_menu_open() && !paused();
     if (live != g_rel_host) g_rel_host = live, rel_send();
@@ -249,15 +280,21 @@ void gta2_controls3d_cam_input(int in_car, v3d_cam_in_t *out) {
     out->set_yaw = g_set_yaw, out->yaw = g_set_yaw_to, g_set_yaw = 0;
 }
 
+void gta2_controls3d_cam_still(void) { g_turn_yaw = g_turn_pitch = 0; }
+
+int gta2_controls3d_camyaw_of(const char *cmd, double *deg) {
+    char *end;
+    if (strncasecmp(cmd, "camyaw=", 7)) return 0;
+    *deg = strtod(cmd + 7, &end);
+    return end != cmd + 7 && !*end && isfinite(*deg);
+}
+
 void gta2_controls3d_host(const char *cmd) {
-    if (!strncasecmp(cmd, "camyaw=", 7)) {
-        char *end;
-        double deg = strtod(cmd + 7, &end);
-        if (end != cmd + 7 && !*end && isfinite(deg)) {
-            g_set_yaw = 1, g_set_yaw_to = (float)(remainder(deg, 360.0) * (double)PI_F / 180.0);
-            fprintf(stderr, "[3d] controls: host-camyaw: the camera to %.1f degrees\n", deg);
-            return;
-        }
+    double deg;
+    if (gta2_controls3d_camyaw_of(cmd, &deg)) {
+        g_set_yaw = 1, g_set_yaw_to = (float)(remainder(deg, 360.0) * (double)PI_F / 180.0);
+        fprintf(stderr, "[3d] controls: host-camyaw: the camera to %.1f degrees\n", deg);
+        return;
     }
     fprintf(stderr, "[3d] controls: no command '%s'\n", cmd);
 }

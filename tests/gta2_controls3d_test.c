@@ -618,10 +618,28 @@ static void test_tether_circle(void) {
     CHECK(worst <= 0.15f, "the camera's distance off by %.3f", worst);
 }
 
+/* The camera keys the host took, after F10's menu closed or focus came back (Task 5, I1): a key let go while the hook
+ * could not see it is let go, none is added but Caps Lock, which follows its lock: kept or added while locked when the
+ * host may take it and the game has no down of it, and let go when unlocked. */
+static void test_cam_resync(void) {
+    const unsigned Q = 1u << C3K_Q, E = 1u << C3K_E, R = 1u << C3K_R, C = 1u << C3K_C, H = 1u << C3K_HOME, CAPS = 1u << C3K_CAPS;
+    const unsigned all = Q | E | R | C | H | CAPS;
+    CHECK(c3_cam_resync(Q | E, E, 0, 0, all) == E, "Q let go in the menu: %#x", c3_cam_resync(Q | E, E, 0, 0, all));
+    CHECK(c3_cam_resync(Q, Q, 0, 0, all) == Q, "Q still held");
+    CHECK(c3_cam_resync(0, Q | E | R | C | H, 0, 0, all) == 0, "a key pressed in the menu is not added");
+    CHECK(c3_cam_resync(Q | CAPS, Q, 0, 0, all) == Q, "Caps unlocked in the menu: let go");
+    CHECK(c3_cam_resync(CAPS, 0, 1, 0, all) == CAPS, "Caps still locked: kept");
+    CHECK(c3_cam_resync(CAPS, CAPS, 0, 0, all) == 0, "Caps follows its lock, not the key's state");
+    CHECK(c3_cam_resync(0, 0, 1, 0, all) == CAPS, "Caps locked in the menu: added");
+    CHECK(c3_cam_resync(0, 0, 1, 1, all) == 0, "Caps locked while the game had its down: the game's");
+    CHECK(c3_cam_resync(0, 0, 1, 0, all & ~CAPS) == 0, "Caps bound in GTA2: never added");
+    CHECK(c3_cam_resync(CAPS, 0, 1, 1, all & ~CAPS) == CAPS, "Caps taken before stays the host's while locked");
+}
+
 int main(void) {
     test_step(); test_intent(); test_reach_every_heading(); test_half_turn_one_side(); test_walk_rule();
     test_intent_zero_releases(); test_release_on_every_change(); test_hand_keys_back(); test_no_double_key();
-    test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_wrap_band(); test_acting_shape(); test_tether_circle();
+    test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_wrap_band(); test_acting_shape(); test_tether_circle(); test_cam_resync();
     if (fails) { printf("gta2_controls3d: %d failures\n", fails); return 1; }
     printf("gta2_controls3d: all passed\n");
     return 0;

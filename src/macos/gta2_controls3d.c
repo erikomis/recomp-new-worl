@@ -180,3 +180,10 @@ unsigned c3_free_keys(const c3_bind_t b[12], int debug_keys) {
     }
     return free_;
 }
+
+unsigned c3_cam_resync(unsigned taken, unsigned phys, int caps_locked, int caps_game, unsigned may_take) {
+    const unsigned caps = 1u << C3K_CAPS;
+    unsigned out = taken & phys & ~caps;
+    if (caps_locked && ((taken & caps) || (!caps_game && (may_take & caps)))) out |= caps;
+    return out;
+}

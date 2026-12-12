@@ -35,6 +35,13 @@ void gta2_controls3d_cam_input(int in_car, v3d_cam_in_t *out);
  * puts the on-foot camera at DEG (degrees: 0 north, clockwise) at the next
  * cam_input. */
 void gta2_controls3d_host(const char *cmd);
+/* 1 and the degrees when cmd is "camyaw=" and a finite number (any thread:
+ * it reads no state). */
+int gta2_controls3d_camyaw_of(const char *cmd, double *deg);
+/* The 3D view's camera stands this frame (the game time stands): the mouse's
+ * and the stick's turn so far is dropped; host-camyaw and a centre press wait
+ * for the next cam_input. */
+void gta2_controls3d_cam_still(void);
 /* 1: the option is "GTA III". */
 int gta2_controls3d_wanted(void);
 
