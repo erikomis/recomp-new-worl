@@ -1755,7 +1755,8 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
                 continue;                            /* a burning thing's flame (code object 0xC5) and a bullet are the effects' */
             v3d_obj_t o = { s->obj, s->obj_model, { s->pos[0], s->pos[1], s->pos[2] }, s->heading, g_fade[i],
                             { (s->part[2] - s->part[0]) * (float)s->atlas_rect[2] / V3D_PX_PER_BLOCK,   /* the card as */
-                              (s->part[3] - s->part[1]) * (float)s->atlas_rect[3] / V3D_PX_PER_BLOCK } };   /* spr_geom draws it */
+                              (s->part[3] - s->part[1]) * (float)s->atlas_rect[3] / V3D_PX_PER_BLOCK },   /* spr_geom draws it */
+                            { g_shade0[i][0], g_shade0[i][1], g_shade0[i][2] } };   /* ...and its light */
             int r = gta2_view3d_props_object(e, &o);
             s->decal = r == 2;                       /* the card stays, laid flat (spr_geom) */
             if (r != 2) model[i] = (uint8_t)r;
@@ -1772,8 +1773,6 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         }
     }
     if (shadows) gta2_view3d_shadow_flush(e);
-    gta2_view3d_props_draw_trans(e, u, sizeof *u);   /* the props' leaves after the blob shadows: a shadow behind a crown
-                                                        does not darken it */
     if (fx)
         for (int i = 0; i < g_nspr; i++)
             if (!model[i] && (g_spr[i].fx_rel >= 0 || g_spr[i].flame || g_spr[i].bullet))
@@ -1825,6 +1824,11 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         [e setRenderPipelineState:sp];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)nsolid vertexCount:(NSUInteger)nshadow];
     }
+    /* the props' leaves (they write no depth): after the blob shadows, so that a shadow behind a crown does not darken
+     * it, and after the cards' solid pass, so that a card behind a crown does not show through it (the final review's
+     * Minor 2); the blended cards, far first, after them. Nothing when there are none ("3D objects" on tiles). */
+    gta2_view3d_props_draw_trans(e, u, sizeof *u);
+    spr_bind(e, vb, u), [e setDepthStencilState:g_ds_test];
     for (int k = 0; k < nb; k++) {
         id<MTLRenderPipelineState> bp = spr_blend_pp(g_spr[far[k].i].blend);
         if (!bp) continue;
@@ -1834,6 +1838,7 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)start[k] vertexCount:(NSUInteger)(start[k + 1] - start[k])];
     }
 cars_end:
+    gta2_view3d_props_draw_trans(e, u, sizeof *u);   /* no sprite vertices: the leaves now (a second call does nothing) */
     if (peds) gta2_view3d_peds_end();
     if (fx) gta2_view3d_fx_end(e);                    /* the nearest effects, after every blended sprite */
     if (cars) gta2_view3d_cars_end(e);                /* the nearest see-through car parts, likewise */

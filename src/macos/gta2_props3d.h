@@ -82,6 +82,8 @@ typedef struct {
     g3o_vertex_t *verts;
     uint16_t *idx;                  /* triangle list */
     g3c_sub_t *subs;
+    int prelit;                     /* 0: every vertex's prelight is black (g3o_atomic_prelit): the converter's fill for a
+                                     * geometry with no prelight on the disc (the weapons, the mine) */
 } g3o_atomic_t;
 
 typedef struct {
@@ -214,6 +216,8 @@ typedef struct {
     int decal;                      /* no model: the GTA2 card is laid flat on the ground (the caller draws it) */
     float scale;                    /* the model's size over GTA III's own (g3o_spin_scale for a pickup); 1 from
                                      * g3o_object_pose, and 0 is taken as 1 */
+    int unlit;                      /* its atomic has no prelight (g3o_atomic_t.prelit 0): g3o_object_lit lights it as
+                                     * GTA2 lit the card it replaces */
 } g3o_pose_t;
 
 /* 1 with *out set; 0 when the table has no rule for gta2model, or its model
@@ -247,6 +251,20 @@ void g3o_object_matrix(const g3o_pose_t *p, const float pos[3], float heading, f
  * positive. */
 float g3o_spin_scale(const g3o_model_t *md, float w, float h);
 
+/* A pickup's steady size (the final review's I1): GTA2's pickups are 8-frame spins in the image's plane (the weapon
+ * upright, diagonal, across, diagonal again), so the longer side of the card swings 20-30% from frame to frame (a
+ * pistol about 55 px against 45, a rocket launcher 130 against 95), and a model scaled to each frame's card would
+ * grow and shrink several times a turn. g3o_spin_side gives instead the largest longer side seen for the kind since
+ * the sizes were cleared (a new level), this frame's included: steady once a pickup of that kind has turned once.
+ * Pass it as both w and h of g3o_spin_scale. A kind outside 0..G3O_KINDS-1 is kept nowhere (this frame's longer side);
+ * w or h not positive leaves the kind's size as it is (0 when none: g3o_spin_scale's 1). */
+#define G3O_KINDS 512
+typedef struct {
+    float side[G3O_KINDS];          /* blocks; 0 none seen */
+} g3o_spin_sizes_t;
+void g3o_spin_sizes_clear(g3o_spin_sizes_t *s);
+float g3o_spin_side(g3o_spin_sizes_t *s, int kind, float w, float h);
+
 /* A loose object's foot (Task 10 fix round 1, found in the cone captures): GTA2's z, raised to the ground under
  * (x, y) where that is higher (v3d_ground_z near z: a ramp's surface up to half a block over it). GTA2 keeps an
  * object's z flat across a ramp: ste's knocked cone slides onto the bridge's ramp at (50.3, 146.7) still at 2.000
@@ -256,17 +274,25 @@ float g3o_spin_scale(const g3o_model_t *md, float w, float h);
 float g3o_object_floor(const v3d_dmap_t *map, const float pos[3]);
 
 /* A loose object's light, as the props shader takes it (rgb = texel x (prelight + ambient) x the lid's shade, the
- * cars' rule without the sun). A pickup has instead a fixed light of its own, G3O_PICKUP_LIGHT, with no prelight and
- * no lid in it (the owner's "lit": GTA III lights its pickups itself, and the weapons and the mine carry no prelight
- * on the disc, so the cars' rule leaves them at 0.55 of the lid's light, near black); every other object keeps the
- * rule. g3o_lit_value is what the shader computes for one channel. */
+ * cars' rule without the sun). Two have a fixed light of their own in place of the prelight and the lid's shade
+ * (self, times rgb):
+ *  - a pickup: G3O_PICKUP_LIGHT, white (the owner's "lit": GTA III lights its pickups itself, and the weapons carry no
+ *    prelight on the disc, so the cars' rule leaves them at 0.55 of the lid's light, near black);
+ *  - any other object whose atomic has no prelight (p->unlit: the car mine, kind 10): the light GTA2 gives the card
+ *    it replaces (card: the sprite's shade before its fade, rgb 0..1), so that it is as bright as GTA2 draws it, at
+ *    night too. The final review's I2: the cars' rule would light the converter's black fill, not a light the disc
+ *    has. With no card (NULL, or a channel not finite) such an object keeps the rule.
+ * Every other object keeps the rule. g3o_lit_value is what the shader computes for channel k (0..2). */
 #define G3O_PICKUP_LIGHT 1.0f
 typedef struct {
-    float ambient;                  /* added to the prelight (0 for a pickup) */
+    float ambient;                  /* added to the prelight (0 with a fixed light) */
     float self;                     /* > 0: the fixed light, in place of the prelight and the lid's shade */
+    float rgb[3];                   /* the fixed light's colour (the material's colour times it); 1 1 1 otherwise */
 } g3o_lit_t;
-g3o_lit_t g3o_object_lit(const g3o_pose_t *p, float ambient);
-float g3o_lit_value(g3o_lit_t l, float prelight, float shade);
+g3o_lit_t g3o_object_lit(const g3o_pose_t *p, float ambient, const float card[3]);
+float g3o_lit_value(g3o_lit_t l, int k, float prelight, float shade);
+/* 0 when every vertex's prelight rgb is 0 (or a has no vertex), else 1. */
+int g3o_atomic_prelit(const g3o_atomic_t *a);
 #define G3O_SPIN_BOB 0.05f
 void g3o_spin(double t, float *yaw, float *lift);
 

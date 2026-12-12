@@ -144,6 +144,7 @@ static int load_atomic(g3o_atomic_t *a, rd_t *r, uint32_t ntex, char *why, size_
             return -1;
         }
     }
+    a->prelit = g3o_atomic_prelit(a);
     if (take(r, (uint64_t)a->nidx * 2, &p, why, wn)) return -1;
     a->idx = calloc(a->nidx ? a->nidx : 1, sizeof *a->idx);
     if (!a->idx) { fail(why, wn, "%s: out of memory", r->name); return -1; }
@@ -678,6 +679,7 @@ int g3o_object_pose(const g3o_table_t *t, const g3o_cache_t *c, int gta2model, f
     default:
         break;
     }
+    out->unlit = out->atomic >= 0 && out->atomic < (int)m->natomics && !m->atomics[out->atomic].prelit;
     return 1;
 }
 
@@ -903,7 +905,6 @@ static const g3o_model_t *pick_model(const g3o_tile_rule_t *r, const g3o_cache_t
     return g3o_model(c, r->models[cell_hash(x, y, z) % (unsigned)r->nmodels]);
 }
 
-/* The lamp's fit. R_OK with the instance's matrix and the foot, else the reason. */
 /* The lamp's fit. R_OK with the instance's matrix, else the reason.
  *  - The light reference is the mean of ALL the model's lights; the lamp point A is the mean of the group's at points.
  *  - The model's base Q is A minus the model's turned arm (the light reference's offset from the origin). The foot
@@ -1540,15 +1541,41 @@ float g3o_spin_scale(const g3o_model_t *md, float w, float h)
     return img / side;
 }
 
-g3o_lit_t g3o_object_lit(const g3o_pose_t *p, float ambient)
+void g3o_spin_sizes_clear(g3o_spin_sizes_t *s)
 {
-    if (p && p->spin) return (g3o_lit_t){ 0.0f, G3O_PICKUP_LIGHT };
-    return (g3o_lit_t){ ambient, 0.0f };
+    if (s) memset(s, 0, sizeof *s);
 }
 
-float g3o_lit_value(g3o_lit_t l, float prelight, float shade)
+float g3o_spin_side(g3o_spin_sizes_t *s, int kind, float w, float h)
 {
-    return l.self > 0 ? l.self : (prelight + l.ambient) * shade;
+    float img = fmaxf(w, h);
+    int ok = w > 0 && h > 0 && isfinite(img);
+    if (!s || kind < 0 || kind >= G3O_KINDS) return img;
+    if (ok && img > s->side[kind]) s->side[kind] = img;
+    return s->side[kind];
+}
+
+int g3o_atomic_prelit(const g3o_atomic_t *a)
+{
+    if (!a || !a->verts) return 0;
+    for (uint32_t i = 0; i < a->nverts; i++)
+        if (a->verts[i].prelight[0] | a->verts[i].prelight[1] | a->verts[i].prelight[2]) return 1;
+    return 0;
+}
+
+g3o_lit_t g3o_object_lit(const g3o_pose_t *p, float ambient, const float card[3])
+{
+    g3o_lit_t l = { ambient, 0.0f, { 1, 1, 1 } };
+    if (p && p->spin) return (g3o_lit_t){ 0.0f, G3O_PICKUP_LIGHT, { 1, 1, 1 } };
+    if (!p || !p->unlit || !card || !isfinite(card[0]) || !isfinite(card[1]) || !isfinite(card[2])) return l;
+    l.ambient = 0.0f, l.self = 1.0f;                    /* the card's light, as the sprite shader gives it: texel x shade */
+    for (int k = 0; k < 3; k++) l.rgb[k] = fminf(fmaxf(card[k], 0.0f), 1.0f);
+    return l;
+}
+
+float g3o_lit_value(g3o_lit_t l, int k, float prelight, float shade)
+{
+    return l.self > 0 ? l.self * l.rgb[k] : (prelight + l.ambient) * shade;
 }
 
 int g3o_signal_hang(const g3o_model_t *md, int atomic, const float pos[3], float heading, float m[12], float head[3])

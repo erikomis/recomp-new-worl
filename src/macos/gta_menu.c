@@ -144,8 +144,8 @@ static hle_menu_item_t g_fx3dm[2];
 static int g_peds3d = 1;
 static char g_peds3d_dir[PATH_MAX];
 static hle_menu_item_t g_peds3dm[2];
-/* GTA2 in 3D: the street props (the lamps) drawn with the user's GTA III models (gta2_view3d_props.m) or as the map's
- * tiles; the change makes the map's meshes again. The models' folder (the props converter's output), gta3-props/ beside
+/* GTA2 in 3D: the street props (the lamps, the trees, the loose objects) drawn with the user's GTA III models
+ * (gta2_view3d_props.m) or as the map's tiles and GTA2's cards; the change makes the map's meshes again. The models' folder (the props converter's output), gta3-props/ beside
  * the ini unless the ini says. */
 static int g_props3d = 1;
 static char g_props3d_dir[PATH_MAX];
@@ -559,7 +559,7 @@ static void menu_open(void) {
         g_main[n].sub = g_peds3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
         g_props3dm[0].label = "GTA III models", g_props3dm[0].id = ID_PROPS3D, g_props3dm[0].checked = g_props3d;
         g_props3dm[1].label = "Tiles", g_props3dm[1].id = ID_PROPS3D + 1, g_props3dm[1].checked = !g_props3d;
-        g_main[n].label = "3D objects"; g_main[n].hint = "with the 3D view";   /* the street lamps from your own GTA III disc, converted */
+        g_main[n].label = "3D objects"; g_main[n].hint = "with the 3D view";   /* the street lamps, trees and loose objects from your own GTA III disc, converted */
         g_main[n].sub = g_props3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
         g_marks3dm[0].label = "GTA III models", g_marks3dm[0].id = ID_MARKS3D, g_marks3dm[0].checked = g_marks3d;
         g_marks3dm[1].label = "Simple", g_marks3dm[1].id = ID_MARKS3D + 1, g_marks3dm[1].checked = !g_marks3d;

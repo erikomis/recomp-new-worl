@@ -251,11 +251,12 @@ object 293 - decal
 # ---- collectables and floor items (stage 3, Task 9b: the spec's "Coletáveis e chão") ---------------------------
 
 # The pickups turn about their vertical and bob by the screen clock (spin: a turn and a bob every 2.048 s, the bob
-# 0.05 block), as GTA III's do, scaled so that the model's longer side across is as long as the longer side of
-# GTA2's image it replaces (as drawn, its opaque part: the owner's "maior"), and lit by a fixed light of their own
-# (G3O_PICKUP_LIGHT) in place of the prelight and the lid's, so that a model with none (the weapons, the mines
-# pickup) is not near black (the owner's "claro"; the mine a car drops, 10, is not a pickup and keeps the props'
-# rule). GTA2's collectables are code objects 200-244 (8-frame spins,
+# 0.05 block), as GTA III's do, scaled so that the model's longer side across is as long as the longest side of
+# GTA2's image for the kind seen this level (as drawn, its opaque part: the owner's "maior"; the largest, steady
+# through GTA2's spin frames), and lit by a fixed light of their own (G3O_PICKUP_LIGHT) in place of the prelight and
+# the lid's, so that a model with none (the weapons, the mines pickup) is not near black (the owner's "claro"; the
+# mine a car drops, 10, is not a pickup: with no prelight either, it takes its card's own light). GTA2's
+# collectables are code objects 200-244 (8-frame spins,
 # the frames looked at: weapons 18-105, vehicle weapons 106-141, power-up discs 151-254); 211-214, 219-227 and
 # 241-244 are placeholder letters (L-O, E-M, N-Q) no level places: no line.
 
@@ -309,7 +310,7 @@ object 286 killfrenzy spin
 object 175 briefcase spin
 
 # Mines (10: a blue disc with a cross, dropped by a car's mines; it lies on the road, it does not spin): GTA III's
-# mine (generic.ide 1324). Oil (8, the slick spreading; 9, the slick): GTA III has no oil slick; GTA2's own picture,
+# mine (generic.ide 1324), with no prelight on the disc, so lit as GTA2 lights its card. Oil (8, the slick spreading; 9, the slick): GTA III has no oil slick; GTA2's own picture,
 # seen from above, is the slick: a decal.
 object 10 mine whole
 object 8 - decal

@@ -1535,17 +1535,98 @@ static void test_pickup_light(void)
     g3o_lit_t l;
     memset(&p, 0, sizeof p);
     p.spin = 1;
-    l = g3o_object_lit(&p, 0.55f);
+    l = g3o_object_lit(&p, 0.55f, NULL);
     CHECK(l.self == G3O_PICKUP_LIGHT && l.ambient == 0);
-    CHECK(NEAR(g3o_lit_value(l, 0.0f, 0.2f), G3O_PICKUP_LIGHT) && NEAR(g3o_lit_value(l, 0.8f, 1.0f), G3O_PICKUP_LIGHT));
+    CHECK(NEAR(g3o_lit_value(l, 0, 0.0f, 0.2f), G3O_PICKUP_LIGHT) && NEAR(g3o_lit_value(l, 2, 0.8f, 1.0f), G3O_PICKUP_LIGHT));
     CHECK(G3O_PICKUP_LIGHT > 0.55f);                     /* brighter than a model with no prelight under a full lid */
     p.spin = 0;                                          /* not a pickup: unchanged */
-    l = g3o_object_lit(&p, 0.55f);
+    l = g3o_object_lit(&p, 0.55f, NULL);
     CHECK(l.self == 0 && l.ambient == 0.55f);
-    CHECK(NEAR(g3o_lit_value(l, 0.3f, 0.5f), (0.3f + 0.55f) * 0.5f) && NEAR(g3o_lit_value(l, 0.0f, 0.2f), 0.55f * 0.2f));
+    CHECK(NEAR(g3o_lit_value(l, 0, 0.3f, 0.5f), (0.3f + 0.55f) * 0.5f) && NEAR(g3o_lit_value(l, 1, 0.0f, 0.2f), 0.55f * 0.2f));
     p.signal = 1;
-    CHECK(g3o_object_lit(&p, 0.55f).self == 0);
-    CHECK(g3o_object_lit(NULL, 0.55f).self == 0 && g3o_object_lit(NULL, 0.55f).ambient == 0.55f);
+    CHECK(g3o_object_lit(&p, 0.55f, NULL).self == 0);
+    CHECK(g3o_object_lit(NULL, 0.55f, NULL).self == 0 && g3o_object_lit(NULL, 0.55f, NULL).ambient == 0.55f);
+}
+
+/* The final review's I1: a pickup's card is one of 8 frames of a spin in its plane, so its longer side swings between
+ * the upright/across frames and the diagonal ones. The scale its model takes is steady once the kind has turned once:
+ * the largest card seen for the kind, whatever frame it was first seen at. */
+static void test_spin_steady(void)
+{
+    g3o_model_t md = box_model();                        /* the footprint's longer side 5 units */
+    static g3o_spin_sizes_t sz;
+    /* a 55 x 14 px pistol (GTA2's frames, 64 px a block) turned 0, 45, 90, ... 315 degrees: its card's bounding box */
+    float w[8], h[8], first = 0, k;
+    for (int f = 0; f < 8; f++) {
+        float a = (float)f * PI_F / 4, c = fabsf(cosf(a)), s2 = fabsf(sinf(a));
+        w[f] = (55 * c + 14 * s2) / 64.0f, h[f] = (55 * s2 + 14 * c) / 64.0f;
+    }
+    CHECK(fmaxf(w[1], h[1]) < 0.9f * fmaxf(w[0], h[0]));  /* the swing the review measured: the diagonal frame ~11% less */
+    g3o_spin_sizes_clear(&sz);
+    for (int t = 0; t < 24; t++) {                       /* three turns, starting at a diagonal frame */
+        int f = (t + 1) % 8;
+        float side = g3o_spin_side(&sz, 200, w[f], h[f]);
+        k = g3o_spin_scale(&md, side, side);
+        if (t == 8) first = k;
+        if (t >= 8) CHECK(k == first);                   /* steady from the second turn on (already from the first upright frame) */
+    }
+    CHECK(NEAR(first, (55.0f / 64.0f) / (5.0f * S)));      /* the largest card: the upright frame's 55 px */
+    CHECK(NEAR(g3o_spin_side(&sz, 200, w[1], h[1]), 55.0f / 64.0f));   /* a diagonal frame keeps it */
+    CHECK(NEAR(g3o_spin_side(&sz, 201, w[1], h[1]), fmaxf(w[1], h[1])));   /* another kind: its own */
+    CHECK(NEAR(g3o_spin_side(&sz, 200, 0, 0.5f), 55.0f / 64.0f));   /* no card this frame: the kind's size as it is */
+    CHECK(g3o_spin_side(&sz, 202, -1, 0.5f) == 0);       /* none, and none seen */
+    CHECK(NEAR(g3o_spin_side(&sz, G3O_KINDS, 0.3f, 0.2f), 0.3f) && NEAR(g3o_spin_side(&sz, -1, 0.3f, 0.2f), 0.3f));
+    CHECK(NEAR(g3o_spin_side(&sz, G3O_KINDS, 0.1f, 0.1f), 0.1f));   /* outside the kinds: kept nowhere */
+    g3o_spin_sizes_clear(&sz);                           /* a new level: grown again from the frame seen */
+    CHECK(NEAR(g3o_spin_side(&sz, 200, w[1], h[1]), fmaxf(w[1], h[1])));
+    CHECK(g3o_spin_side(NULL, 200, 0.3f, 0.2f) == 0.3f);  /* no sizes: this frame's */
+}
+
+/* The final review's I2: an object whose atomic has no prelight (the converter's black fill: the car mine, kind 10)
+ * is lit as GTA2 lit the card it replaces (the sprite's shade), not by the cars' rule on a black prelight; one with a
+ * prelight keeps the rule, a pickup its own light. */
+static void test_unlit_object(void)
+{
+    g3o_vertex_t v[3];
+    g3o_atomic_t a;
+    g3o_model_t md = box_model();
+    g3o_cache_t c;
+    g3o_pose_t p;
+    g3o_lit_t l;
+    const float card[3] = { 0.40f, 0.45f, 0.50f };
+    memset(v, 0, sizeof v), memset(&a, 0, sizeof a);
+    for (int i = 0; i < 3; i++) v[i].prelight[3] = 255; /* the converter's fill: 0 0 0 255 */
+    a.verts = v, a.nverts = 3;
+    CHECK(g3o_atomic_prelit(&a) == 0);
+    v[2].prelight[1] = 1;                                /* one channel of one vertex lit: a prelight */
+    CHECK(g3o_atomic_prelit(&a) == 1);
+    a.nverts = 0;
+    CHECK(g3o_atomic_prelit(&a) == 0 && g3o_atomic_prelit(NULL) == 0);
+    for (uint32_t m = 0; m < cache.nmodels; m++)         /* the fixture's models all carry a prelight, read so */
+        for (uint32_t k = 0; k < cache.models[m].natomics; k++) CHECK(cache.models[m].atomics[k].prelit == 1);
+    /* the pose says so: a cache whose testcone has no prelight */
+    strcpy(md.name, "testcone");
+    md.natomics = 1, md.whole = 0, md.atomics[0].prelit = 0;
+    memset(&c, 0, sizeof c);
+    c.nmodels = 1, c.models = &md;
+    CHECK(g3o_object_pose(&table, &c, 3, 0.0f, &p) == 1 && p.unlit == 1);
+    CHECK(g3o_object_pose(&table, &cache, 3, 0.0f, &p) == 1 && p.unlit == 0);
+    /* lit by the card: the fixed light 1 times the card's colour, no ambient, no lid */
+    memset(&p, 0, sizeof p);
+    p.unlit = 1;
+    l = g3o_object_lit(&p, 0.55f, card);
+    CHECK(l.self == 1.0f && l.ambient == 0);
+    for (int k = 0; k < 3; k++) CHECK(NEAR(g3o_lit_value(l, k, 0.0f, 0.2f), card[k]) && NEAR(g3o_lit_value(l, k, 0.0f, 1.0f), card[k]));
+    CHECK(g3o_object_lit(&p, 0.55f, NULL).self == 0 && g3o_object_lit(&p, 0.55f, NULL).ambient == 0.55f);   /* no card */
+    CHECK(g3o_object_lit(&p, 0.55f, (float[]){ NAN, 0.5f, 0.5f }).self == 0);
+    l = g3o_object_lit(&p, 0.55f, (float[]){ 1.5f, -0.5f, 0.5f });   /* clamped to 0..1 */
+    CHECK(NEAR(l.rgb[0], 1.0f) && NEAR(l.rgb[1], 0.0f) && NEAR(l.rgb[2], 0.5f));
+    p.spin = 1;                                          /* a pickup with no prelight: its own light, white */
+    l = g3o_object_lit(&p, 0.55f, card);
+    CHECK(l.self == G3O_PICKUP_LIGHT && NEAR(l.rgb[0], 1) && NEAR(l.rgb[1], 1) && NEAR(l.rgb[2], 1));
+    p.spin = 0, p.unlit = 0;                             /* a prelight: the rule, the card unused */
+    l = g3o_object_lit(&p, 0.55f, card);
+    CHECK(l.self == 0 && l.ambient == 0.55f && NEAR(g3o_lit_value(l, 0, 0.3f, 0.5f), (0.3f + 0.55f) * 0.5f));
 }
 
 /* The owner's "3D pendurado": past the reach, the heads hang at GTA2's housing itself, turned as the fit turns them
@@ -1841,6 +1922,8 @@ int main(int argc, char **argv)
     test_signal_lamp();
     test_spin_scale();
     test_pickup_light();
+    test_spin_steady();
+    test_unlit_object();
     test_signal_hang();
     test_head_tris();
     test_object_floor();

@@ -129,6 +129,7 @@ static id<MTLSamplerState> g_smp;
 static id<MTLTexture> g_white;
 static int g_gpu;                                    /* 1 made, -1 could not be */
 static uint32_t g_map_gen = 1;                       /* the placements made (a map anew or changed): the traffic lights' fits follow */
+static g3o_spin_sizes_t g_spin_sz;                   /* each pickup kind's largest card this level (g3o_spin_side): its size */
 
 /* GTA2_3D_CHECK=props: the 5 s line's counts. */
 static uint32_t g_rep_t0;
@@ -168,7 +169,8 @@ static void cache_close(void) {
     g_open = 0, g_placed = 0, g_ngroups = 0;
 }
 
-/* The models the table names that the cache lacks, said once at the open (their tiles stay: `nomodel`). An index.txt cut
+/* The models the table names that the cache lacks, said once at the open (a lamp's or tree's tiles stay, `nomodel`; a
+ * loose object's card stays). An index.txt cut
  * at a line's end reads as a shorter cache, so this is where a cut cache shows. */
 static void say_missing(void) {
     char list[400];
@@ -186,7 +188,8 @@ static void say_missing(void) {
             else if (at >= 3 && at + 5 < sizeof list && strcmp(list + at - 3, "...")) at += (size_t)snprintf(list + at, sizeof list - at, ", ...");
         }
     }
-    if (n) fprintf(stderr, "[3d] props: the table names %u model%s the cache lacks: %s; their tiles stay\n", n, n == 1 ? "" : "s", list);
+    if (n) fprintf(stderr, "[3d] props: the table names %u model%s the cache lacks: %s; their tiles and cards stay "
+                   "(a cache older than the table: convert again)\n", n, n == 1 ? "" : "s", list);
 }
 
 static void cache_open(void) {
@@ -448,6 +451,7 @@ static int place(const v3d_dmap_t *m, int anew, uint8_t dirty[V3D_NCHUNK]) {
     const char *st = v3d_style_name();
     double t0 = now_s();
     g_map_gen++;                                     /* the traffic lights' fits are made again */
+    if (anew == 2 || first) g3o_spin_sizes_clear(&g_spin_sz);   /* a new level (its own sprites): the pickups' sizes anew */
     g3o_place_map(&g_p, m, &g_t, st, &g_c);
     double ms = (now_s() - t0) * 1000.0;
     if (instances_make(dev, m) != 0) {
@@ -701,8 +705,9 @@ static int signal_fit(const v3d_obj_t *o, const g3o_pose_t *p, float m[12], floa
 }
 
 /* One model's atomic at matrix m: the solid materials, then the see-through ones blended; with heads, a signal's heads
- * alone (head_make). lit: the object's light (g3o_object_lit: a pickup's own, G3O_PICKUP_LIGHT, goes to the shader as
- * the instance's misc.y, in place of the prelight and the lid). 0 if its buffers cannot be. */
+ * alone (head_make). lit: the object's light (g3o_object_lit: a fixed light, a pickup's G3O_PICKUP_LIGHT or the card's
+ * for a model with no prelight, goes to the shader as the instance's misc.y, in place of the prelight and the lid, its
+ * colour lit.rgb times the material's). 0 if its buffers cannot be. */
 static int object_draw(id<MTLRenderCommandEncoder> e, const g3o_model_t *md, int ai, const float m[12], int light, float fade,
                        g3o_lit_t lit, int heads) {
     id<MTLDevice> dev = e.device;
@@ -730,7 +735,8 @@ static int object_draw(id<MTLRenderCommandEncoder> e, const g3o_model_t *md, int
             uint32_t cnt = heads ? gm->hcount[ai][s] : sb->count, at = heads ? gm->hfirst[ai][s] : sb->first;
             if (gm->trans[ai][s] != trans || !cnt) continue;
             id<MTLTexture> t = sb->tex != G3C_NO_TEXTURE ? texture(dev, sb->tex) : nil;
-            od_t d = { { sb->rgba[0] / 255.0f, sb->rgba[1] / 255.0f, sb->rgba[2] / 255.0f, sb->rgba[3] / 255.0f },
+            od_t d = { { sb->rgba[0] / 255.0f * lit.rgb[0], sb->rgba[1] / 255.0f * lit.rgb[1], sb->rgba[2] / 255.0f * lit.rgb[2],
+                         sb->rgba[3] / 255.0f },
                        { lit.ambient, t ? 1.0f : 0.0f, trans ? 1.0f : 0.0f, fade } };
             [e setFragmentBytes:&d length:sizeof d atIndex:1];
             [e setFragmentTexture:t ? t : g_white atIndex:0];
@@ -768,10 +774,11 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) 
             light = floor_light(g_omap, m[3], m[7], m[11] + m[10] * p.model->bbox_min[2]);
         }
     } else if (p.spin) {                             /* turned and lifted by the screen clock alone (not the sprite's heading), */
-        float at[3] = { o->pos[0], o->pos[1], g3o_object_floor(g_omap, o->pos) };   /* scaled to its card ("maior") */
-        g3o_spin(g_spin_t, &p.yaw, &lift);
+        float at[3] = { o->pos[0], o->pos[1], g3o_object_floor(g_omap, o->pos) };   /* scaled to its card ("maior"), */
+        float side = g3o_spin_side(&g_spin_sz, o->model, o->size[0], o->size[1]);   /* its kind's largest: steady through */
+        g3o_spin(g_spin_t, &p.yaw, &lift);                                         /* GTA2's spin frames */
         at[2] += lift;
-        p.scale = g3o_spin_scale(p.model, o->size[0], o->size[1]);
+        p.scale = g3o_spin_scale(p.model, side, side);
         g3o_object_matrix(&p, at, 0.0f, m);
         light = floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2]);
     } else {                                         /* on a ramp's surface where GTA2 keeps the z under it */
@@ -779,7 +786,7 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) 
         g3o_object_matrix(&p, at, o->heading, m);
         light = floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2]);
     }
-    if (!object_draw(e, p.model, p.atomic, m, light, fade, g3o_object_lit(&p, AMBIENT), hung)) {
+    if (!object_draw(e, p.model, p.atomic, m, light, fade, g3o_object_lit(&p, AMBIENT, o->shade), hung)) {
         if (hung) g_o_refused[rc]++;                 /* no heads to hang (head_make): the reach refusal stands */
         goto card;
     }
