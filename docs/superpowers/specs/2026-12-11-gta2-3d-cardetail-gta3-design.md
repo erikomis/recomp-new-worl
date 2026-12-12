@@ -27,7 +27,7 @@ Até hoje se achava que o estado das luzes não podia ser lido. O comentário em
 
   **Correção de 11 de dezembro de 2026 (rodada de rastreio da Task 1;** `.superpowers/sdd/cardetail-research/trace-findings.md`**).** A tabela acima já está corrigida; o que ela dizia antes:
   - o farol aceso é 6/23 em todo modelo. Antes a linha 11/28 dizia "farol esquerdo / direito do carro de farol escamoteável (CARI `+0x0D` bit 2)". Na verdade 11/28 são só o primeiro quadro do farol subindo: `sub_00423C30` chega a 6/23 em uns 12 tiques. A flag é `+0x0D & 2` (o valor 2), e em wil só o modelo 46 a tem;
-  - o bit 15 tem quatro escritores. Antes a linha dizia "o 15 é também a luz do táxi junto com os faróis". O táxi liga o 15 pela flag `0x20`, a cada tique; a luz de teto `0x04` vale para outros modelos (o cavalo mecânico 63). O decalque (`0x40`, modelo 67: o delta 15 tem 340 pixels) não é luz e entra em `V3D_CARLIGHT_NOT_LIGHT[]`, junto com os bits 11 a 20 do modelo 19;
+  - o bit 15 tem quatro escritores. Antes a linha dizia "o 15 é também a luz do táxi junto com os faróis". O táxi liga o 15 pela flag `0x20`, a cada tique; a luz de teto `0x04` vale para outros modelos (o cavalo mecânico 63). O decalque (`0x40`, modelo 67: o delta 15 tem 340 pixels) não é luz e entra em `V3D_CARLIGHT_NOT_LIGHT[]`, junto com os bits 11 a 20 do modelo 19. Cuidado: o tique da sirene também cita o modelo 67, então o 15 dele pode ser ao mesmo tempo o decalque e a fase A da sirene; o 16 (fase B) continua luz. Isso não foi visto, porque nenhuma van de TV ligou a sirene na rodada;
   - a frente do carro fica embaixo na imagem do GTA 2. O delta 5 (freio) ocupa as primeiras linhas, e o delta 6 (farol) as últimas, em x maior que a metade da imagem, que é o lado esquerdo. Isso confirma o lado. Antes isso não estava escrito.
 
 - **A luz quebra junto com o amassado (H).** O farol só acende se o canto da frente daquele lado não está amassado. A luz de freio e a de emergência traseira seguem a mesma regra com o canto de trás. O amassado do canto também apaga a luz. Assim a máscara já diz o que está quebrado.
@@ -71,7 +71,7 @@ Até hoje se achava que o estado das luzes não podia ser lido. O comentário em
 
 1. **Ler a máscara `car+8` a cada quadro (recomendada).** Uma leitura de 4 bytes por carro, mais o byte de flags do CARI por modelo.
    - É o que o 2D desenha, então quebra de luz, pisca-alerta, alarme, alternância da sirene e pintura vêm junto, sem copiar lógica do jogo.
-   - O único cuidado é o carro de farol escamoteável, que usa os bits 11 e 28.
+   - O único cuidado é o carro de farol escamoteável: o farol aceso dele também é 6/23, e os bits 11 a 14 e 28 a 31 são só o farol subindo, não luz (correção de 11 de dezembro, na tabela de bits).
 2. **Ler as intenções (`car+0xA4`, `car+0x9C`, o tempo da sirene em `car+0xA5`) e refazer a regra.** Também é leitura pura. Mas o 3D teria que repetir a regra do jogo (luz quebrada pelo amassado, alternância, piscadas), e qualquer diferença faria o 3D discordar do 2D. Fica só para o rastreio.
 3. **Deduzir do movimento** (freio quando a velocidade cai, farol quando escurece). Isso inventa um estado que o jogo tem e não usa. Descartada.
 
