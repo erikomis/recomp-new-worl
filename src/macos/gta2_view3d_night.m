@@ -148,10 +148,11 @@ void gta2_view3d_night_signal(const float lens[3], int frame, float fade) {
     if (g3s_signal_corona(lamp, &g_row, rgb, &size) < 0) return;
     float dx = lens[0] - g_eye[0], dy = lens[1] - g_eye[1], dz = lens[2] - g_eye[2], d = sqrtf(dx * dx + dy * dy + dz * dz);
     /* the corona: re3's traffic light corona, at any hour (the lamp is lit by the signal, not by the night); its colour has
-     * SprBght in it already, so no tone and no gta2_view3d_corona_bright() */
+     * SprBght in it already, so no tone and no gta2_view3d_corona_bright(). Its texture is coronastar: re3's
+     * CTrafficLights::DisplayActualLight (TrafficLights.cpp) registers these coronas as CCoronas::TYPE_STAR (Ruling K16) */
     float in = g3s_corona_fade(d, G3S_SIGNAL_FAR) * fa;
     if (in > 0) {
-        memo_t *m = memo("corona");
+        memo_t *m = memo("coronastar");
         if (!m || !m->t) g_n_notex++;
         else {
             if (m->slot == -2) m->slot = gta2_view3d_corona_slot(m->t);

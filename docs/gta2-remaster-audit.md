@@ -4830,7 +4830,7 @@ só o disco aceso das props (K13).
   (vermelho 1,0,0; âmbar 1,128/255,0; verde 0,1,0) × SprBght × 0,7, lado de
   1,75 × SprSz × 0,1888 bloco, desvanecida por `g3s_corona_fade` a
   `G3S_SIGNAL_FAR` (50 unidades) e pelo fade da barra. Sem tom e sem
-  `gta2_view3d_corona_bright()`: o brilho é o SprBght do céu. Textura `corona`.
+  `gta2_view3d_corona_bright()`: o brilho é o SprBght do céu. Textura `coronastar`: o re3 (`TrafficLights.cpp`, `CTrafficLights::DisplayActualLight`) registra a corona do semáforo como `CCoronas::TYPE_STAR` (regra K16).
 - **Luz no chão** (`g3s_signal_pool`): `shad_exp`, meio lado de 8 unidades, a cor
   da lâmpada antes do SprBght, alfa LightOnGround / 8 (0 a 1) vezes o fade, em
   todas as horas; usa a lista e o limite das poças da tarefa 6, e o excesso entra
