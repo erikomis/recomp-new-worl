@@ -1,5 +1,5 @@
 /* GTA III sky for GTA2's 3D view: the sky cache loader, the time cycle mix, the
- * clock, the fog, the game's light, the city's tone, the shadows' strength, the weathers' weights, the horizon and the night's lamps. argv[1] is a fixture folder written by
+ * clock, the fog, the game's light, the city's tone, the shadows' strength, the weathers' weights, the rain's cover, the change between weathers, the horizon and the night's lamps. argv[1] is a fixture folder written by
  * `python3 -I tools/gta3_xbox_sky.py fixture <dir>`; damaged copies are made
  * beside it (<dir>.t1 ...). Run under ASan/UBSan by CMake. */
 #include "gta2_sky.h"
@@ -391,6 +391,92 @@ static void test_weight(void)
     CHECK(g3s_weight(G3S_SUNNY, G3S_FOGGY, 0.25f, G3S_CLOUDY) == 0.0f);
 }
 
+/* ---- the rain's cover and the change between weathers (Task 8) ---- */
+
+/* A hand-built map, as gta2_props3d_test.c builds one: column (10, 10) all air, (11, 10) a ground block with a lid at
+ * level 0, air at 1 and a block with a lid at 2 (its top at 3); (12, 10) the ground block alone. */
+static uint32_t cv_base[256 * 256], cv_colwords[64];
+static uint8_t cv_blocks[12 * 4];
+
+static void cover_map(v3d_dmap_t *m)
+{
+    uint32_t n = 1;                                     /* colwords[0]: height 0, the all-air column */
+    memset(cv_base, 0, sizeof cv_base), memset(cv_colwords, 0, sizeof cv_colwords), memset(cv_blocks, 0, sizeof cv_blocks);
+    cv_blocks[12 * 1 + 8] = 5;                          /* block 1: lid tile 5 */
+    cv_blocks[12 * 2 + 8] = 7;                          /* block 2: lid tile 7 */
+    cv_base[10 * 256 + 11] = n;
+    cv_colwords[n++] = 3;                               /* height 3, offset 0 */
+    cv_colwords[n++] = 1, cv_colwords[n++] = 0, cv_colwords[n++] = 2;
+    cv_base[10 * 256 + 12] = n;
+    cv_colwords[n++] = 1, cv_colwords[n++] = 1;
+    memset(m, 0, sizeof *m);
+    m->base = cv_base, m->colwords = cv_colwords, m->ncol = n, m->blocks = cv_blocks, m->nblocks = 3;
+}
+
+static void test_covered(void)
+{
+    v3d_dmap_t m;
+    cover_map(&m);
+    CHECK(g3s_covered(&m, 10.5f, 10.5f, 1.0f) == 0);   /* an open column */
+    CHECK(g3s_covered(&m, 11.5f, 10.5f, 1.0f) == 1);   /* on the ground lid, a lid two levels above */
+    CHECK(g3s_covered(&m, 11.5f, 10.5f, 3.5f) == 0);   /* above the top lid */
+    CHECK(g3s_covered(&m, 11.5f, 10.5f, 3.0f) == 0);   /* on it */
+    CHECK(g3s_covered(&m, 12.5f, 10.5f, 0.999f) == 0); /* a hair under the ground lid it stands on: not a roof */
+    CHECK(g3s_covered(&m, 12.5f, 10.5f, -0.5f) == 1);  /* under the map's floor, that lid is over it */
+    CHECK(g3s_covered(&m, -3.0f, 10.5f, 1.0f) == 0);   /* off the map */
+    CHECK(g3s_covered(&m, 11.5f, 10.5f, NAN) == 0);
+    CHECK(g3s_covered(NULL, 11.5f, 10.5f, 1.0f) == 0);
+}
+
+static void test_weather_blend(void)
+{
+    CHECK(V3D_WEATHER_BLEND_S == 60.0f);
+    CHECK(NEAR(g3s_weather_step(0.0f, 30.0f), 0.5, 1e-6));
+    CHECK(g3s_weather_step(0.9f, 6.0f) == 1.0f);
+    CHECK(NEAR(g3s_weather_step(0.25f, -5.0f), 0.25, 1e-6));
+    CHECK(NEAR(g3s_weather_step(0.25f, NAN), 0.25, 1e-6));
+}
+
+static void test_weather_change(void)
+{
+    int from = G3S_SUNNY, to = G3S_RAINY;
+    float mix = 0.4f;
+    g3s_weather_change(&from, &to, &mix, G3S_FOGGY);
+    CHECK(from == G3S_SUNNY && to == G3S_FOGGY && mix == 0.0f);
+    from = G3S_SUNNY, to = G3S_RAINY, mix = 0.6f;
+    g3s_weather_change(&from, &to, &mix, G3S_FOGGY);
+    CHECK(from == G3S_RAINY && to == G3S_FOGGY && mix == 0.0f);
+    from = G3S_SUNNY, to = G3S_RAINY, mix = 0.6f;
+    g3s_weather_change(&from, &to, &mix, G3S_RAINY);
+    CHECK(from == G3S_SUNNY && to == G3S_RAINY && NEAR(mix, 0.6, 1e-6));
+    from = G3S_SUNNY, to = G3S_SUNNY, mix = 1.0f;
+    g3s_weather_change(&from, &to, &mix, G3S_RAINY);
+    CHECK(from == G3S_SUNNY && to == G3S_RAINY && mix == 0.0f);
+}
+
+static void test_rain_place(void)
+{
+    uint32_t a = g3s_rain_seed(7u, 3u, 100), b = g3s_rain_seed(7u, 3u, 100), s;
+    float x, r;
+    CHECK(a == b);                                       /* fixed: the same seed, index and life */
+    CHECK(g3s_rain_seed(7u, 4u, 100) != a && g3s_rain_seed(7u, 3u, 101) != a);
+    s = a;
+    for (int i = 0; i < 1000; i++) { r = g3s_rain_rand(&s); CHECK(r >= 0.0f && r < 1.0f); if (!(r >= 0.0f && r < 1.0f)) break; }
+    s = 1u;                                              /* the LCG's step: 1 x 1664525 + 1013904223 */
+    r = g3s_rain_rand(&s);
+    CHECK(s == 1015568748u && NEAR(r, (double)(1015568748u >> 8) / 16777216.0, 1e-7));
+    /* in the box around the centre, and fixed in the world as the centre moves while it stays inside */
+    x = g3s_rain_wrap(0.25f, 100.0f, 6.0f);              /* lattice point 3 + 12 k: 99 */
+    CHECK(NEAR(x, 99.0, 1e-4));
+    CHECK(NEAR(g3s_rain_wrap(0.25f, 101.5f, 6.0f), 99.0, 1e-4));
+    CHECK(NEAR(g3s_rain_wrap(0.25f, 106.0f, 6.0f), 111.0, 1e-4));   /* 99 left the box [100, 112): in at 111 */
+    for (int i = 0; i < 50; i++) {
+        float c = -30.0f + 2.37f * (float)i, v = g3s_rain_wrap((float)i / 50.0f, c, 6.0f);
+        CHECK(v >= c - 6.0f && v < c + 6.0f);
+    }
+    CHECK(g3s_rain_wrap(0.5f, 10.0f, 0.0f) == 10.0f && g3s_rain_wrap(NAN, 10.0f, 6.0f) == 10.0f);
+}
+
 static void mat_mul(const float a[16], const float b[16], float o[16])
 {
     int c, r, k;
@@ -697,6 +783,10 @@ int main(int argc, char **argv)
     g3s_close(&cache);
     test_game_light();
     test_weight();
+    test_covered();
+    test_weather_blend();
+    test_weather_change();
+    test_rain_place();
     test_horizon();
     test_sky_grad();
     test_hour_run();

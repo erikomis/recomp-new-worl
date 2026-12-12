@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "gta2_g3tex.h"
+#include "gta2_view3d_map.h"                     /* v3d_dmap_t: the rain's cover */
 
 struct tm;
 
@@ -190,5 +191,31 @@ int g3s_signal_corona(int lamp, const g3s_row_t *r, float rgb[3], float *size);
 /* The light on the ground under the lens: the row's LightOnGround / 8 clamped to 0..1 (re3's LightOnGround, 8 its full
  * strength); 0 when r is NULL. */
 float g3s_signal_pool(const g3s_row_t *r);
+
+/* ---- the weather: the rain's cover and the change between weathers (Task 8) ---- */
+/* 1 when a block of the column under (x, y) that lies wholly above z (its level k >= z, so its bottom is at or over
+ * z) has a lid: a roof, a bridge or a tunnel's ceiling over the point. The lid the point stands on (its block's top at
+ * z, k = z - 1) never covers it. A lid is a lid word whose tile is neither 0 (none) nor 1023 (the dummy), as the map's
+ * faces count one. 0 for an open column, a point off the map, a NaN z or no map. */
+int g3s_covered(const v3d_dmap_t *m, float x, float y, float z);
+/* The blend between two weathers, in game seconds: GTA III's (re3 Weather.cpp, CWeather::Update; Clock.cpp). A change
+ * mixes over one game hour (the minutes / 60), and the clock runs 1000 ms a game minute: 60 s of the running game. */
+#define V3D_WEATHER_BLEND_S 60.0f
+/* min(1, mix + max(dt, 0) / V3D_WEATHER_BLEND_S); a NaN dt adds nothing. */
+float g3s_weather_step(float mix, float dt);
+/* The menu asks for weather want. When want is already *to, nothing changes. Otherwise *from becomes whichever of *from
+ * and *to weighs more in the mix (*to when *mix >= 0.5), *to becomes want and *mix 0: a change in the middle of a blend
+ * jumps by at most half a blend. GTA III mixes only two weathers; this rule is ours. */
+void g3s_weather_change(int *from, int *to, float *mix, int want);
+
+/* The rain's places (gta2_view3d_rain.m). r01 (0..1) laid on the world's lattice of period 2 x half and put into
+ * [c - half, c + half): a point keeps its world place as the box's centre c moves, until it leaves the box, and comes
+ * in again at its other side. c itself for half <= 0 or anything NaN. */
+float g3s_rain_wrap(float r01, float c, float half);
+/* The rain's LCG (Numerical Recipes' 1664525, 1013904223), our own: one step of *s, its top 24 bits as [0, 1). */
+float g3s_rain_rand(uint32_t *s);
+/* The state a drop or splash starts a life from: seed, its index and its life's number (the lives since game time 0)
+ * mixed, then stepped three times. The same three give the same state. */
+uint32_t g3s_rain_seed(uint32_t seed, uint32_t index, int64_t life);
 
 #endif

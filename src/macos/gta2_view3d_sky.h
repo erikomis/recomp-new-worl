@@ -9,8 +9,9 @@
  * Each frame, from the city's pass, gta2_view3d_sky_update takes the scene light read at the world's end
  * (gta2_light_ambient() at gta2_view3d_draw_end, 0x0045A619) and makes the game's light a of it (g3s_game_light), the
  * hour (GTA2_3D_SKY, else F10's "3D sky time": h1 GTA2's light by g3s_hour_level of a, h2 the 3D clock from "3D sky
- * hour" with the game's time, h3 the Mac's clock, h4 the fixed hour), the weather (GTA2_3D_SKY, else "3D weather"; at
- * once, mix 1), the mixed timecyc row and the city's tone E (g3s_tone: what the hour takes beyond the game's light; 1
+ * hour" with the game's time, h3 the Mac's clock, h4 the fixed hour), the weather (GTA2_3D_SKY, else "3D weather": at
+ * once at start, at the option's turning on, at a new level and with GTA2_3D_SKY; a change of "3D weather" while the
+ * sky is on blends over V3D_WEATHER_BLEND_S game seconds, g3s_weather_change and g3s_weather_step), the mixed timecyc row and the city's tone E (g3s_tone: what the hour takes beyond the game's light; 1
  * under h1). The city's uniforms then take SkyBot as the sky and fog colour, E as the tone and GTA III's fog from FogSt
  * to FarClp; gta2_view3d_sky_draw paints the gradient before the city.
  *
@@ -32,7 +33,7 @@ void gta2_view3d_sky_exit(void);
 int gta2_view3d_sky_update(double game_t, float scene);
 /* This frame's game light a (g3s_game_light of the scene); valid when classic too. */
 float gta2_view3d_sky_light(void);
-/* A level's map was read anew (gta2_view3d.m): the once-a-level lines may be said again. */
+/* A level's map was read anew (gta2_view3d.m): the once-a-level lines may be said again, and the weather is taken at once. */
 void gta2_view3d_sky_new_level(void);
 /* This frame's mixed row; NULL when classic. */
 const g3s_row_t *gta2_view3d_sky_row(void);

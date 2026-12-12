@@ -101,6 +101,7 @@
 #include "gta2_peds3d_car.h"
 #include "gta2_view3d_peds.h"
 #include "gta2_view3d_night.h"
+#include "gta2_view3d_rain.h"
 #include "gta2_view3d_shadow.h"
 #include "gta2_view3d_props.h"
 #include "gta2_view3d_radar.h"
@@ -2949,6 +2950,8 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
         draw_sprites(e, view, g_cam.eye, &u, g_game_t);
         gta2_view3d_props_draw_trans(e, &u, sizeof u);   /* with no sprites drawn (none, or no atlas): the leaves now */
         gta2_view3d_corona_flush(e);                  /* additive, after the sprites */
+        /* GTA III's rain, as much as the rainy weather weighs (nothing when classic or dry), after the coronas */
+        gta2_view3d_rain_draw(e, &u, sizeof u, view, g_cam.eye, g_cam.tgt, g_map_live ? &g_map : NULL, g_game_t);
         draw_arrows(e, vp, view, (float)color.width, (float)color.height, &u);
     }
     [e endEncoding];

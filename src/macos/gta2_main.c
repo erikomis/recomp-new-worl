@@ -335,6 +335,7 @@ void gta_menu_gta2_toggle_radar(void);                           /* gta_menu.c: 
 void gta_menu_gta2_toggle_water3d(void);                         /* gta_menu.c: F10's "3D water" */
 void gta2_view3d_sky_start(void), gta2_view3d_sky_exit(void);     /* gta2_view3d_sky.m */
 void gta2_view3d_night_exit(void);                               /* gta2_view3d_night.m */
+void gta2_view3d_rain_exit(void);                                /* gta2_view3d_rain.m */
 void gta_menu_gta2_toggle_sky3d(void);                           /* gta_menu.c: F10's "3D sky" */
 void gta_menu_gta2_set_controls3d(int on), gta_menu_gta2_toggle_controls3d(void);   /* ...F10's "3D controls" */
 static int g_controls3d_arg = -1;        /* --controls3d gta3|gta2; else GTA2_CONTROLS3D, else F10's "3D controls" */
@@ -472,6 +473,7 @@ static void gta2_on_exit(int code) {
     gta2_view3d_peds_exit();                 /* the people's GPU objects and cache, likewise */
     gta2_view3d_props_stop();                /* the street props' GPU objects and cache, likewise */
     gta2_view3d_marks_exit();                /* the GTA III markers' GPU objects and cache, likewise */
+    gta2_view3d_rain_exit();                 /* the rain's GPU objects, before the sky whose textures it uses */
     gta2_view3d_night_exit();                /* the night's lamps, before the sky whose textures they use */
     gta2_view3d_sky_exit();                  /* the GTA III sky's GPU objects and cache, likewise */
     gta2_view3d_fx_exit();                   /* the effects' GPU objects, likewise (before the cars': they use its textures) */

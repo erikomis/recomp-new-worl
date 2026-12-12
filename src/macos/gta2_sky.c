@@ -635,3 +635,58 @@ float g3s_signal_pool(const g3s_row_t *r)
     a = r->c[G3S_LIGHT_ON_GROUND] / 8.0f;
     return a > 0.0f ? (a < 1.0f ? a : 1.0f) : 0.0f;
 }
+
+/* ---- the weather: the rain's cover and the change between weathers -------- */
+
+int g3s_covered(const v3d_dmap_t *m, float x, float y, float z)
+{
+    int bx, by, k;
+    if (!m || isnan(x) || isnan(y) || isnan(z) || x < 0.0f || y < 0.0f || x >= 256.0f || y >= 256.0f) return 0;
+    bx = (int)x, by = (int)y;
+    k = z <= 0.0f ? 0 : z >= 8.0f ? 8 : (int)ceilf(z);   /* the first level wholly above z */
+    for (; k < 8; k++) {
+        const uint8_t *b = v3d_block(m, bx, by, k);
+        unsigned lid, t;
+        if (!b) continue;
+        lid = (unsigned)b[8] | (unsigned)b[9] << 8;
+        t = lid & 0x3FFu;
+        if (t != 0 && t != 1023) return 1;
+    }
+    return 0;
+}
+
+float g3s_weather_step(float mix, float dt)
+{
+    float m = mix + fmaxf(dt, 0.0f) / V3D_WEATHER_BLEND_S;   /* fmaxf(NaN, 0) is 0 */
+    return m < 1.0f ? m : 1.0f;
+}
+
+void g3s_weather_change(int *from, int *to, float *mix, int want)
+{
+    if (want == *to) return;
+    if (*mix >= 0.5f) *from = *to;
+    *to = want, *mix = 0.0f;
+}
+
+float g3s_rain_wrap(float r01, float c, float half)
+{
+    float p = 2.0f * half, lo = c - half, d;
+    if (!(half > 0.0f) || isnan(r01) || isnan(c)) return c;
+    d = fmodf(r01 * p - lo, p);                         /* the lattice point's offset from the box's low edge */
+    if (d < 0.0f) d += p;
+    if (d >= p) d = 0.0f;                               /* -tiny + p rounds to p */
+    return lo + d;
+}
+
+float g3s_rain_rand(uint32_t *s)
+{
+    *s = *s * 1664525u + 1013904223u;
+    return (float)(*s >> 8) / 16777216.0f;
+}
+
+uint32_t g3s_rain_seed(uint32_t seed, uint32_t index, int64_t life)
+{
+    uint32_t s = seed ^ (index * 0x9E3779B9u) ^ ((uint32_t)life * 0x85EBCA6Bu) ^ ((uint32_t)((uint64_t)life >> 32) * 0xC2B2AE35u);
+    for (int i = 0; i < 3; i++) (void)g3s_rain_rand(&s);
+    return s;
+}

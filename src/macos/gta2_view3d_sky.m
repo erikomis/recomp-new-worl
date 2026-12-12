@@ -62,6 +62,8 @@ static int g_gpu;                                    /* 1 made, -1 could not be 
 static int g_on;
 static float g_scene = 1.0f, g_a = 1.0f, g_hour = 12.0f, g_mix = 1.0f;
 static int g_src = -1, g_from, g_to;
+static int g_wx_snap = 1;                            /* the next weather is taken at once (start, sky on, level, GTA2_3D_SKY) */
+static double g_wx_t;                                /* the game time the blend last stepped at */
 static g3s_row_t g_row;
 static float g_tone[3] = { 1.0f, 1.0f, 1.0f };       /* E (g3s_tone): 1 when classic */
 static int g_bright_said;                            /* "the hour is brighter than the city" said this level */
@@ -207,11 +209,12 @@ int gta2_view3d_sky_update(double game_t, float scene) {
         if (g_open) cache_close(), fprintf(stderr, "[3d] sky: the GTA III sky freed\n");
         g_failed = 0;                                /* turned on again later: tried again */
         g_clock_start = -1;                          /* ...and the 3D clock starts again */
+        g_wx_snap = 1;                               /* ...and the weather is taken at once */
         check_report();
         return 0;
     }
     if (!g_open && !g_failed) cache_open();
-    if (!g_open) { check_report(); return 0; }
+    if (!g_open) { g_wx_snap = 1; check_report(); return 0; }
     env_read();
     int src = g_env_ok ? SRC_ENV : clamp_idx(gta_menu_gta2_sky3d_time(), 4);
     int start = clamp_idx(gta_menu_gta2_sky3d_hour(), G3S_HOURS);
@@ -235,8 +238,22 @@ int gta2_view3d_sky_update(double game_t, float scene) {
     default: g_hour = (float)start; break;           /* h4 */
     }
     g_src = src;
-    g_from = g_to = g_env_ok ? g_env_weather : clamp_idx(gta_menu_gta2_sky3d_weather(), G3S_WEATHERS);
-    g_mix = 1.0f;                                    /* at once; the sky's Task 8 blends a change */
+    /* The weather: GTA2_3D_SKY's, and the menu's at start, at the sky's turning on and at a new level, at once (captures
+     * must not wait); a change of the menu's while the sky is on blends over V3D_WEATHER_BLEND_S game seconds, one
+     * made mid-blend going on from the heavier of the two (g3s_weather_change). */
+    int wx = g_env_ok ? g_env_weather : clamp_idx(gta_menu_gta2_sky3d_weather(), G3S_WEATHERS);
+    if (g_env_ok || g_wx_snap) {
+        g_from = g_to = wx, g_mix = 1.0f, g_wx_snap = 0;
+    } else {
+        if (wx != g_to) {
+            g3s_weather_change(&g_from, &g_to, &g_mix, wx);
+            fprintf(stderr, "[3d] sky: the weather turns from %s to %s over %.0f game seconds\n", k_weather_name[g_from],
+                    k_weather_name[g_to], (double)V3D_WEATHER_BLEND_S);
+        }
+        g_mix = g3s_weather_step(g_mix, (float)(game_t - g_wx_t));
+        if (g_mix >= 1.0f) g_from = g_to;            /* the blend is done: one weather again */
+    }
+    g_wx_t = game_t;
     g3s_mix(&g_c, g_hour, g_from, g_to, g_mix, &g_row);
     /* E: only what the hour takes beyond the game's light; never brighter (the hour brighter than the city said once a level) */
     if (g3s_tone(&g_c, &g_row, g_a, src == SRC_LEVEL, g_tone) && !g_bright_said) {
@@ -252,7 +269,7 @@ int gta2_view3d_sky_update(double game_t, float scene) {
 }
 
 float gta2_view3d_sky_light(void) { return g_a; }
-void gta2_view3d_sky_new_level(void) { g_bright_said = 0; }
+void gta2_view3d_sky_new_level(void) { g_bright_said = 0, g_wx_snap = 1; }
 const g3s_row_t *gta2_view3d_sky_row(void) { return g_on ? &g_row : NULL; }
 float gta2_view3d_sky_hour(void) { return g_hour; }
 const g3s_cache_t *gta2_view3d_sky_cache(void) { return g_open && !g_exit ? &g_c : NULL; }

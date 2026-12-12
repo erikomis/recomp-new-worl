@@ -601,4 +601,33 @@ static const char *k_v3d_skyobj_src __attribute__((unused)) =
 "    return float4(in.col.rgb * x.rgb, x.a * in.col.a);\n"
 "}\n";
 
+
+/* GTA III's rain (gta2_view3d_rain.m), a library of its own: an instance (RI, 48 bytes: the centre, then the half sides
+ * along the quad's x and y, all in blocks) a quad of 4 strip vertices, already turned (the drops and splashes stand
+ * upright, facing the camera's right). Vertex buffer 0 the instances, 1 U; fragment buffer 0 U, 1 the particle's colour.
+ * The colour is col x the texture's rgb x its alpha (white with alpha or black without, both read right) x the city's
+ * tone (rain receives light, as the smoke does), times one minus the city's fog at the vertex; the pipeline blends
+ * ONE, ONE, depth tested and not written. */
+static const char *k_v3d_rain_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+V3D_MSL_U
+V3D_MSL_FOG
+"struct RI { float4 c; float4 ax; float4 ay; };\n"
+"struct RO { float4 pos [[position]]; float2 uv; float fog; };\n"
+"vertex RO v3d_rain_vs(uint vid [[vertex_id]], uint iid [[instance_id]], const device RI *ri [[buffer(0)]],\n"
+"                      constant U &u [[buffer(1)]]) {\n"
+"    RI r = ri[iid];\n"
+"    float2 k = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
+"    float3 q = r.c.xyz + r.ax.xyz * k.x + r.ay.xyz * k.y;\n"
+"    RO o; o.pos = u.vp * float4(q, 1); o.uv = float2(k.x * 0.5 + 0.5, 0.5 - k.y * 0.5);\n"
+"    o.fog = v3d_fog(distance(q, u.eye.xyz), u);\n"
+"    return o;\n"
+"}\n"
+"fragment float4 v3d_rain_fs(RO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],\n"
+"                            constant U &u [[buffer(0)]], constant float4 &col [[buffer(1)]]) {\n"
+"    float4 x = t.sample(s, in.uv);\n"
+"    return float4(col.rgb * x.rgb * x.a * u.tone.rgb * (1 - in.fog), 1);\n"
+"}\n";
+
 #endif
