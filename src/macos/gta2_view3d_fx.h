@@ -29,9 +29,13 @@
  * sprite's address (g3sh_track_note) for their move from tick to tick.
  * Where the sparks born in a frame start at a bullet's end, a GTA III
  * bullethitsmoke puff (see-through, from a fixed pool) marks the impact; a
- * car's scrape gets none. A cache without the shot textures keeps the
- * electro gun's, the bullets' and the sparks' sprites, and draws no puff
- * (and says so once); the jet needs only the flames.
+ * car's scrape gets none. GTA2's muzzle flash (0xC6..0xC8) is GTA III's
+ * gunflash for one tick, centred at the muzzle of its shooter's GTA III
+ * weapon when the shooter (g3sh_flash_owner over the people drawn as models,
+ * gta2_view3d_fx_peds) holds one (gta2_view3d_peds_muzzle), else at the
+ * particle's place. A cache without the shot textures keeps the
+ * electro gun's, the bullets', the sparks' and the flash's sprites, and draws
+ * no puff (and says so once); the jet needs only the flames.
  *
  * Only what is drawn changes: the game's memory is read, never written.
  */
@@ -39,6 +43,8 @@
 #define GTA2_VIEW3D_FX_H
 
 #include <stdint.h>
+
+#include "gta2_shots3d.h"            /* g3sh_ped_t */
 
 /* A sprite the effects may take, as gta2_view3d.m captured it. */
 typedef struct {
@@ -64,6 +70,13 @@ void gta2_view3d_fx_exit(void);          /* gta2_main.c's exit, as gta2_view3d_c
  * texels are at hand). texels 0: not measured (a level anew forgets the last
  * one); until a colour is measured the electro gun's sprites stay the game's. */
 void gta2_view3d_fx_electro_colour(const float rgb[3], int texels);
+
+/* The people drawn as GTA III models this frame (their ped and place), for the flash's owner (g3sh_flash_owner):
+ * gta2_view3d.m calls it once a frame, after the people's draw and before the effects' sprites. n is how many there
+ * were; p holds the first min(n, V3D_FX_PEDS) of them (copied); those past it are counted in the 5 s line, and their
+ * flashes stay at the particle's place. Not called in a frame: none. */
+#define V3D_FX_PEDS 256
+void gta2_view3d_fx_peds(const g3sh_ped_t *p, int n);
 
 #ifdef __OBJC__
 #import <Metal/Metal.h>

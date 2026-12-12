@@ -71,7 +71,9 @@ reader takes all three):
         weapon <gta3name> <file>
       one per weapon model, the file "weapon_<name>.g3m"; a weapon line in a
       v1 or v2 index is an error. A weapon is a rigid model drawn the cars'
-      way: 1 part at the identity, no wheel, fx or people points.
+      way: 1 part at the identity, no wheel or people points, and one fx
+      point, "muzzle" (where the 3D view puts its flash; a cache written
+      before it has none).
     <name>.g3m: version 3. After the fx block: u32 npeople, then npeople x
       (char[24] name, f32 pos[3]): the people points, each one of
       ped_frontseat, ped_backseat, door_lf_dummy, door_rf_dummy,
@@ -156,7 +158,7 @@ class Model:
     wheel_scale: float
     wheel_points: list              # (dummy name, (x, y, z)): wheel_*_dummy, then headlights, taillights
     parts: list
-    fx_points: list = field(default_factory=list)   # v2: (name, (x, y, z)): engine, exhaust
+    fx_points: list = field(default_factory=list)   # v2: (name, (x, y, z)): engine, exhaust; a weapon's muzzle
     people_points: list = field(default_factory=list)   # v3: (name, (x, y, z)): PEOPLE_DUMMIES the model has
 
 
@@ -587,8 +589,8 @@ def fixture_v2():
 def fixture_v3():
     """The v2 fixture as v3: "testcar" gains ped_frontseat, ped_backseat,
     door_lf_dummy and door_rf_dummy; no other model has people points; and
-    the cache one weapon, "testgun" (1 part, 3 vertices, textured). Every
-    float is as stored in f32."""
+    the cache one weapon, "testgun" (1 part, 3 vertices, textured, its
+    muzzle at its box's far end). Every float is as stored in f32."""
     c = fixture_v2()
     f32 = lambda *v: tuple(struct.unpack("<f", struct.pack("<f", x))[0] for x in v)
     c.models["testcar.g3m"].people_points = [("ped_frontseat", f32(0.40, 0.07, -0.26)),
@@ -601,7 +603,8 @@ def fixture_v3():
            (0.0, 0.0, 0.25) + up + (0.0, 1.0) + (255, 255, 255, 255)]
     gun = Model((0.0, 0.0, 0.0), (0.0, 0.5, 0.25), [], "", 1.0, [],
                 [Part("testgun_l0", (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0), tri,
-                      [0, 1, 2], [SubMesh(0, 3, 0, 0, 0, (255, 255, 255, 255))])])
+                      [0, 1, 2], [SubMesh(0, 3, 0, 0, 0, (255, 255, 255, 255))])],
+                [("muzzle", (0.0, 0.5, 0.125))])
     c.models["weapon_testgun.g3m"] = gun
     c.weapons = [("testgun", "weapon_testgun.g3m")]
     c.version = VERSION_3

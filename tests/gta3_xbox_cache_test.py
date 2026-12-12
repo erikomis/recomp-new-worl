@@ -220,6 +220,18 @@ def weapons_dff():
     return rwt.clump(frames, [gun, low], [(2, 0), (3, 1)])
 
 
+# A hand-built data/weapon.dat in the disc's layout: name, fire type, 9 numbers, the fire offset (L, M, N), two clips,
+# four frames, the model id (V: default.ide's objs id) and the flags. testgun is objs 171.
+WEAPON_DAT = """# a hand-built weapon.dat
+# A            B           C     D    E    F    G   H    I     J      K     L     M      N
+Unarmed        MELEE       2.8   750  300  1000 8   -1.0 0.5   -1.0   -1.0  0.1   0.65   0.2   FIGHTppunch  KICK_floor 0 99 12 12 -1  0
+TestGun        INSTANT_HIT 30.0  250  350  12   25  -1.0 -1.0  -1.0   -1.0  0.30  -0.05  0.09  WEAPON_hgun  null       8 15 9  9  171 192
+Grenade        PROJECTILE  30.0  100  1    1    75  0.25 -1.0  800.0  1.0   0.0   0.0    0.0   WEAPON_start WEAPON_throw 0 99 99 10 170 1060
+
+ENDWEAPONDATA
+"""
+
+
 SHOT_NAMES = tuple(n for n, _ in cars.SHOT_TEXTURES)
 SHOT_FORMATS = {n: "bc3" if mode == "blend" else "bc1" for n, mode in cars.SHOT_TEXTURES}
 DEFAULT_PARTICLE = {**dict.fromkeys(("Reflection01", "shad_car", "shad_ped", "corona", "water_old"), "bc1"),
@@ -227,13 +239,14 @@ DEFAULT_PARTICLE = {**dict.fromkeys(("Reflection01", "shad_car", "shad_ped", "co
 
 
 def synthetic_disc(path, extra_cars=(), damaged=None, particle=DEFAULT_PARTICLE,
-                   weapons=True, misc=True, train=False):
+                   weapons=True, misc=True, train=False, weapon_dat=None):
     """The hand-built disc. extra_cars: more ide car lines; damaged: a model
     whose .dff in the archive overruns its clump; particle: the textures of
     models/particle.txd, a tuple of names (all BC1) or a {name: format} dict
     (None: no such file); weapons: models/Generic/weapons.dff;
     misc: models/misc.txd, the weapons' textures; train: an IDE entry
-    of type train, testtrain, with a ring-tube model."""
+    of type train, testtrain, with a ring-tube model; weapon_dat: the text
+    of data/weapon.dat (None: no such file)."""
     entries = [("testcar.dff", disct.xbox_entry(testcar_dff())),
                ("testcar.txd", tex_dict([("bodytex", "bc1"), ("unused", "bc1")])),
                ("wheels.txd", tex_dict([("wheeltex", "bc1")]))]
@@ -253,6 +266,8 @@ def synthetic_disc(path, extra_cars=(), damaged=None, particle=DEFAULT_PARTICLE,
         files["models/Generic/weapons.dff"] = weapons_dff()
     if misc:
         files["models/misc.txd"] = tex_dict([("misctex", "bc1"), ("unusedmisc", "bc1")])
+    if weapon_dat is not None:
+        files["data/weapon.dat"] = weapon_dat.encode()
     build_disc(path, {
         **files,
         "data/default.ide": DEFAULT_IDE.replace("{extra}", extra).encode(),
@@ -467,7 +482,8 @@ class Fixture(unittest.TestCase):
         self.assertEqual(got.models["testwheel.g3m"].people_points, [])
         gun = got.models["weapon_testgun.g3m"]
         self.assertEqual((len(gun.parts), len(gun.parts[0].vertices), gun.parts[0].matrix[:4]), (1, 3, (1, 0, 0, 0)))
-        self.assertEqual((gun.wheel_name, gun.wheel_points, gun.fx_points, gun.people_points), ("", [], [], []))
+        self.assertEqual((gun.wheel_name, gun.wheel_points, gun.people_points), ("", [], []))
+        self.assertEqual(gun.fx_points, [("muzzle", (0.0, 0.5, 0.125))])
         self.assertNotEqual(gun.parts[0].subs[0].tex, NONE)
         # The bytes: the index, the model's version and its people block.
         idx = (out / "index.txt").read_bytes()
@@ -556,7 +572,8 @@ class Convert(unittest.TestCase):
                                    "water: water_old from particle.txd\n"
                                    "shots: " + ", ".join(SHOT_NAMES) + " from particle.txd\n"
                                    "people points: frontseat 1, backseat 0, doors lf 1 rf 1 lr 0 rr 0\n"
-                                   "weapons: testgun from weapons.dff\n"
+                                   "weapons: testgun from weapons.dff; muzzles: 0 from weapon.dat's fire offsets "
+                                   "(no data/weapon.dat), the box's far end for testgun\n"
                                    "derived: none; not written: train_s (no model train), "
                                    "train_flat (no model train_s), linerun_cab (no model linerun), "
                                    "linerun_box (no model linerun)\n"
@@ -634,8 +651,9 @@ class Convert(unittest.TestCase):
         self.assertEqual(g.parts[0].matrix, (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0))
         self.assertEqual((g.bbox_min, g.bbox_max), ((0, 0, 0), (0, 0.5, 0.25)))
         self.assertEqual(g.parts[0].subs, [cache.SubMesh(0, 3, names.index("misctex"), 0, 0, (255, 255, 255, 255))])
-        self.assertEqual((g.wheel_name, g.wheel_points, g.fx_points, g.people_points, g.colpairs),
-                         ("", [], [], [], []))
+        self.assertEqual((g.wheel_name, g.wheel_points, g.people_points, g.colpairs), ("", [], [], []))
+        # Its muzzle: no data/weapon.dat, so the middle of the box's face at the far end of its longest side (y, 0.5).
+        self.assertEqual(g.fx_points, [("muzzle", (0, 0.5, 0.125))])
 
         # Converting again replaces the folder.
         (out / "stale.g3m").write_bytes(b"x")
@@ -714,6 +732,53 @@ class Convert(unittest.TestCase):
         self.assertNotIn("weapon", (out / "index.txt").read_text())
         self.assertEqual(cache.read(out).weapons, [])
         self.assertFalse(any(p.name.startswith("weapon_") for p in out.iterdir()))
+
+    def test_weapon_muzzle_point(self):
+        # No fire offset: the middle of the box's face at the far end (from the hand, the origin) of its longest side.
+        lo, hi = (-0.1, -0.02, -0.03), (0.4, 0.02, 0.05)
+        for got in (cars.muzzle_point(lo, hi, None), cars.muzzle_point(lo, hi, (0.0, 0.0, 0.0))):
+            for g, w in zip(got, (0.4, 0.0, 0.01)):
+                self.assertAlmostEqual(g, w, places=6)
+        # The same box as a weapon's _l0 atomic: the model carries it as the fx point "muzzle".
+        frames = [frame("Group01", -1), frame("boxgun", 0), frame("boxgun_l0", 1)]
+        geo = geometry([lo, hi, (0, 0, 0)], [(0, 1, 2, 0)], [rwt.material((255, 255, 255, 255))])
+        clump = rw.read_clump(rwt.clump(frames, [geo], [(2, 0)]), "box.dff")
+        m = cars.weapon_model(clump, "boxgun", (), None)
+        self.assertEqual([n for n, _ in m.fx_points], ["muzzle"])
+        for g, w in zip(m.fx_points[0][1], (0.4, 0.0, 0.01)):
+            self.assertAlmostEqual(g, w, places=6)
+        # A fire offset wins over the box, whatever the box.
+        self.assertEqual(cars.muzzle_point(lo, hi, (0.3, -0.05, 0.09)), (0.3, -0.05, 0.09))
+        m = cars.weapon_model(clump, "boxgun", (), None, fire=(0.3, -0.05, 0.09))
+        self.assertEqual(m.fx_points, [("muzzle", (0.3, -0.05, 0.09))])
+        # The far end on the negative side, and a tie between the ends goes to the positive one.
+        self.assertEqual(cars.muzzle_point((-0.6, -0.01, -0.02), (0.1, 0.01, 0.02), None), (-0.6, 0.0, 0.0))
+        self.assertEqual(cars.muzzle_point((-0.5, -0.01, 0.0), (0.5, 0.01, 0.0), None), (0.5, 0.0, 0.0))
+
+    def test_parse_weapon_dat(self):
+        got = cars.parse_weapon_dat(WEAPON_DAT)
+        self.assertEqual(got, {171: (0.30, -0.05, 0.09)})            # Unarmed has no model, Grenade no offset
+        self.assertEqual(cars.parse_weapon_dat("# only a comment\nENDWEAPONDATA\nX 1 2\n"), {})
+        with self.assertRaisesRegex(ValueError, r"weapon.dat line 2: .*fields"):
+            cars.parse_weapon_dat("# a\nColt45 INSTANT_HIT 30.0 250\n")
+        with self.assertRaisesRegex(ValueError, r"weapon.dat line 1: "):
+            cars.parse_weapon_dat(WEAPON_DAT.splitlines()[3].replace("171", "x") + "\n")
+
+    def test_weapon_fire_offset(self):
+        iso = self.dir / "wd.iso"
+        synthetic_disc(iso, weapon_dat=WEAPON_DAT)
+        out = self.dir / "cars-wd"
+        r = run_tool("convert", iso, out)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn("\nweapons: testgun from weapons.dff; muzzles: 1 from weapon.dat's fire offsets, "
+                      "the box's far end for none\n", r.stdout)
+        f32 = lambda *v: tuple(struct.unpack("<f", struct.pack("<f", x))[0] for x in v)
+        self.assertEqual(cache.read(out).models["weapon_testgun.g3m"].fx_points, [("muzzle", f32(0.30, -0.05, 0.09))])
+        # A weapon.dat line that cannot be read stops the conversion, naming the file and the line.
+        synthetic_disc(iso, weapon_dat="# x\nTestGun INSTANT_HIT 30.0\n")
+        r = run_tool("convert", iso, self.dir / "cars-bad")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("weapon.dat line 2", r.stderr)
 
     def test_weapon_textures_need_misc_txd(self):
         # The weapons' own textures are in models/misc.txd: found there, and said so when it is absent.
@@ -945,6 +1010,14 @@ class RealConvert(unittest.TestCase):
                 lines_of_role = [t for r, t in c.fx if r == role]
                 self.assertGreaterEqual(len(lines_of_role), 1, role)
                 self.assertTrue(set(lines_of_role) <= names)
+            self.assertTrue(c.weapons)
+            self.assertRegex(r.stdout, r"\nweapons: .* from weapons.dff; muzzles: \d+ from weapon.dat's fire offsets, ")
+            for w, f in c.weapons:                       # every weapon has its muzzle (weapon.dat's, or the box's)
+                m = c.models[f]
+                self.assertEqual([n for n, _ in m.fx_points], ["muzzle"], w)
+                print("%s: muzzle %s, box %s..%s" % (w, tuple(round(x, 3) for x in m.fx_points[0][1]),
+                                                     tuple(round(x, 3) for x in m.bbox_min),
+                                                     tuple(round(x, 3) for x in m.bbox_max)), file=sys.stderr)
 
     def test_real_derived(self):
         with tempfile.TemporaryDirectory() as t:
@@ -1012,7 +1085,8 @@ class RealConvert(unittest.TestCase):
                 self.assertIn(w, weapons)
                 m = c.models[weapons[w]]
                 self.assertEqual(len(m.parts), 1, w)
-                self.assertEqual((m.wheel_points, m.fx_points, m.people_points), ([], [], []), w)
+                self.assertEqual((m.wheel_points, m.people_points), ([], []), w)
+                self.assertEqual([n for n, _ in m.fx_points], ["muzzle"], w)
                 for i, sub in enumerate(m.parts[0].subs):   # every GTA III weapon material names a texture
                     self.assertNotEqual(sub.tex, cache.NO_TEXTURE, "%s sub-mesh %d" % (w, i))
 

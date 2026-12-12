@@ -55,7 +55,13 @@ The weapons: every "objs" entry of default.ide that has an atomic "<name>_l0"
 in models/Generic/weapons.dff becomes a rigid one-part model "weapon_<name>"
 at the identity (as the wheels are), textures from generic.txd, then models/misc.txd
 (where the disc keeps the weapons' own, colt_all ...), listed in
-the index's weapon lines. Without that file there are none.
+the index's weapon lines. Without that file there are none. Each carries
+one fx point, "muzzle", where GTA2's 3D view puts the GTA III muzzle flash:
+data/weapon.dat's fire offset (columns L, M, N) of the line whose model id
+(column V) is the weapon's objs id, when the disc has the file and that
+offset is not (0, 0, 0) (re3 takes it in the right hand's frame, which the
+weapon's own frame is, at the identity); else the middle of the model box's
+face at the far end (from the origin, the hand) of its longest side.
 
 The derived models (tools/gta3_xbox/derived.txt, or --derived PATH; grammar
 in gta3_xbox/derive.py): a list of "<name> <source> <op> ..." lines applied in
@@ -123,6 +129,8 @@ ParticlePass = collections.namedtuple("ParticlePass", "env fx fx_say shad_say co
 LIGHT_DUMMIES = ("headlights", "taillights")
 PEOPLE_DUMMIES = cache.PEOPLE_DUMMIES
 WEAPONS_DFF = "models/Generic/weapons.dff"
+WEAPON_DAT = "data/weapon.dat"        # the weapons' data: the fire offset (L, M, N) and the model id (V) of each
+WEAPON_DAT_FIELDS = 22                # A..W but O (the file's own header: no column O)
 MISC_TXD = "models/misc.txd"          # holds the weapons' textures (colt_all, ak47_all ...) on the disc
 ENV_MAP = "reflection01"            # the cars' env map, in particle.txd (lower case: the dicts' keys)
 CARCOLS_SECTIONS = ("col", "car")
@@ -167,6 +175,30 @@ def parse_ide(text, name="default.ide"):
         except (ValueError, IndexError) as e:
             raise ValueError("%s line %d: %r: %s" % (name, n, raw.strip(), e)) from None
     return cars, objs
+
+
+def parse_weapon_dat(text, name="weapon.dat"):
+    """{model id: (x, y, z)}: each weapon line's fire offset (its fields 12-14,
+    the header's L, M, N) by its model id (field 21, V), for the lines with a
+    model (V not -1) and an offset that is not (0, 0, 0). '#' starts a
+    comment; the line ENDWEAPONDATA ends the data."""
+    out = {}
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.upper() == "ENDWEAPONDATA":
+            break
+        f = line.split()
+        try:
+            if len(f) < WEAPON_DAT_FIELDS:
+                raise ValueError("%d fields, not %d" % (len(f), WEAPON_DAT_FIELDS))
+            offset, model = tuple(float(x) for x in f[11:14]), int(f[20])
+        except ValueError as e:
+            raise ValueError("%s line %d: %r: %s" % (name, n, raw.strip(), e)) from None
+        if model >= 0 and any(offset):
+            out[model] = offset
+    return out
 
 
 def parse_carcols(text, name="carcols.dat"):
@@ -343,9 +375,24 @@ def wheel_model(clump, wheel, dicts, textures):
     return cache.Model(lo, hi, [], "", 1.0, [], [part])
 
 
-def weapon_model(clump, name, dicts, textures):
+def muzzle_point(lo, hi, fire):
+    """A weapon's muzzle (model space): its fire offset fire, unless that is
+    None or (0, 0, 0); else the middle of the box lo..hi's face at the far end
+    of its longest side (the first on a tie): the end farther from the origin
+    (the hand), the positive one on a tie."""
+    if fire is not None and any(fire):
+        return tuple(fire)
+    side = [hi[k] - lo[k] for k in range(3)]
+    k = side.index(max(side))
+    mid = [0.5 * (lo[j] + hi[j]) for j in range(3)]
+    mid[k] = hi[k] if abs(hi[k]) >= abs(lo[k]) else lo[k]
+    return tuple(mid)
+
+
+def weapon_model(clump, name, dicts, textures, fire=None):
     """The model of the weapon "name": the atomic "<name>_l0" at the identity
-    (as the wheels are: the game gives it a fresh frame), or None."""
+    (as the wheels are: the game gives it a fresh frame), or None. Its one fx
+    point is "muzzle" (muzzle_point of its box and fire, its fire offset)."""
     want = (name + "_l0").lower()
     atoms = [a for a in clump.atomics if clump.frames[a.frame].name.lower() == want]
     if not atoms:
@@ -354,7 +401,7 @@ def weapon_model(clump, name, dicts, textures):
         raise ValueError("weapons.dff: %d atomics named %s_l0" % (len(atoms), name))
     part = make_part(clump.frames[atoms[0].frame].name, IDENTITY, atoms[0].geometry, dicts, textures, name)
     lo, hi = bbox([(IDENTITY, atoms[0].geometry)], name)
-    return cache.Model(lo, hi, [], "", 1.0, [], [part])
+    return cache.Model(lo, hi, [], "", 1.0, [], [part], [("muzzle", muzzle_point(lo, hi, fire))])
 
 
 # -- the conversion -----------------------------------------------------------
@@ -532,16 +579,26 @@ def convert_into(iso, folder, derived_path=DERIVED_LIST):
                     cache.write_model(os.path.join(folder, f), wheel_model(wclump, w, wdicts, textures),
                                       cache.VERSION_3)
                     wheel_files.append((w, f))
-            weapon_files = []
+            weapon_files, muzzle_dat, muzzle_box = [], 0, []
             has_weapons_dff = any(p.lower() == WEAPONS_DFF.lower() for p, _ in disc.list())
+            has_weapon_dat = any(p.lower() == WEAPON_DAT for p, _ in disc.list())
             if has_weapons_dff:
                 kclump = rw.read_clump(disc.read(WEAPONS_DFF), "weapons.dff")
                 misc = (read_dict(disc.read(MISC_TXD), "misc.txd")
                         if any(p.lower() == MISC_TXD for p, _ in disc.list()) else {})
+                fire = {}                                    # an objs name -> its fire offset
+                if has_weapon_dat:
+                    for mid, off in parse_weapon_dat(disc.read(WEAPON_DAT).decode("latin-1")).items():
+                        if mid in objs:
+                            fire.setdefault(objs[mid].lower(), off)
                 for w in dict.fromkeys(objs.values()):
-                    model = weapon_model(kclump, w, (generic, misc), textures)
+                    model = weapon_model(kclump, w, (generic, misc), textures, fire.get(w.lower()))
                     if model is None:
                         continue
+                    if w.lower() in fire:
+                        muzzle_dat += 1
+                    else:
+                        muzzle_box.append(w)
                     f = "weapon_%s.g3m" % w.lower()
                     cache.write_model(os.path.join(folder, f), model, cache.VERSION_3)
                     weapon_files.append((w, f))
@@ -562,7 +619,9 @@ def convert_into(iso, folder, derived_path=DERIVED_LIST):
                  % (have["ped_frontseat"], have["ped_backseat"], have["door_lf_dummy"], have["door_rf_dummy"],
                     have["door_lr_dummy"], have["door_rr_dummy"]))
     if weapon_files:
-        lines.append("weapons: %s from weapons.dff" % ", ".join(n for n, _ in weapon_files))
+        lines.append("weapons: %s from weapons.dff; muzzles: %d from weapon.dat's fire offsets%s, the box's far end for %s"
+                     % (", ".join(n for n, _ in weapon_files), muzzle_dat,
+                        "" if has_weapon_dat else " (no %s)" % WEAPON_DAT, ", ".join(muzzle_box) or "none"))
     elif has_weapons_dff:
         lines.append("weapons: none (no atomic <name>_l0 of an objs entry in weapons.dff)")
     else:

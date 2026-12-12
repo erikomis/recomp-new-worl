@@ -66,6 +66,9 @@ typedef struct {
     float headlights[3], taillights[3]; /* as given: one side; GTA III mirrors them across x */
     int has_engine, has_exhaust;    /* v2: the "engine" and "exhaust" points */
     float engine[3], exhaust[3];
+    int has_muzzle;                 /* a weapon's "muzzle" fx point (where the 3D view puts its flash; a cache
+                                       converted before it has none) */
+    float muzzle[3];
     uint8_t role;                   /* G3C_ROLE_*: from the index line that lists the model */
     int has_frontseat, has_backseat;    /* v3: the "ped_frontseat" and "ped_backseat" points */
     float frontseat[3], backseat[3];

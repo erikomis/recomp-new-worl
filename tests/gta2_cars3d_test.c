@@ -116,7 +116,7 @@ static void test_open_fixture_v3(const char *dir)
     m = g3c_model(&c, "testcar");
     CHECK(m != NULL && m->role == G3C_ROLE_CAR);
     if (m) {
-        CHECK(m->nparts == 3 && m->has_engine && m->has_frontseat && m->has_backseat);
+        CHECK(m->nparts == 3 && m->has_engine && m->has_frontseat && m->has_backseat && !m->has_muzzle);
         CHECK(NEAR(m->frontseat[0], 0.40f) && NEAR(m->frontseat[1], 0.07f) && NEAR(m->frontseat[2], -0.26f));
         CHECK(NEAR(m->backseat[0], 0.40f) && NEAR(m->backseat[1], -0.90f) && NEAR(m->backseat[2], -0.26f));
         CHECK(m->door_mask == ((1u << G3C_DOOR_LF) | (1u << G3C_DOOR_RF)));
@@ -129,6 +129,7 @@ static void test_open_fixture_v3(const char *dir)
     w = g3c_weapon(&c, "testgun");
     CHECK(w != NULL && w->role == G3C_ROLE_WEAPON && w->nparts == 1 && w->parts[0].nverts == 3);
     CHECK(w && w->parts[0].subs[0].tex < c.ntextures && w->nwheels == 0 && !w->has_engine && w->door_mask == 0);
+    CHECK(w && w->has_muzzle && NEAR(w->muzzle[0], 0.0f) && NEAR(w->muzzle[1], 0.5f) && NEAR(w->muzzle[2], 0.125f));
     CHECK(g3c_weapon(&c, "testcar") == NULL && g3c_weapon(&c, "testwheel") == NULL && g3c_weapon(&c, "nope") == NULL);
     CHECK(g3c_model(&c, "testgun") == NULL);                       /* a weapon is not a car or a wheel */
     g3c_close(&c);

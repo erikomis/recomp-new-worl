@@ -1,7 +1,7 @@
 /* GTA3 shots for GTA2's 3D view: what is new and testable in drawing GTA2's
  * weapon particles with GTA III's textures (the flamethrower's jet, the
  * electro gun's pieces, the bullet's tracer, the sparks and the impact puff;
- * the flash). Pure C: no game data, no drawing, no allocation. Nothing here
+ * the flash, its owner and the weapon's muzzle). Pure C: no game data, no drawing, no allocation. Nothing here
  * is written to the game. The facts are the shots trace's
  * (.superpowers/sdd/fx2-research/shots-findings.md). */
 #ifndef GTA2_SHOTS3D_H
@@ -163,6 +163,27 @@ void g3sh_puffs_step(g3sh_puffs_t *q, float now);
  * and its first tick (the same life, the same picture). */
 int g3sh_flash_pick(uint32_t addr, uint32_t tick0);
 #define G3SH_FLASH_SIZE 0.25f       /* block: the side of its camera-facing quad, by eye */
+
+/* 1 when a flash sighting draws GTA III's flash: the life's first frame (phase 0, rel 0xC6) on its first tick (the
+ * slot's tick0). A slot the full table took from a live flash is reborn at its 2nd or 3rd tick with tick0 that tick:
+ * its phase, not tick0, tells it is no new life, so no second flash is drawn. */
+int g3sh_flash_first(int phase, uint32_t tick, uint32_t tick0);
+
+/* The flash's owner (shots-findings 1: the flash stands G3SH_FLASH_AHEAD in front of its shooter along the sprite's
+ * axis, 177 of 177 lives): the people drawn as GTA III models this frame, by their ped and place (blocks). */
+typedef struct { uint32_t ped; float pos[3]; } g3sh_ped_t;
+#define G3SH_FLASH_AHEAD 0.304f     /* block: the flash in front of its shooter (shots-findings 1, 177 of 177 lives) */
+#define G3SH_OWNER_TOL 0.1f         /* block: more than a running ped's 1/16 block a tick (gta2_view3d_peds.h) */
+/* The index of the ped of p[0..n) nearest in xy to flash - G3SH_FLASH_AHEAD * axis (axis: the flash sprite's,
+ * g3sh_axis), if it is within G3SH_OWNER_TOL of it (the first on a tie); else -1. */
+int g3sh_flash_owner(const g3sh_ped_t *p, int n, const float flash[3], const float axis[3]);
+
+/* A GTA III weapon's muzzle in the world: m its model-to-world matrix as drawn (3 rows of 4, row-major: the people's
+ * W_ped * hand * V3D_WEAPON_FIX), muzzle its "muzzle" point (model space), lo..hi its box. pos = m * muzzle; dir the
+ * box's longest side (the first on a tie) toward its far end (the end farther from the origin, the hand; the positive
+ * one on a tie: the converter's rule) through m's rotation, unit. 0, or -1 when that axis has no length in the world
+ * (pos is still set, dir left as it was). */
+int g3sh_muzzle(const float m[12], const float muzzle[3], const float lo[3], const float hi[3], float pos[3], float dir[3]);
 
 /* ---- the textures ------------------------------------------------------- */
 

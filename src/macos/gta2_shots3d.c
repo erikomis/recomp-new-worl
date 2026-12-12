@@ -1,6 +1,6 @@
 /* GTA3 shots for GTA2's 3D view: the axis, the ribbon, the mean colour, the
- * bullets' kinds, the table of followed particles and the textures each kind
- * needs. See gta2_shots3d.h. */
+ * bullets' kinds, the table of followed particles, the flash's owner and the
+ * weapon's muzzle, and the textures each kind needs. See gta2_shots3d.h. */
 #include "gta2_shots3d.h"
 
 #include <math.h>
@@ -262,6 +262,38 @@ int g3sh_flash_pick(uint32_t addr, uint32_t tick0)
     uint32_t x = addr * 2654435761u ^ (tick0 + 0x9E3779B9u) * 0x85EBCA6Bu;   /* the same mix as the effects' hash01 */
     x ^= x >> 16, x *= 0x7FEB352Du, x ^= x >> 15, x *= 0x846CA68Bu, x ^= x >> 16;
     return (int)((x >> 8) * 4u >> 24);                  /* the top two of its 24 bits' range: 0..3 */
+}
+
+int g3sh_flash_first(int phase, uint32_t tick, uint32_t tick0)
+{
+    return phase == 0 && tick == tick0;
+}
+
+int g3sh_flash_owner(const g3sh_ped_t *p, int n, const float flash[3], const float axis[3])
+{
+    float bx = flash[0] - G3SH_FLASH_AHEAD * axis[0], by = flash[1] - G3SH_FLASH_AHEAD * axis[1];
+    float best = G3SH_OWNER_TOL;
+    int i, at = -1;
+    for (i = 0; p && i < n; i++) {
+        float d = hypotf(p[i].pos[0] - bx, p[i].pos[1] - by);
+        if (d <= best && (at < 0 || d < best)) best = d, at = i;
+    }
+    return at;
+}
+
+int g3sh_muzzle(const float m[12], const float muzzle[3], const float lo[3], const float hi[3], float pos[3], float dir[3])
+{
+    float side[3], d[3], l, sign;
+    int i, k = 0;
+    for (i = 0; i < 3; i++) pos[i] = m[i * 4] * muzzle[0] + m[i * 4 + 1] * muzzle[1] + m[i * 4 + 2] * muzzle[2] + m[i * 4 + 3];
+    for (i = 0; i < 3; i++) side[i] = hi[i] - lo[i];
+    for (i = 1; i < 3; i++) if (side[i] > side[k]) k = i;
+    sign = fabsf(hi[k]) >= fabsf(lo[k]) ? 1.0f : -1.0f;
+    for (i = 0; i < 3; i++) d[i] = sign * m[i * 4 + k];
+    l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!(l >= 1e-9f)) return -1;                   /* a flat matrix (or NaN): no axis */
+    for (i = 0; i < 3; i++) dir[i] = d[i] / l;
+    return 0;
 }
 
 int g3sh_have(const int tex[G3SH_TEXS], int kind)

@@ -509,6 +509,83 @@ static void test_flash_dual_pistol(void)
     CHECK(flashes == 1 && bullets == 2);
 }
 
+/* A replaced live flash slot (the table full) is reborn on the life's 2nd tick with tick0 that tick: only the life's
+ * first frame (phase 0) on its first tick draws the flash. */
+static void test_flash_first_guard(void)
+{
+    static g3sh_track_t track;
+    const float p[3] = { 3, 4, 1 };
+    const g3sh_slot_t *s;
+    int born, i, ok = 1;
+    CHECK(g3sh_flash_first(0, 10, 10) == 1);
+    CHECK(g3sh_flash_first(0, 11, 10) == 0);        /* the life's later tick */
+    CHECK(g3sh_flash_first(1, 11, 11) == 0);        /* a slot reborn at 0xC7 */
+    CHECK(g3sh_flash_first(2, 12, 12) == 0);
+    g3sh_track_init(&track);
+    s = g3sh_track_note(&track, 0x2000, G3FX_FLASH, 0xC6, p, 10, &born);
+    CHECK(born && g3sh_flash_first(0, 10, s->tick0));
+    for (i = 0; i < G3SH_TRACK; i++) {               /* every slot taken by tick 11's others: the flash's goes */
+        s = g3sh_track_note(&track, 0x10000 + 0x40u * (uint32_t)i, G3FX_BULLET, -1, p, 11, &born);
+        if (!born) ok = 0;
+    }
+    CHECK(ok && track.replaced >= 1);
+    s = g3sh_track_note(&track, 0x2000, G3FX_FLASH, 0xC7, p, 11, &born);
+    CHECK(born && s->tick0 == 11);                   /* reborn: its tick0 is now */
+    CHECK(g3sh_flash_first(1, 11, s->tick0) == 0);   /* ...but not its first frame: no second flash */
+}
+
+/* The flash's owner: the ped nearest in xy to the point G3SH_FLASH_AHEAD behind the flash along its axis. */
+static void test_flash_owner_back(void)
+{
+    const g3sh_ped_t peds[2] = { { 0x100, { 10, 10, 2 } }, { 0x200, { 10.2f, 10.304f, 2 } } };
+    const g3sh_ped_t swapped[2] = { { 0x200, { 10.2f, 10.304f, 2 } }, { 0x100, { 10, 10, 2 } } };
+    const float flash[3] = { 10, 10.304f, 2 }, axis[3] = { 0, 1, 0 };
+    CHECK(g3sh_flash_owner(peds, 2, flash, axis) == 0);
+    CHECK(g3sh_flash_owner(swapped, 2, flash, axis) == 1);   /* the one nearer the flash itself is not picked */
+    CHECK(g3sh_flash_owner(peds, 0, flash, axis) == -1);
+    CHECK(G3SH_FLASH_AHEAD == 0.304f && G3SH_OWNER_TOL == 0.1f);
+}
+static void test_flash_owner_tol(void)
+{
+    const g3sh_ped_t lone[1] = { { 0x100, { 10.15f, 10, 2 } } };   /* 0.15 off the back point (10, 10) */
+    const float flash[3] = { 10, 10.304f, 2 }, axis[3] = { 0, 1, 0 };
+    CHECK(g3sh_flash_owner(lone, 1, flash, axis) == -1);
+}
+static void test_flash_owner_nearest(void)
+{
+    /* the back point of a flash at (5.304, 3) along +x is (5, 3); z plays no part */
+    const g3sh_ped_t peds[2] = { { 0x100, { 5, 3.02f, 9 } }, { 0x200, { 5.08f, 3, 2 } } };
+    const g3sh_ped_t swapped[2] = { { 0x200, { 5.08f, 3, 2 } }, { 0x100, { 5, 3.02f, 9 } } };
+    const float flash[3] = { 5.304f, 3, 2 }, axis[3] = { 1, 0, 0 };
+    CHECK(g3sh_flash_owner(peds, 2, flash, axis) == 0);
+    CHECK(g3sh_flash_owner(swapped, 2, flash, axis) == 1);
+}
+
+/* The muzzle through a weapon's drawn matrix: the point, and the box's long axis toward its far end, in the world. */
+static void test_muzzle_world(void)
+{
+    const float lo[3] = { -0.1f, -0.02f, -0.03f }, hi[3] = { 0.4f, 0.02f, 0.05f }, mz[3] = { 0.4f, 0, 0.01f };
+    /* turned a quarter about z (x -> y), scaled 0.2, at (10, 20, 2) */
+    const float m[12] = { 0, -0.2f, 0, 10, 0.2f, 0, 0, 20, 0, 0, 0.2f, 2 };
+    float pos[3], dir[3];
+    CHECK(g3sh_muzzle(m, mz, lo, hi, pos, dir) == 0);
+    CHECK(NEAR(pos[0], 10) && NEAR(pos[1], 20.08f) && NEAR(pos[2], 2.002f));
+    CHECK(NEAR(dir[0], 0) && NEAR(dir[1], 1) && NEAR(dir[2], 0));
+    /* a box longer toward -y: the axis points there */
+    {
+        const float lo2[3] = { -0.01f, -0.6f, -0.02f }, hi2[3] = { 0.01f, 0.1f, 0.02f }, mz2[3] = { 0, -0.6f, 0 };
+        const float id[12] = { 1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3 };
+        CHECK(g3sh_muzzle(id, mz2, lo2, hi2, pos, dir) == 0);
+        CHECK(NEAR(pos[0], 1) && NEAR(pos[1], 1.4f) && NEAR(pos[2], 3));
+        CHECK(NEAR(dir[0], 0) && NEAR(dir[1], -1) && NEAR(dir[2], 0));
+    }
+    /* a flat matrix: no axis */
+    {
+        const float flat[12] = { 0 };
+        CHECK(g3sh_muzzle(flat, mz, lo, hi, pos, dir) == -1);
+    }
+}
+
 int main(void)
 {
     test_axis();
@@ -536,6 +613,11 @@ int main(void)
     test_flash_pick_stable();
     test_flash_one_per_life();
     test_flash_dual_pistol();
+    test_flash_first_guard();
+    test_flash_owner_back();
+    test_flash_owner_tol();
+    test_flash_owner_nearest();
+    test_muzzle_world();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_shots3d: all tests passed\n");
     return 0;

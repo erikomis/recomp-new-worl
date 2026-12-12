@@ -1742,6 +1742,18 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
          * driver and up to 3 passengers (seated_draw); a car that is no model has its people counted, not drawn */
         for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_CAR) seated_draw(e, &g_spr[i], i, me);
     }
+    /* ...the people just drawn as models, for the effects' muzzle flash (its shooter: gta2_view3d_fx_peds); those past
+     * V3D_FX_PEDS are counted there */
+    if (fx) {
+        static g3sh_ped_t shooters[V3D_FX_PEDS];
+        int nshoot = 0;
+        for (int i = 0; peds && i < g_nspr; i++) {
+            if (g_spr[i].kind != K_PED || !model[i] || !g_spr[i].ped) continue;
+            if (nshoot < V3D_FX_PEDS) shooters[nshoot].ped = g_spr[i].ped, memcpy(shooters[nshoot].pos, g_spr[i].pos, sizeof shooters[0].pos);
+            nshoot++;
+        }
+        gta2_view3d_fx_peds(shooters, nshoot);
+    }
     /* GTA III's street props for the loose objects (gta2_view3d_props.h): types 4 and 5 only (obj_read), each by its
      * model's table line (a model drawn queues its blob shadow before the flush below; a decal's card is laid flat);
      * a traffic light's lamp bar then lights its housing model's lamp (its card left out), or, with no lamp to light,

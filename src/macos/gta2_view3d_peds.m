@@ -60,6 +60,7 @@
 #include "gta2_peds3d_arms.h"
 #include "gta2_peds3d_car.h"
 #include "gta2_peds3d_fall.h"
+#include "gta2_shots3d.h"
 #include "gta2_view3d.h"
 #include "gta2_view3d_carfit.h"
 #include "gta2_view3d_cars.h"
@@ -152,6 +153,10 @@ static double g_prev_t;
 static int g_have_t;
 static float g_dt;
 static uint64_t g_tick;
+/* The frame's muzzles (gta2_view3d_peds_muzzle): a weapon drawn in a hand notes its ped's, emptied each frame. */
+typedef struct { uint32_t ped; float pos[3], dir[3]; } muzzle_t;
+static muzzle_t g_muzzle[V3D_MUZZLES];
+static int g_nmuzzle;
 
 /* The 5 s line's counts. */
 static uint32_t g_rep_t0;
@@ -174,6 +179,9 @@ static uint64_t g_n_lying, g_n_dead, g_n_falling, g_n_getup, g_n_nofall, g_n_hel
  * no layer) */
 static uint64_t g_n_armed, g_n_wclip, g_n_punch, g_n_throw, g_n_wdrawn, g_n_wnot[G3PA_W_REASONS], g_n_wunknown, g_n_armclip,
     g_n_noupper;
+/* ...the shots (6b): the weapons drawn with no muzzle point (a cache converted before it), and the muzzles past
+ * V3D_MUZZLES a frame (not noted: their flash stays at GTA2's place) */
+static uint64_t g_n_nomuzzle, g_n_muzzle_lost;
 
 /* Part A's memory in a slot's user[0] (a slot reset zeroes it): */
 #define U_PULLED 0x01u       /* the ped pulled a driver out (a pull-out seen in state 6 or 9): state 6's get-in follows one */
@@ -573,7 +581,7 @@ static int model_of_name(const char *name) {
 typedef struct { float col[4]; float shade[4]; float sun[4]; float light[4]; } pd_t;   /* the shader's PD */
 
 int gta2_view3d_peds_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, double game_t, uint64_t tick, int reset) {
-    g_frame_ok = 0, g_bound = 0;
+    g_frame_ok = 0, g_bound = 0, g_nmuzzle = 0;
     if (g_exit) return 0;
     if (!g_draw_thread_set) g_draw_thread = pthread_self(), g_draw_thread_set = 1;
     int want = gta_menu_gta2_peds3d();
@@ -722,9 +730,39 @@ static void weapon_note(int r, int type, const char *name, int mi) {
     fprintf(stderr, "[3d] peds: armed peds drawn without the weapon in hand: %s\n", why);
 }
 
+/* The shots (6b): the muzzle of a weapon drawn in ped's hand at mw (its drawn matrix), noted for the frame
+ * (gta2_view3d_peds_muzzle). A weapon with no muzzle point (a cache converted before it) is counted and said once. */
+static void muzzle_note(uint32_t ped, const char *name, const float mw[12]) {
+    const g3c_model_t *wm = gta2_view3d_cars_weapon_model(name);
+    muzzle_t mz;
+    if (!wm || !ped) return;
+    if (!wm->has_muzzle) {
+        static int said;
+        g_n_nomuzzle++;
+        if (!said++)
+            fprintf(stderr, "[3d] peds: the weapon %s has no muzzle point (a cars cache converted before it; convert again): "
+                    "its flash stays at GTA2's place\n", name);
+        return;
+    }
+    if (g3sh_muzzle(mw, wm->muzzle, wm->bbox_min, wm->bbox_max, mz.pos, mz.dir) != 0) return;   /* a flat matrix: none */
+    if (g_nmuzzle >= V3D_MUZZLES) { g_n_muzzle_lost++; return; }
+    mz.ped = ped;
+    g_muzzle[g_nmuzzle++] = mz;
+}
+
+int gta2_view3d_peds_muzzle(uint32_t ped, float pos[3], float dir[3]) {
+    for (int i = 0; ped && i < g_nmuzzle; i++)
+        if (g_muzzle[i].ped == ped) {
+            memcpy(pos, g_muzzle[i].pos, sizeof g_muzzle[i].pos), memcpy(dir, g_muzzle[i].dir, sizeof g_muzzle[i].dir);
+            return 1;
+        }
+    return 0;
+}
+
 /* Part C: the weapon name (an exact default.ide name, g3pa_weapon_t.model) in model mi's right hand, posed (world: the
  * bone world matrices g3p_act_finish gave) and placed at w: drawn by the cars' cache at W_ped * hand * V3D_WEAPON_FIX,
- * lit and faded as the ped; the people's pipeline bound again after it. Not drawn: counted and said by reason. */
+ * lit and faded as the ped; the people's pipeline bound again after it; its muzzle noted for the frame (muzzle_note).
+ * Not drawn: counted and said by reason. */
 static void weapon_in_hand(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi, float world[G3P_MAX_BONES][12],
                            const float w[12], const char *name) {
     const g3p_model_t *m = &g_c.models[mi];
@@ -740,7 +778,7 @@ static void weapon_in_hand(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, in
         m34_mul(mw, fix, mw);
         int drawn = gta2_view3d_cars_weapon(e, g_u, g_ulen, name, mw, p->shade, p->alpha);
         bind_frame(e);                               /* the encoder holds the cars' pipeline: the people's again */
-        if (drawn) { g_n_wdrawn++; return; }
+        if (drawn) { g_n_wdrawn++, muzzle_note(p->ped, name, mw); return; }
         r = G3PA_W_NO_GPU;
     }
     g_n_wnot[r]++;
@@ -1155,7 +1193,7 @@ void gta2_view3d_peds_end(void) {
             "%.1f, past 3 %.1f, the car not a model %.1f, no model or clip %.1f; armed %.1f (weapons drawn %.1f; not drawn: "
             "no cars cache %.1f, an old cars cache %.1f, not in it %.1f, no SRhand %.1f, not made on the GPU %.1f), firing "
             "or a bat raised (the weapon's clip) %.1f, punching %.1f, throwing %.1f, unknown weapon types %.1f, combat clip "
-            "missing %.1f, no upper body %.1f\n",
+            "missing %.1f, no upper body %.1f; weapons with no muzzle point %.1f, muzzles past %d a frame %llu\n",
             (unsigned long long)g_rep_frames, g_n_model / f, g_n_door3d / f, g_n_doorfb / f, g_n_jacked / f, g_n_hold / f,
             g_n_lying / f, g_n_dead / f, g_n_falling / f, g_n_getup / f, g_n_nofall / f, nheld / f, held,
             kept / f, st, nopose, g_n_hidden / f, g_n_car / f, g_n_nokey / f, g_n_missing / f, g_n_nogpu / f,
@@ -1163,12 +1201,14 @@ void gta2_view3d_peds_end(void) {
             g_n_shuffle / f, g_n_seat_none / f, g_n_seat_past / f, g_n_seat_nocar / f, g_n_seat_nomodel / f,
             g_n_armed / f, g_n_wdrawn / f, g_n_wnot[G3PA_W_NO_CACHE] / f, g_n_wnot[G3PA_W_OLD_CACHE] / f,
             g_n_wnot[G3PA_W_NO_MODEL] / f, g_n_wnot[G3PA_W_NO_HAND] / f, g_n_wnot[G3PA_W_NO_GPU] / f, g_n_wclip / f,
-            g_n_punch / f, g_n_throw / f, g_n_wunknown / f, g_n_armclip / f, g_n_noupper / f);
+            g_n_punch / f, g_n_throw / f, g_n_wunknown / f, g_n_armclip / f, g_n_noupper / f, g_n_nomuzzle / f, V3D_MUZZLES,
+            (unsigned long long)g_n_muzzle_lost);
     g_rep_t0 = t, g_rep_frames = g_n_model = g_n_hidden = g_n_car = g_n_nokey = g_n_missing = g_n_nogpu = g_n_full = g_n_unread = 0;
     g_n_door3d = g_n_doorfb = g_n_jacked = g_n_hold = g_n_clipmiss = g_n_noscale = 0;
     g_n_seat_drv = g_n_seat_pas = g_n_shuffle = g_n_seat_none = g_n_seat_past = g_n_seat_nocar = g_n_seat_nomodel = 0;
     g_n_lying = g_n_dead = g_n_falling = g_n_getup = g_n_nofall = 0;
     g_n_armed = g_n_wclip = g_n_punch = g_n_throw = g_n_wdrawn = g_n_wunknown = g_n_armclip = g_n_noupper = 0;
+    g_n_nomuzzle = g_n_muzzle_lost = 0;
     memset(g_n_wnot, 0, sizeof g_n_wnot);
     memset(g_n_state, 0, sizeof g_n_state);
     memset(g_n_held, 0, sizeof g_n_held);

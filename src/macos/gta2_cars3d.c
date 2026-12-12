@@ -205,6 +205,9 @@ static int load_model(g3c_model_t *m, const char *dir, const char *file, uint32_
                 float *dst = ex ? m->exhaust : m->engine;
                 for (k = 0; k < 3; k++) dst[k] = f32at(p + 24 + 4 * k);
                 if (ex) m->has_exhaust = 1; else m->has_engine = 1;
+            } else if (!strcmp(nm, "muzzle") && !m->has_muzzle) {
+                for (k = 0; k < 3; k++) m->muzzle[k] = f32at(p + 24 + 4 * k);
+                m->has_muzzle = isfinite(m->muzzle[0]) && isfinite(m->muzzle[1]) && isfinite(m->muzzle[2]);   /* else none */
             }
             r.at += 36;
         }

@@ -56,6 +56,12 @@
  * is drawn with its clips. Every
  * state is now drawn, held at the last 3D pose, or counted.
  *
+ * The shots (gta2_shots3d.h, 6b): a weapon drawn in a hand notes its muzzle
+ * for the frame (gta2_view3d_peds_muzzle): its "muzzle" point (the cars
+ * converter writes it: data/weapon.dat's fire offset, else the box's far end)
+ * through the matrix it was drawn with. The effects centre GTA III's muzzle
+ * flash there.
+ *
  * Only what is drawn changes: the game's memory is read, never written.
  */
 #ifndef GTA2_VIEW3D_PEDS_H
@@ -159,6 +165,14 @@ typedef struct {
 } v3d_seated_t;
 #define V3D_SEAT_NONE (-1)   /* a passenger the model has no seat for */
 #define V3D_SEAT_PAST (-2)   /* a passenger past the 3 drawn (decision 5) */
+
+/* The frame's muzzle of ped (v3d_ped_t.ped): 1 when that ped was drawn this frame with a GTA III weapon in its hand
+ * that has a muzzle point, pos that point through the weapon's drawn matrix (blocks) and dir the weapon's long axis in
+ * the world (unit, g3sh_muzzle); else 0 (not drawn as a model, unarmed, its weapon not drawn, a cache without the
+ * point: said once, or past V3D_MUZZLES this frame: counted). Valid from the people's draw to the next
+ * gta2_view3d_peds_frame; nothing is read from the game. */
+#define V3D_MUZZLES 256
+int gta2_view3d_peds_muzzle(uint32_t ped, float pos[3], float dir[3]);
 
 void gta2_view3d_peds_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D people" says gta3 */
 void gta2_view3d_peds_exit(void);       /* gta2_main.c's exit (any thread), as gta2_view3d_cars_exit */

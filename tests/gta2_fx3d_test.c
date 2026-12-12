@@ -182,8 +182,6 @@ static void test_emit_rate(void)
     CHECK(g3fx_emit_rate(G3C_BURNING, G3FX_RING) == 0 && g3fx_emit_rate(99, G3FX_FIRE) == 0);
 }
 
-/* The sparks (0x7F..0x82, 6 ticks: bullet impacts and car scrapes alike): the exact range the shots trace saw
- * (shots-findings 5), the neighbours not sparks. */
 /* The muzzle flash (0xC6..0xC8, 3 ticks): the range the shots trace saw, the neighbours not flashes. */
 static void test_classify_flash(void)
 {
@@ -194,6 +192,8 @@ static void test_classify_flash(void)
     CHECK(classify(0xC9, &phase, &len) == G3FX_NONE && phase == 0 && len == 0);
 }
 
+/* The sparks (0x7F..0x82, 6 ticks: bullet impacts and car scrapes alike): the exact range the shots trace saw
+ * (shots-findings 5), the neighbours not sparks. */
 static void test_classify_spark(void)
 {
     int phase, len;
