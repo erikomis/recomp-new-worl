@@ -172,6 +172,12 @@ def main():
     parser.add_argument("--props3d-dir", type=Path,
                         help="the GTA III props' folder (default: gta3-props beside --binary, if it is there; "
                              "given or found, it goes into the session's gta2-macos.ini)")
+    parser.add_argument("--marks3d", choices=("gta3", "simple"),
+                        help="the 3D view's mission arrows: GTA III's arrow model or the simple arrow (into the session's "
+                             "gta2-macos.ini, with the markers' folder)")
+    parser.add_argument("--marks3d-dir", type=Path,
+                        help="the GTA III markers' folder (default: gta3-marks beside --binary, if it is there; "
+                             "given or found, it goes into the session's gta2-macos.ini)")
     parser.add_argument("--eager-locks", action="store_true",
                         help="read GPU pixels back at every DirectDraw lock (the earlier behaviour), for comparison")
     args = parser.parse_args()
@@ -227,12 +233,14 @@ def main():
     # the models' folder (the user's own converted disc, never copied) and the option, when asked or present.
     # The people likewise (src/macos/gta2_view3d_peds.h): their table and animation groups beside the binary.
     # The street props likewise (src/macos/gta2_view3d_props.h): their table beside the binary.
+    # The markers (src/macos/gta2_view3d_marks.h): the option and the folder, no table.
     for name in ("gta2-gta3-cars.txt", "gta2-gta3-peds.txt", "gta3-ped-animgroups.txt", "gta2-gta3-props.txt"):
         if (binary.parent / name).is_file():
             shutil.copy2(binary.parent / name, session_host / name)
     cars_dir = args.cars3d_dir.resolve() if args.cars3d_dir else binary.parent / "gta3-cars"
     peds_dir = args.peds3d_dir.resolve() if args.peds3d_dir else binary.parent / "gta3-peds"
     props_dir = args.props3d_dir.resolve() if args.props3d_dir else binary.parent / "gta3-props"
+    marks_dir = args.marks3d_dir.resolve() if args.marks3d_dir else binary.parent / "gta3-marks"
     ini = ""
     if args.cars3d or args.cars3d_dir or args.fx3d or args.water3d or cars_dir.is_dir():
         ini += "cars3d=%s\ncars3d_dir=%s\n%s%s" % (args.cars3d or "gta3", cars_dir, "fx3d=%s\n" % args.fx3d if args.fx3d else "",
@@ -241,6 +249,8 @@ def main():
         ini += "peds3d=%s\npeds3d_dir=%s\n" % (args.peds3d or "gta3", peds_dir)
     if args.props3d or args.props3d_dir or props_dir.is_dir():
         ini += "props3d=%s\nprops3d_dir=%s\n" % (args.props3d or "gta3", props_dir)
+    if args.marks3d or args.marks3d_dir or marks_dir.is_dir():
+        ini += "marks3d=%s\nmarks3d_dir=%s\n" % (args.marks3d or "gta3", marks_dir)
     if ini:
         (session_host / "gta2-macos.ini").write_text("[game]\n" + ini)
     binary_hash = hashlib.sha256(session_binary.read_bytes()).hexdigest()

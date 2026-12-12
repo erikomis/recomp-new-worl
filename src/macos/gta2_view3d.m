@@ -2531,7 +2531,7 @@ static uint32_t g_arrow_key;                         /* the arrow drawn: its fra
 static const void *g_arrow_tex;
 static int (*g_arrow_prev)(const void *, const void *, const void *, const void *);
 static uint32_t g_ar_t0;
-static uint64_t g_ar_frames, g_ar_shown, g_ar_view, g_ar_edge, g_ar_unseen, g_ar_dropped;
+static uint64_t g_ar_frames, g_ar_shown, g_ar_view, g_ar_edge, g_ar_unseen, g_ar_dropped, g_ar_model, g_ar_simple;
 
 static uint32_t arrows_va(void) { uint32_t h = MEM32(HUD_VA); return h ? h + ARROWS_OF_HUD : 0; }
 static uint32_t arrow_counter(void) { uint32_t p = MEM32(ARROW_COUNTER_VA); return p ? MEM32(p) : 0; }
@@ -2631,21 +2631,34 @@ static void arrows_report(void) {
     if (!g_ar_t0) g_ar_t0 = t;
     if (t - g_ar_t0 < 5000) return;
     if (g_ar_shown || g_ar_unseen)
-        fprintf(stderr, "[3d] arrows: %llu shown in 3D over %llu frames (%llu over their targets, %llu on the edge), "
-                "%llu left to the 2D (the sprite's colour not seen yet), %llu 2D triangles dropped\n",
+        fprintf(stderr, "[3d] arrows: %llu shown in 3D over %llu frames (%llu over their targets: %llu as GTA III's arrow, %llu simple; "
+                "%llu on the edge), %llu left to the 2D (the sprite's colour not seen yet), %llu 2D triangles dropped\n",
                 (unsigned long long)g_ar_shown, (unsigned long long)g_ar_frames, (unsigned long long)g_ar_view,
+                (unsigned long long)g_ar_model, (unsigned long long)g_ar_simple,
                 (unsigned long long)g_ar_edge, (unsigned long long)g_ar_unseen, (unsigned long long)g_ar_dropped);
-    g_ar_t0 = t, g_ar_frames = g_ar_shown = g_ar_view = g_ar_edge = g_ar_unseen = g_ar_dropped = 0;
+    g_ar_t0 = t, g_ar_frames = g_ar_shown = g_ar_view = g_ar_edge = g_ar_unseen = g_ar_dropped = g_ar_model = g_ar_simple = 0;
 }
 static void marks_check(int i, uint32_t a, uint32_t tg, const float vp[16]);   /* GTA2_3D_CHECK=marks, beside fx_level_update */
+static int marks_class(uint32_t tg);                 /* the class of a target, from its type [tg+0x10] (beside marks_check) */
+/* Each arrow in view is GTA III's arrow model (gta2_view3d_marks.m's cache, "3D markers" gta3) or, with the option
+ * simple or no arrow model, the simple arrow (v3d_arrow_3d), as v3d_mark_plan says; the vertices go into this frame's
+ * buffer of the marks' ring. */
 static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const float view[16], float W, float H, const v3d_uni_t *u) {
+    gta2_view3d_marks_frame();                       /* once a 3D pass: the ring's next buffer */
     g_ar_frames++;
     arrows_report();
     uint32_t base = arrows_va();
     if (!base || MEM8(0x005EAD64u) || !g_atlas) return;   /* no HUD this frame: no arrow */
     static int log = -1;
     if (log < 0) log = getenv("GTA2_3D_ARROW_LOG") != NULL;
-    static v3d_svert_t o[V3D_ARROW_N * (2 * V3D_ARROW_VERTS + V3D_EDGE_VERTS)];
+    const g3k_cache_t *mk = gta2_view3d_marks_cache();
+    const g3c_model_t *am = mk && mk->have_arrow && mk->arrow.nparts ? &mk->arrow : NULL;
+    int per = V3D_ARROW_VERTS;                       /* the vertices of one arrow over its target, at most */
+    if (am && (int)(am->parts[0].nidx / 3 * 3) > per) per = (int)(am->parts[0].nidx / 3 * 3);
+    size_t room = (size_t)V3D_ARROW_N * (size_t)(2 * per + V3D_EDGE_VERTS);   /* each arrow, its ghost, its edge */
+    id<MTLBuffer> vb = gta2_view3d_marks_ring(sizeof(v3d_svert_t) * room);
+    if (!vb) return;                                 /* said once: g_arrow_drawn stays clear, the 2D draws them */
+    v3d_svert_t *o = (v3d_svert_t *)vb.contents;
     int n3 = 0, ne = 0;
     v3d_svert_t edge[V3D_ARROW_N * V3D_EDGE_VERTS];
     uint8_t mark[V3D_ARROW_N] = { 0 };                /* drawn: 1 over its target, 2 on the edge (its 2D goes once drawn) */
@@ -2691,10 +2704,21 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
             fprintf(stderr, "[3d] arrow %d colour %d target kind %u at %.2f %.2f %.2f %s rgba %.2f %.2f %.2f %.2f tick %u\n", i, code,
                     MEM32(tg + 0x10), p[0], p[1], p[2], in ? "in view" : "out of view", rgba[0], rgba[1], rgba[2], rgba[3], TICK16());
         if (rgba[3] <= 0) { g_arrow_drawn[i] = 1; continue; }   /* the brief's flash, off: the 2D's goes too */
-        if (in) {
+        unsigned plan = v3d_mark_plan(in, marks_class(tg), am != NULL, 0, 0);   /* this pass draws no cylinder and no radar dot */
+        if (plan & (V3D_MARK_MODEL | V3D_MARK_SIMPLE)) {
             float d = hypotf(hypotf(p[0] - g_cam.eye[0], p[1] - g_cam.eye[1]), p[2] - g_cam.eye[2]);
-            float tip[3] = { p[0], p[1], p[2] + v3d_arrow_lift(g_game_t) };
-            n3 += v3d_arrow_3d(o + n3, tip, fmaxf(1.0f, d / 20.0f), right, head, rgba);   /* at least its size, and ~20 px far off */
+            float tip[3] = { p[0], p[1], p[2] + v3d_arrow_lift(g_game_t) }, sc = fmaxf(1.0f, d / 20.0f);   /* at least its size, and ~20 px far off */
+            int k = plan & V3D_MARK_MODEL ? v3d_mark_arrow(o + n3, per, am, V3D_MARK_ARROW_TIP, V3D_MARK_HEAD_FRAC, tip, sc,
+                                                           v3d_mark_spin(g_game_t), g_cam.eye, rgba, head) : 0;
+            if (k > 0) n3 += k, g_ar_model++;
+            else {
+                if (plan & V3D_MARK_MODEL) {
+                    static int said;
+                    if (!said) said = 1, fprintf(stderr, "[3d] marks: GTA III's arrow gave %d vertices (%d room); the simple arrow drawn\n", k, per);
+                }
+                n3 += v3d_arrow_3d(o + n3, tip, sc, right, head, rgba);
+                g_ar_simple++;
+            }
             g_ar_view++, mark[i] = 1;
         } else {
             ne += v3d_arrow_edge(edge + ne, clip, W, H, head, NULL, NULL);
@@ -2705,14 +2729,9 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
     memcpy(o + n3, o, sizeof o[0] * (size_t)n3);     /* the same arrows again, faint: where a wall hides them */
     for (int k = n3; k < 2 * n3; k++) o[k].col[3] = ARROW_GHOST;
     memcpy(o + 2 * n3, edge, sizeof edge[0] * (size_t)ne);
-    id<MTLBuffer> vb = [g_atlas.device newBufferWithBytes:o length:sizeof o[0] * (size_t)(2 * n3 + ne) options:MTLResourceStorageModeShared];
-    if (!vb) {                                       /* g_arrow_drawn stays clear: the 2D draws them */
-        static int said;
-        if (!said) said = 1, fprintf(stderr, "[3d] arrows: no vertex buffer for %d vertices; that frame's arrows left to the 2D\n", 2 * n3 + ne);
-        return;
-    }
     v3d_uni_t w = *u, s = *u;
     w.fog[2] = 0;                                    /* a pointer: not lost in the fog */
+    memset(w.ao, 0, sizeof w.ao), memset(s.ao, 0, sizeof s.ao);   /* no ambient occlusion on the arrows */
     memset(s.vp, 0, sizeof s.vp), s.vp[0] = s.vp[5] = s.vp[10] = s.vp[15] = 1, s.fog[2] = 0;   /* the edge's: clip space as given */
     [e setCullMode:MTLCullModeNone];
     [e setVertexBuffer:vb offset:0 atIndex:0];
@@ -2740,7 +2759,6 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:(NSUInteger)(2 * n3) vertexCount:(NSUInteger)ne];
         for (int i = 0; i < V3D_ARROW_N; i++) if (mark[i] == 2) g_arrow_drawn[i] = 1;
     }                                                /* else no pipeline (said once): those left to the 2D */
-    [vb release];
 }
 
 static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
@@ -2895,6 +2913,10 @@ static void marks_level_update(void) {
             fprintf(stderr, "[3d] marks: target type %d -> %06X, not one of the five known destinations: unknown (an arrow, no "
                     "cylinder)\n", k, dest[k]);
 }
+/* An arrow target's class: its type [tg+0x10] through the level's table (unknown when the table was not read). */
+static int marks_class(uint32_t tg) {
+    return g_tgt_cls_ok ? v3d_tgt_class(g_tgt_cls, MEM32(tg + 0x10)) : V3D_TGT_UNKNOWN;
+}
 /* GTA2_3D_CHECK=marks: every 30 frames, each shown arrow's target type, its class, the arrow's colour and whether the
  * target is in view; and once in those frames the game's own view rectangle (g_rect.saved, before the widening: Q14,
  * x0 x1 y0 y1, gta2_view3d_live.h) beside the camera's target, to confirm its units. */
@@ -2914,7 +2936,7 @@ static void marks_check(int i, uint32_t a, uint32_t tg, const float vp[16]) {
     uint32_t kind = MEM32(tg + 0x10);
     float p[3], clip[4];
     for (int k = 0; k < 3; k++) p[k] = (float)(int32_t)MEM32(tg + 0x14 + 4u * (uint32_t)k) / 16384.0f;
-    int cls = g_tgt_cls_ok ? v3d_tgt_class(g_tgt_cls, kind) : V3D_TGT_UNKNOWN;
+    int cls = marks_class(tg);
     fprintf(stderr, "[3d] marks check: arrow %d kind %u class %s colour %u at %.2f %.2f %.2f %s, tick %u\n", i, kind,
             v3d_tgt_class_name(cls), MEM32(a + 0x20), p[0], p[1], p[2], v3d_arrow_in_view(vp, p, clip) ? "in view" : "out of view",
             TICK16());

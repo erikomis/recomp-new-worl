@@ -160,6 +160,7 @@ if(APPLE)
             src/macos/gta2_view3d_live.c
             src/macos/gta2_view3d_arrow.c
             src/macos/gta2_view3d_marks.c
+            src/macos/gta2_view3d_marks.m
             src/macos/gta2_view3d_tiles.c
             src/macos/gta2_view3d_water.c
             src/macos/gta2_view3d_water.m
@@ -173,6 +174,7 @@ if(APPLE)
             src/macos/gta2_view3d_peds.m
             src/macos/gta2_view3d_props.m
             src/macos/gta2_cars3d.c
+            src/macos/gta2_marks3d.c
             src/macos/gta2_g3tex.c
             src/macos/gta2_peds3d.c
             src/macos/gta2_peds3d_arms.c
@@ -221,7 +223,7 @@ if(APPLE)
         set_source_files_properties(${GTA2_HLE_METAL} src/macos/gta2_metal_present.m
             src/macos/gta2_present_hle.m src/macos/gta2_smaa.m src/macos/gta2_view3d.m src/macos/gta2_view3d_cars.m
             src/macos/gta2_view3d_fx.m src/macos/gta2_view3d_peds.m src/macos/gta2_view3d_shadow.m src/macos/gta2_view3d_props.m src/macos/gta2_view3d_corona.m
-            src/macos/gta2_view3d_water.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
+            src/macos/gta2_view3d_water.m src/macos/gta2_view3d_marks.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
         # The GTA2 -> GTA III cars table beside the program (and its ini), where gta2_view3d_cars.m reads it.
         configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-cars.txt" COPYONLY)
         # The GTA2 -> GTA III peds table and the GTA III animation groups, beside the program likewise.
@@ -485,6 +487,7 @@ if(APPLE)
             target_include_directories(gta2_view3d_marks_test PRIVATE src/macos)
             target_compile_options(gta2_view3d_marks_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
             target_link_options(gta2_view3d_marks_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_view3d_marks_test PRIVATE m)
             add_test(NAME gta2_view3d_marks COMMAND gta2_view3d_marks_test)
             set_tests_properties(gta2_view3d_marks PROPERTIES ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
             add_test(NAME gta2_hd_pack COMMAND "${Python3_EXECUTABLE}"

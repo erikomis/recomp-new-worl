@@ -36,6 +36,9 @@ void gta_menu_set_bloom(float), gta_menu_set_gamma(float), gta_menu_set_hud(int)
 void gta_menu_set_hud_text(int);
 int gta_menu_gta2_water3d(void);
 void gta_menu_gta2_toggle_water3d(void);
+int gta_menu_gta2_marks3d(void);
+void gta_menu_gta2_toggle_marks3d(void);
+const char *gta_menu_gta2_marks3d_dir(char *buf, size_t n);
 
 static const hle_menu_item_t *item(const char *label) {
     for (int i = 0; i < g_n; i++) if (!strcmp(g_items[i].label, label)) return &g_items[i];
@@ -176,6 +179,7 @@ int main(void) {
     gta_menu_start(), gta_menu_open();
     CHECK(!item("3D view"));                           /* GTA1's menu */
     CHECK(!item("3D water"));
+    CHECK(!item("3D markers"));
     gta_menu_start_gta2();
     snprintf(g_ini, sizeof g_ini, "%s/gta2-macos.ini", d);
     remove(g_ini);
@@ -214,9 +218,41 @@ int main(void) {
     CHECK(gta_menu_gta2_water3d() == 1 && strstr(ini_now(saved, sizeof saved), "water3d=gta3\n") != NULL);
     remove(g_ini);
 
+    /* GTA2 in 3D's markers: "3D markers" GTA III models / Simple, right after "3D objects", GTA III ticked with no ini;
+     * Simple saved as [game] marks3d=simple and read back; a bad value is GTA III; the key script's toggle flips it and
+     * saves; the folder gta3-marks beside the ini, or [game] marks3d_dir (relative to the ini's folder, or absolute) */
+    gta_menu_start_gta2(), gta_menu_open();
+    CHECK(gta_menu_gta2_marks3d() == 1);
+    CHECK(item("3D markers") && item("3D markers")->nsub == 2 && ticked("3D markers") == 0);
+    CHECK(item("3D markers") && !strcmp(item("3D markers")->sub[0].label, "GTA III models")
+          && !strcmp(item("3D markers")->sub[1].label, "Simple"));
+    CHECK(item("3D objects") && item("3D markers") == item("3D objects") + 1);
+    choose("3D markers", 1);
+    CHECK(gta_menu_gta2_marks3d() == 0 && ticked("3D markers") == 1);
+    CHECK(strstr(ini_now(saved, sizeof saved), "marks3d=simple\n") != NULL);
+    choose("3D markers", 0);
+    CHECK(gta_menu_gta2_marks3d() == 1 && ticked("3D markers") == 0);
+    ini_is(saved), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_marks3d() == 0);               /* marks3d=simple read back */
+    ini_is("[game]\nmarks3d=fancy\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_marks3d() == 1);               /* not gta3 or simple: GTA III, said */
+    gta_menu_gta2_toggle_marks3d();
+    CHECK(gta_menu_gta2_marks3d() == 0 && strstr(ini_now(saved, sizeof saved), "marks3d=simple\n") != NULL);
+    gta_menu_gta2_toggle_marks3d();
+    CHECK(gta_menu_gta2_marks3d() == 1 && strstr(ini_now(saved, sizeof saved), "marks3d=gta3\n") != NULL);
+    {   char want[1200], got[1200];
+        snprintf(want, sizeof want, "%s/gta3-marks", d);
+        CHECK(gta_menu_gta2_marks3d_dir(got, sizeof got) && !strcmp(got, want));
+        ini_is("[game]\nmarks3d_dir=cache/m\n"), gta_menu_start_gta2();
+        snprintf(want, sizeof want, "%s/cache/m", d);
+        CHECK(gta_menu_gta2_marks3d_dir(got, sizeof got) && !strcmp(got, want));
+        ini_is("[game]\nmarks3d_dir=/tmp/m\n"), gta_menu_start_gta2();
+        CHECK(gta_menu_gta2_marks3d_dir(got, sizeof got) && !strcmp(got, "/tmp/m")); }
+    remove(g_ini);
+
     remove(g_ini);
     rmdir(d);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
-    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view and 3D water chosen, saved and read back\n");
+    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water and 3D markers chosen, saved and read back\n");
     return 0;
 }
