@@ -22,6 +22,10 @@
  * is left out on its own; the rest of the shadow stays (a car in the air has its shadow on the
  * ground under it, or, where there is none, no shadow there).
  *
+ * The glows (the GTA III sky's night, gta2_view3d_night.h): the same cut rectangles on the ground, lit instead of
+ * darkened: a 2dfx lamp's pool of light and a car's headlight beam, added (ONE, ONE) after the dark shadows. Their
+ * queue opens whenever the map is live, whatever "3D effects" says and whatever the cars' cache holds.
+ *
  * Only what is drawn changes: the game's memory is read, never written.
  */
 #ifndef GTA2_VIEW3D_SHADOW_H
@@ -61,6 +65,12 @@ typedef struct { float p[3]; float uv[2]; float a; } v3d_shadow_vtx_t;
 int v3d_shadow_mesh(const v3d_dmap_t *m, float cx, float cy, float z, float heading, float half_len, float half_wid,
                     v3d_shadow_vtx_t *out, int cap);
 
+/* A vertex of a glow: its place (blocks), its texture coordinates (as v3d_shadow_vtx_t's) and its colour 0..1 with the
+ * glow's alpha; 36 bytes, the shader's GLV (k_v3d_glow_src). */
+typedef struct { float p[3]; float uv[2]; float rgba[4]; } v3d_glow_vtx_t;
+/* The glows' kinds, one texture each a frame: a lamp's pool of light, a headlight's beam. */
+enum { V3D_GLOW_POOL, V3D_GLOW_BEAM };
+
 /* The textures a shadow can use: GTA III's car blob and its person blob. */
 enum { V3D_SHADOW_TEX_CAR = 0, V3D_SHADOW_TEX_PED = 1 };
 
@@ -69,7 +79,8 @@ enum { V3D_SHADOW_TEX_CAR = 0, V3D_SHADOW_TEX_PED = 1 };
 /* Once a pass, after gta2_view3d_cars_frame: the option and the cache's two textures (looked up by
  * the cars when their cache opens; said once if they are not there), the frame's uniforms (U),
  * the map. 1: shadows are drawn this frame, and the old rectangle of a car drawn as a model stays
- * out; 0: nothing here. */
+ * out; 0: no dark shadows. The glows' queue opens whenever map is not NULL (and U fits), whatever the
+ * return value. */
 int gta2_view3d_shadow_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, const v3d_dmap_t *map);
 /* Queued between gta2_view3d_shadow_frame and gta2_view3d_shadow_flush (a shadow queued at any
  * other time is not drawn), on the drawing thread:
@@ -84,9 +95,20 @@ void gta2_view3d_shadow_ped(const float feet[3], float heading, float alpha);
 /* The frame's texture tex (nil when this frame draws no shadows): the cars' cache's, valid until
  * gta2_view3d_shadow_flush. */
 id<MTLTexture> gta2_view3d_shadow_texture(int tex);
+/* The glows' textures this frame (owned elsewhere, valid until the flush), set before the glows are queued: a nil
+ * texture means that kind is neither queued nor drawn. */
+void gta2_view3d_shadow_glow_textures(id<MTLTexture> pool, id<MTLTexture> beam);
+/* A glow, queued between gta2_view3d_shadow_frame and the flush, on the drawing thread: the rectangle as
+ * v3d_shadow_mesh takes it, laid on the ground near z, each vertex rgb (0..1) with alpha; kind V3D_GLOW_POOL or
+ * V3D_GLOW_BEAM. Nothing for an alpha not above 0, a kind with no texture, or outside a frame; past the queue's room
+ * (12288 vertices a kind) counted and said once. */
+void gta2_view3d_shadow_glow(float cx, float cy, float z, float heading, float half_len, float half_wid, const float rgb[3],
+                             float alpha, int kind);
 /* Draws what is queued, depth tested and not written (under the models' pixels the depth test
- * hides them), and ends the frame: nothing more is queued until the next gta2_view3d_shadow_frame.
- * The encoder's pipeline, depth state and buffers are then these: the caller sets its own. */
+ * hides them): the dark shadows, then the glows (ONE, ONE: rgb x alpha x the texture's alpha x its
+ * luminance, thinned by the fog; no tone). Ends the frame: nothing more is queued until the next
+ * gta2_view3d_shadow_frame. The encoder's pipeline, depth state and buffers are then these: the
+ * caller sets its own. */
 void gta2_view3d_shadow_flush(id<MTLRenderCommandEncoder> enc);
 void gta2_view3d_shadow_exit(void);   /* the drawing thread's: the GPU objects released */
 /* The dark shadows' strength from now on (0..1, clamped; NaN keeps V3D_SHADOW_STRENGTH), on the drawing thread: the 3D

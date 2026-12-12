@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "gta2_view3d_peds.h"       /* V3D_PED_BLOCKS_PER_UNIT */
@@ -173,7 +174,7 @@ typedef struct { g3s_light_t l; uint32_t order; } keyed_t;
 static int cmp_keyed(const void *a, const void *b)
 {
     const keyed_t *x = a, *y = b;
-    int d = strcmp(x->l.model, y->l.model);
+    int d = strcasecmp(x->l.model, y->l.model);  /* GTA III's model names are matched in any case */
     if (d) return d;
     return x->order > y->order ? 1 : x->order < y->order ? -1 : 0;
 }
@@ -228,7 +229,7 @@ static int load_lights(g3s_cache_t *c, const char *dir, char *why, size_t wn)
     qsort(tmp, count, sizeof *tmp, cmp_keyed);          /* a model's lights together, file order within */
     for (i = 0; i < count; i++) {
         c->lights[i] = tmp[i].l;
-        if (!nm || strcmp(c->models[nm - 1].name, tmp[i].l.model)) {
+        if (!nm || strcasecmp(c->models[nm - 1].name, tmp[i].l.model)) {
             strcpy(c->models[nm].name, tmp[i].l.model);
             c->models[nm].first = i;
             c->models[nm++].count = 0;
@@ -256,9 +257,9 @@ uint32_t g3s_lights(const g3s_cache_t *c, const char *model, const g3s_light_t *
     if (out) *out = NULL;
     if (!c || !model || !c->nmodels) return 0;
     hi = c->nmodels;
-    while (lo < hi) {                                   /* the models are sorted by name */
+    while (lo < hi) {                                   /* the models are sorted by name, in any case */
         uint32_t mid = (lo + hi) / 2;
-        int d = strcmp(c->models[mid].name, model);
+        int d = strcasecmp(c->models[mid].name, model);
         if (!d) {
             if (out) *out = c->lights + c->models[mid].first;
             return c->models[mid].count;
@@ -551,4 +552,67 @@ void g3s_night_sky(float hour, float foggy, float cover, float *moon, float *sta
     k = 1.0f - (foggy > cover ? foggy : cover);
     k = k < 0.0f ? 0.0f : k > 1.0f ? 1.0f : k;
     *moon = m * k, *stars = s * k;
+}
+
+/* ---- the night ------------------------------------------------------------ */
+
+int g3s_night(float hour)
+{
+    float h = fmodf(hour, 24.0f);
+    if (isnan(h)) return 0;
+    if (h < 0.0f) h += 24.0f;
+    return h >= (float)G3S_NIGHT_FROM || h < (float)G3S_NIGHT_TO;
+}
+
+static int flicker(uint32_t ms, uint32_t s)
+{
+    return ((ms ^ s) & 0x60u) != 0 || (((ms >> 11) ^ s) & 3u) != 0;
+}
+
+int g3s_lamp_on(uint32_t flash, float hour, float wet, uint32_t ms, uint32_t index, uint8_t seed)
+{
+    int night = g3s_night(hour);
+    switch (flash) {
+    case 0: return 1;
+    case 1: return night;
+    case 2: return flicker(ms, seed);
+    case 3: return (night || wet > 0.5f) && flicker(ms, seed);
+    case 4: case 5: return (flash == 4 || night) && ((ms + 128u * index) & 0x200u) != 0;
+    case 6: case 7: return (flash == 6 || night) && ((ms + 256u * index) & 0x400u) != 0;
+    case 8: case 9: return (flash == 8 || night) && ((ms + 512u * index) & 0x800u) != 0;
+    case 10: case 11:
+        if (flash == 11 && !night) return 0;
+        return seed > 16 || flicker(ms, (uint32_t)seed * 8u);
+    default: return 0;                                  /* 12 the traffic light's (Task 7); 13, 14 the bridge's; unknown */
+    }
+}
+
+uint8_t g3s_seed(float x, float y)
+{
+    uint32_t a = (uint32_t)lrintf(x * 16.0f) * 73856093u, b = (uint32_t)lrintf(y * 16.0f) * 19349663u;
+    return (uint8_t)((a ^ b) >> 24);
+}
+
+float g3s_corona_fade(float d, float far)
+{
+    float f;
+    if (!(far > 0.0f)) return 0.0f;
+    f = 2.0f - 2.0f * d / far;
+    return f > 0.0f ? (f < 1.0f ? f : 1.0f) : 0.0f;     /* NaN d: 0 */
+}
+
+float g3s_corona_fog_scale(float foggy, float d)
+{
+    float u = d / V3D_PED_BLOCKS_PER_UNIT;              /* back to GTA III units */
+    if (!(foggy > 0.0f)) return 1.0f;                   /* no fog, or NaN */
+    u = u > 0.0f ? (u < 40.0f ? u : 40.0f) : 0.0f;
+    return 1.0f + foggy * u / 40.0f;
+}
+
+float g3s_pool_alpha(uint32_t intensity, const g3s_row_t *r)
+{
+    float a;
+    if (!r) return 0.0f;
+    a = (float)intensity / 255.0f * r->c[G3S_SPR_BGHT];
+    return a > 0.0f ? (a < 1.0f ? a : 1.0f) : 0.0f;
 }

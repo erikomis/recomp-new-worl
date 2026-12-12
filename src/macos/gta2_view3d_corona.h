@@ -39,10 +39,12 @@ float v3d_corona_bright_ambient(float a);
 #ifdef __OBJC__
 #import <Metal/Metal.h>
 /* Begins a frame (once a pass, after the uniforms, before the props draw): clears the queue and
- * keeps U (the frame's uniforms), the camera's right and up (the view's rows) and bright. 1: coronas
+ * keeps U (the frame's uniforms), the camera's right and up (the view's rows) and bright (the car coronas'). 1: coronas
  * are drawn this frame; 0: nothing is (the GPU objects could not be made, said once). */
 int gta2_view3d_corona_frame(id<MTLRenderCommandEncoder> e, const void *u, size_t ulen, const float view[16], float bright);
-/* This frame's brightness: car and lamp coronas multiply it into their intensity. */
+/* This frame's brightness: the car coronas multiply it into their intensity (with the GTA III sky the city's pass
+ * gives the hour's SprBght, clamped to 0..1, else v3d_corona_bright_ambient). A GTA III 2dfx lamp's corona
+ * (gta2_view3d_night.h) does not: it keeps its own colour and size, as re3 registers it. */
 float gta2_view3d_corona_bright(void);
 /* This frame's slot for a texture (the same for the same texture), or -1 for nil or when the slots are full. */
 int gta2_view3d_corona_slot(id<MTLTexture> t);

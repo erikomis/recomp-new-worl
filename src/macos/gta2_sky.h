@@ -71,7 +71,8 @@ typedef struct {
 int g3s_open(g3s_cache_t *c, const char *dir, char *why, size_t n);
 void g3s_close(g3s_cache_t *c);                     /* frees everything; safe twice */
 
-/* The lights of a model: their count, *out their first; 0 (and *out NULL) when it has none. */
+/* The lights of a model: their count, *out their first; 0 (and *out NULL) when it has none. The name is matched in
+ * any case, as GTA III matches its model names (the 2dfx says "Streetlamp1", the props' table "streetlamp1"). */
 uint32_t g3s_lights(const g3s_cache_t *c, const char *model, const g3s_light_t **out);
 
 /* The row at hour (taken modulo 24): row floor(h) and the next one by the
@@ -146,5 +147,36 @@ void g3s_sun_dir(float hour, float out[3]);
  * out through 5:00-6:00, else 0. Both times 1 - max(foggy, cover), foggy the FOGGY weight, cover the CLOUDY plus RAINY
  * weights. moon and stars may not be NULL. */
 void g3s_night_sky(float hour, float foggy, float cover, float *moon, float *stars);
+
+/* ---- the night: the 2dfx lamps' coronas and pools (Task 6; re3's Coronas.cpp and CEntity::ProcessLightsForEntity,
+ * Task 1's findings) ---- */
+/* GTA III's night: whole game hours from 19:00 to 6:59, no fade. */
+#define G3S_NIGHT_FROM 19
+#define G3S_NIGHT_TO 7
+/* 1 when hour (taken modulo 24) is >= G3S_NIGHT_FROM or < G3S_NIGHT_TO, else 0 (0 for NaN). */
+int g3s_night(float hour);
+/* 1 when a 2dfx light of this flash type is lit, 0 when it is off (a flickering-off light is off). ms is the screen
+ * clock, index the light's place within its model, seed the object's byte (g3s_seed), wet the rainy weight of the mix
+ * (our stand-in for GTA III's wet roads, which build up while it rains); "night" is g3s_night(hour):
+ *   0 on; 1 night; 2 flicker; 3 flicker when night or wet > 0.5;
+ *   4 / 5 flash1 / at night: on while (ms + 128 index) & 0x200; 6 / 7 flash2: (ms + 256 index) & 0x400;
+ *   8 / 9 flash3: (ms + 512 index) & 0x800; 10 / 11 random flicker / at night: on when seed > 16, else flicker with
+ *   seed x 8; 12 the traffic light's own code (Task 7): 0 here; 13, 14 (the lift bridge's flashes, which GTA2 never
+ *   has) and anything else: 0.
+ * The flicker: on when (ms ^ s) & 0x60 or ((ms >> 11) ^ s) & 3 is not 0, s the seed (or the seed x 8). */
+int g3s_lamp_on(uint32_t flash, float hour, float wet, uint32_t ms, uint32_t index, uint8_t seed);
+/* The highest flash type the table knows (the bridge's 14); a light above it is "unknown" for the check line. */
+#define G3S_FLASH_KNOWN 14
+/* An object's fixed byte from its place in blocks (GTA III's per-entity random byte is not available here, and the
+ * game's random numbers are never used): ((lrintf(x 16) 73856093) ^ (lrintf(y 16) 19349663)) >> 24, in 32 bits. */
+uint8_t g3s_seed(float x, float y);
+/* A 2dfx corona's fade with its distance d from the eye: saturate(2 - 2 d / far), full to half the far clip, then down
+ * to 0 at it; 0 for far <= 0 (or NaN). Both in blocks. */
+float g3s_corona_fade(float d, float far);
+/* re3's corona growth in fog: 1 + foggy x min(d / 0.1888, 40) / 40, d the corona's distance from the eye in blocks
+ * (converted back to GTA III units), foggy the FOGGY weight. */
+float g3s_corona_fog_scale(float foggy, float d);
+/* A 2dfx light's pool on the ground: intensity / 255 x SprBght, clamped to 0..1 (re3); 0 when r is NULL. */
+float g3s_pool_alpha(uint32_t intensity, const g3s_row_t *r);
 
 #endif

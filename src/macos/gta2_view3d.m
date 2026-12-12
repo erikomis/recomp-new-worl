@@ -100,6 +100,7 @@
 #include "gta2_view3d_marks.h"
 #include "gta2_peds3d_car.h"
 #include "gta2_view3d_peds.h"
+#include "gta2_view3d_night.h"
 #include "gta2_view3d_shadow.h"
 #include "gta2_view3d_props.h"
 #include "gta2_view3d_radar.h"
@@ -1732,7 +1733,14 @@ static int fx_take(const v3d_sprite_t *s, int i, const float eye[3]) {
 }
 static void seated_draw(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s, int i, uint32_t me);
 static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], const float eye[3], const v3d_uni_t *u, double game_t) {
-    if (!g_nspr || !g_atlas) return;
+    if (!g_nspr || !g_atlas) {
+        /* no sprites: still the light on the ground (the lamps' pools; no car drawn, so no beam), or the pools would blink
+         * off on an empty street (ruling K4) */
+        gta2_view3d_shadow_frame(e, u, sizeof *u, g_map_live ? &g_map : NULL);
+        gta2_view3d_night_ground();
+        gta2_view3d_shadow_flush(e);
+        return;
+    }
     static int said_h;
     if (!said_h) said_h = 1, fprintf(stderr, "[3d] sprites: a car is a box %.1f block high, an approximation (the game keeps no height for it); "
                                      "people and objects stand upright facing the camera\n", V3D_CAR_HEIGHT);
@@ -1803,7 +1811,10 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
             else if (r == 1) memcpy(s->pos, at, sizeof at);
         }
     }
-    if (shadows) gta2_view3d_shadow_flush(e);
+    /* the night's light on the ground (gta2_view3d_night.h): the lamps' pools, then the beams of the headlights the cars
+     * above listed, queued as glows just before the flush (ruling K9); the flush draws them whatever "3D effects" says */
+    gta2_view3d_night_ground();
+    gta2_view3d_shadow_flush(e);
     if (fx)
         for (int i = 0; i < g_nspr; i++)
             if (!model[i] && (g_spr[i].fx_rel >= 0 || g_spr[i].flame || g_spr[i].bullet))
@@ -2926,8 +2937,13 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
                                      (unsigned long)color.width, (unsigned long)color.height);
     } else {
         gta2_view3d_sky_draw(e, vp, view, g_cam.eye);   /* first: the gradient behind everything (nothing when classic) */
-        /* the props below can queue coronas; the brightness from the game's light a (ruling R3), not the raw scene light */
-        gta2_view3d_corona_frame(e, &u, sizeof u, view, v3d_corona_bright_ambient(gta2_view3d_sky_light()));
+        /* the props and the cars below queue coronas. The car coronas' brightness: GTA III's SprBght of the hour,
+         * clamped to 0..1, with the GTA III sky; else from the game's light a (ruling R3), not the raw scene light */
+        const g3s_row_t *sky_row = gta2_view3d_sky_row();
+        float corona_bright = sky_row ? fminf(fmaxf(sky_row->c[G3S_SPR_BGHT], 0.0f), 1.0f)
+                                      : v3d_corona_bright_ambient(gta2_view3d_sky_light());
+        gta2_view3d_corona_frame(e, &u, sizeof u, view, corona_bright);
+        gta2_view3d_night_frame(g_cam.eye);           /* the 2dfx lamps the props hand over (nothing when classic) */
         draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
         gta2_view3d_props_draw(e, g_cam.eye, &u, sizeof u, FOG_END);   /* the GTA III street props, after the city's faces */
         draw_sprites(e, view, g_cam.eye, &u, g_game_t);

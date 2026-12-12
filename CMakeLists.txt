@@ -176,6 +176,7 @@ if(APPLE)
             src/macos/gta2_view3d_peds.m
             src/macos/gta2_view3d_props.m
             src/macos/gta2_view3d_sky.m
+            src/macos/gta2_view3d_night.m
             src/macos/gta2_sky.c
             src/macos/gta2_cars3d.c
             src/macos/gta2_marks3d.c
@@ -227,7 +228,8 @@ if(APPLE)
         set_source_files_properties(${GTA2_HLE_METAL} src/macos/gta2_metal_present.m
             src/macos/gta2_present_hle.m src/macos/gta2_smaa.m src/macos/gta2_view3d.m src/macos/gta2_view3d_cars.m
             src/macos/gta2_view3d_fx.m src/macos/gta2_view3d_peds.m src/macos/gta2_view3d_shadow.m src/macos/gta2_view3d_props.m src/macos/gta2_view3d_corona.m
-            src/macos/gta2_view3d_water.m src/macos/gta2_view3d_marks.m src/macos/gta2_view3d_sky.m PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
+            src/macos/gta2_view3d_water.m src/macos/gta2_view3d_marks.m src/macos/gta2_view3d_sky.m src/macos/gta2_view3d_night.m
+            PROPERTIES COMPILE_FLAGS "-fno-objc-arc")
         # The GTA2 -> GTA III cars table beside the program (and its ini), where gta2_view3d_cars.m reads it.
         configure_file("${CMAKE_SOURCE_DIR}/config/gta2-gta3-cars.txt" "${CMAKE_BINARY_DIR}/bin/gta2-gta3-cars.txt" COPYONLY)
         # The GTA2 -> GTA III peds table and the GTA III animation groups, beside the program likewise.

@@ -1,5 +1,5 @@
 /* GTA III sky for GTA2's 3D view: the sky cache loader, the time cycle mix, the
- * clock, the fog, the game's light, the city's tone, the shadows' strength, the weathers' weights and the horizon. argv[1] is a fixture folder written by
+ * clock, the fog, the game's light, the city's tone, the shadows' strength, the weathers' weights, the horizon and the night's lamps. argv[1] is a fixture folder written by
  * `python3 -I tools/gta3_xbox_sky.py fixture <dir>`; damaged copies are made
  * beside it (<dir>.t1 ...). Run under ASan/UBSan by CMake. */
 #include "gta2_sky.h"
@@ -533,6 +533,97 @@ static void test_night_sky(void)
     }
 }
 
+/* ---- the night: lamps, coronas and pools (Task 6) ------------------------- */
+
+/* re3's night: whole hours from 19:00 to 6:59, no fade */
+static void test_night(void)
+{
+    CHECK(g3s_night(18.99f) == 0 && g3s_night(7.0f) == 0 && g3s_night(12.0f) == 0);
+    CHECK(g3s_night(19.0f) == 1 && g3s_night(23.5f) == 1 && g3s_night(0.0f) == 1 && g3s_night(6.99f) == 1);
+}
+
+/* the flash table: seed 0 and index 0 unless given; dry unless given */
+static void test_lamp_on(void)
+{
+    /* steady and night */
+    CHECK(g3s_lamp_on(0, 12.0f, 0, 0, 0, 0) == 1);
+    CHECK(g3s_lamp_on(1, 12.0f, 0, 0, 0, 0) == 0 && g3s_lamp_on(1, 18.99f, 0, 0, 0, 0) == 0 && g3s_lamp_on(1, 7.0f, 0, 0, 0, 0) == 0);
+    CHECK(g3s_lamp_on(1, 19.0f, 0, 0, 0, 0) == 1 && g3s_lamp_on(1, 0.0f, 0, 0, 0, 0) == 1 && g3s_lamp_on(1, 6.99f, 0, 0, 0, 0) == 1);
+    /* flash1 */
+    CHECK(g3s_lamp_on(4, 12.0f, 0, 0, 0, 0) == 0 && g3s_lamp_on(4, 12.0f, 0, 512, 0, 0) == 1);
+    CHECK(g3s_lamp_on(4, 12.0f, 0, 1023, 0, 0) == 1 && g3s_lamp_on(4, 12.0f, 0, 1024, 0, 0) == 0);
+    CHECK(g3s_lamp_on(4, 12.0f, 0, 0, 1, 0) == 0 && g3s_lamp_on(4, 12.0f, 0, 384, 1, 0) == 1);
+    CHECK(g3s_lamp_on(5, 12.0f, 0, 512, 0, 0) == 0 && g3s_lamp_on(5, 0.0f, 0, 512, 0, 0) == 1);
+    /* flash2 and flash3 */
+    CHECK(g3s_lamp_on(6, 12.0f, 0, 1024, 0, 0) == 1 && g3s_lamp_on(6, 12.0f, 0, 0, 2, 0) == 0);
+    CHECK(g3s_lamp_on(8, 12.0f, 0, 2048, 0, 0) == 1 && g3s_lamp_on(8, 12.0f, 0, 0, 4, 0) == 1);
+    /* flicker */
+    CHECK(g3s_lamp_on(2, 12.0f, 0, 0, 0, 0) == 0 && g3s_lamp_on(2, 12.0f, 0, 0x20, 0, 0) == 1);
+    CHECK(g3s_lamp_on(2, 12.0f, 0, 2048, 0, 0) == 1 && g3s_lamp_on(2, 12.0f, 0, 0, 0, 0x60) == 1);
+    CHECK(g3s_lamp_on(3, 12.0f, 0, 0x20, 0, 0) == 0 && g3s_lamp_on(3, 12.0f, 0.6f, 0x20, 0, 0) == 1);
+    CHECK(g3s_lamp_on(3, 0.0f, 0, 0x20, 0, 0) == 1);
+    /* random flicker */
+    CHECK(g3s_lamp_on(10, 12.0f, 0, 0, 0, 17) == 1 && g3s_lamp_on(10, 12.0f, 0, 0, 0, 16) == 0);
+    CHECK(g3s_lamp_on(10, 12.0f, 0, 0, 0, 2) == 0 && g3s_lamp_on(10, 12.0f, 0, 0x40, 0, 2) == 1);
+    CHECK(g3s_lamp_on(11, 12.0f, 0, 0, 0, 17) == 0 && g3s_lamp_on(11, 0.0f, 0, 0, 0, 17) == 1);
+    /* never lit here: the traffic light's (Task 7), the bridge's and the unknown */
+    CHECK(g3s_lamp_on(12, 0.0f, 0, 0, 0, 0) == 0 && g3s_lamp_on(13, 0.0f, 0, 0, 0, 0) == 0);
+    CHECK(g3s_lamp_on(14, 0.0f, 0, 0, 0, 0) == 0 && g3s_lamp_on(15, 0.0f, 0, 0, 0, 0) == 0);
+}
+
+static void test_seed(void)
+{
+    int seen[256] = { 0 }, n = 0;
+    CHECK(g3s_seed(123.5f, 77.25f) == g3s_seed(123.5f, 77.25f));
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) {
+            uint8_t s = g3s_seed(100.0f + (float)x, 100.0f + (float)y);
+            if (!seen[s]) seen[s] = 1, n++;
+        }
+    if (n < 48) printf("seed: %d distinct bytes of 64\n", n);
+    CHECK(n >= 48);
+}
+
+static void test_corona_fade(void)
+{
+    CHECK(NEAR(g3s_corona_fade(0.0f, 18.88f), 1, 1e-6) && NEAR(g3s_corona_fade(9.44f, 18.88f), 1, 1e-6));
+    CHECK(NEAR(g3s_corona_fade(14.16f, 18.88f), 0.5, 1e-5));
+    CHECK(g3s_corona_fade(18.88f, 18.88f) == 0.0f && g3s_corona_fade(30.0f, 18.88f) == 0.0f);
+    CHECK(g3s_corona_fade(1.0f, 0.0f) == 0.0f);
+}
+
+static void test_corona_fog_scale(void)
+{
+    CHECK(NEAR(g3s_corona_fog_scale(0.0f, 10.0f), 1, 1e-6));
+    CHECK(NEAR(g3s_corona_fog_scale(1.0f, 3.776f), 1.5, 1e-5));
+    CHECK(NEAR(g3s_corona_fog_scale(1.0f, 100.0f), 2, 1e-6));
+    CHECK(NEAR(g3s_corona_fog_scale(0.5f, 7.552f), 1.5, 1e-5));
+}
+
+/* intensity / 255 x SprBght, clamped (re3; the cache's sunny 12:00 SprBght is 0.3, its 0:00 1) */
+static void test_pool_alpha(void)
+{
+    g3s_row_t r;
+    g3s_mix(&cache, 12.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    CHECK(NEAR(g3s_pool_alpha(255, &r), 0.3, 1e-6));
+    g3s_mix(&cache, 0.0f, G3S_SUNNY, G3S_SUNNY, 0.0f, &r);
+    CHECK(NEAR(g3s_pool_alpha(255, &r), 1, 1e-6));
+    CHECK(NEAR(g3s_pool_alpha(128, &r), 0.50196, 1e-5));
+    CHECK(g3s_pool_alpha(0, &r) == 0.0f);
+    r.c[G3S_SPR_BGHT] = 2.0f;
+    CHECK(g3s_pool_alpha(255, &r) == 1.0f);
+    CHECK(g3s_pool_alpha(255, NULL) == 0.0f);
+}
+
+/* a model's lights by name in any case: GTA III's names are not case-sensitive (the 2dfx's "Streetlamp1", the props'
+ * "streetlamp1") */
+static void test_lights_any_case(void)
+{
+    const g3s_light_t *l = NULL;
+    CHECK(g3s_lights(&cache, "TestLamp", &l) == 2 && l);
+    CHECK(g3s_lights(&cache, "TESTLAMP", &l) == 2 && l);
+}
+
 int main(int argc, char **argv)
 {
     char why[256];
@@ -562,6 +653,8 @@ int main(int argc, char **argv)
     test_tone_city();
     test_tone_classic();
     test_shadow_strength();
+    test_pool_alpha();
+    test_lights_any_case();
     g3s_close(&cache);
     test_game_light();
     test_weight();
@@ -572,6 +665,11 @@ int main(int argc, char **argv)
     test_fog_blocks();
     test_sun_dir();
     test_night_sky();
+    test_night();
+    test_lamp_on();
+    test_seed();
+    test_corona_fade();
+    test_corona_fog_scale();
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("gta2_sky: all tests passed\n");
     return 0;

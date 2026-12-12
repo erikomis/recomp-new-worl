@@ -81,6 +81,7 @@
 #include "gta2_view3d.h"
 #include "gta2_view3d_cars.h"
 #include "gta2_view3d_peds.h"                  /* V3D_PED_BLOCKS_PER_UNIT */
+#include "gta2_view3d_night.h"                  /* the 2dfx lamps at night (the sky's Task 6) */
 #include "gta2_view3d_props.h"
 #include "gta2_view3d_shadow.h"
 #include "gta2_view3d_shaders.metal.h"
@@ -602,6 +603,7 @@ void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], c
     [e setVertexBuffer:g_inst offset:0 atIndex:2];
     [e setFragmentSamplerState:g_smp atIndex:0];
     int any_trans = 0;
+    const ginst_t *gi = (const ginst_t *)g_inst.contents;
     for (int k = 0; k < g_ngroups; k++) {
         group_t *g = &g_groups[k];
         g->nvis = 0;
@@ -611,6 +613,7 @@ void gta2_view3d_props_draw(id<MTLRenderCommandEncoder> e, const float eye[3], c
             if (d - g_pos[i][3] > far) { g_n_far++; continue; }
             g_far[g->first + g->nvis] = (far_t){ d, i };
             g_vis[g->first + g->nvis++] = i;
+            gta2_view3d_night_prop(g_c.models[g->mi].name, gi[i].r);   /* its 2dfx lamps' coronas and pools */
         }
         g_n_drawn += g->nvis;
         if (g->hung) g_n_hung += g->nvis;

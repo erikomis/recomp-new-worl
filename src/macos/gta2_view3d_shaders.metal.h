@@ -504,6 +504,29 @@ V3D_MSL_FOG
 "    return float4(0, 0, 0, t.sample(s, in.uv).a * in.a * (1 - fog));\n"
 "}\n";
 
+/* The glows (gta2_view3d_shadow.m's second pipeline, gta2_view3d_night.m's light pools and headlight beams): the
+ * shadows' cut rectangles on the ground, lit. A vertex is v3d_glow_vtx_t (36 bytes: place in blocks, uv, colour and
+ * alpha). U is the city's (buffer 1 of the vertex, 0 of the fragment stage). The colour is rgb x alpha x the texture's
+ * alpha x its luminance (0.299, 0.587, 0.114), thinned by GTA III's fog (v3d_fog, K7); no tone (light added). For a
+ * texture without alpha (GTA III's shad_exp and headlight: alpha 1) that is its luminance; for a white one with alpha,
+ * its alpha. The pipeline blends ONE, ONE. */
+static const char *k_v3d_glow_src __attribute__((unused)) =
+"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+V3D_MSL_U
+V3D_MSL_FOG
+"struct GLV { packed_float3 p; packed_float2 uv; packed_float4 rgba; };\n"
+"struct GLO { float4 pos [[position]]; float2 uv; float4 c; float dist; };\n"
+"vertex GLO v3d_glow_vs(uint vid [[vertex_id]], constant GLV *v [[buffer(0)]], constant U &u [[buffer(1)]]) {\n"
+"    GLV a = v[vid]; float3 p = float3(a.p);\n"
+"    GLO o; o.pos = u.vp * float4(p, 1); o.uv = float2(a.uv); o.c = float4(a.rgba); o.dist = distance(p, u.eye.xyz); return o;\n"
+"}\n"
+"fragment float4 v3d_glow_fs(GLO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float4 x = t.sample(s, in.uv);\n"
+"    float k = x.a * dot(x.rgb, float3(0.299, 0.587, 0.114)) * in.c.a * (1 - v3d_fog(in.dist, u));\n"
+"    return float4(in.c.rgb * k, 1);\n"
+"}\n";
+
 /* The coronas (gta2_view3d_corona.m): an instance (v3d_corona_t, 32 bytes) a camera-facing quad of 4
  * strip vertices, its half side the corona's size, moved toward the eye by that size (so the lamp's
  * housing does not cut it). Buffer 0 the instances, 1 U, 2 the camera's right and up. The colour is
