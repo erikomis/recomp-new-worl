@@ -77,6 +77,11 @@ int      c3_pad(c3_t *c, int16_t lx, int16_t ly, unsigned dpad, c3_key_t out[8])
  *   release and a press again on the same side; C3_REVERSE keeps it from
  *   becoming a flip. */
 int      c3_tick(c3_t *c, int may_act, uint16_t a, float cam_yaw, c3_key_t out[8]);
+/* c3_tick's error for the intent at screen angle `ang` (radians), before the
+ * wrap band: e = req - (a + the step the held turn key has already asked for),
+ * in (-720, 720]; `req` (may be NULL) the intent's Ang16 heading. The one rule
+ * both c3_tick and the host's log use. */
+int      c3_error(const c3_t *c, uint16_t a, float cam_yaw, float ang, int *req);
 /* The host's own view of the keys after something the hooks did not see (the
  * option turned on, the F10 menu closed, focus regained): `keys` and `phys`
  * from the keyboard, `passed` the movement keys the game has down. A key the

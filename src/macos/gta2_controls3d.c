@@ -104,13 +104,19 @@ static int wrap_ang16(int e) {   /* into (-720, 720] */
     return e > 720 ? e - 1440 : e;
 }
 
-/* The translator's keys for this tick, from the intent at screen angle `ang`. */
-static unsigned wanted(const c3_t *c, uint16_t a, float cam_yaw, float ang) {
-    int req = v3d_ang16_of_heading(cam_yaw + ang);
+int c3_error(const c3_t *c, uint16_t a, float cam_yaw, float ang, int *req) {
+    int r = v3d_ang16_of_heading(cam_yaw + ang);
     unsigned side = c->held & C3_TURN;
     int s = c3_step(c->turn_run);
+    if (req) *req = r;
     /* the error once the step the held key has already asked for is turned */
-    int e = wrap_ang16(req - ((int)a + (side == C3_LEFT ? s : side == C3_RIGHT ? -s : 0)));
+    return wrap_ang16(r - ((int)a + (side == C3_LEFT ? s : side == C3_RIGHT ? -s : 0)));
+}
+
+/* The translator's keys for this tick, from the intent at screen angle `ang`. */
+static unsigned wanted(const c3_t *c, uint16_t a, float cam_yaw, float ang) {
+    unsigned side = c->held & C3_TURN;
+    int e = c3_error(c, a, cam_yaw, ang, NULL);
     /* a held turn key keeps its side across the half-turn wrap */
     if (side == C3_LEFT && e <= -720 + C3_WRAP_BAND) e += 1440;
     if (side == C3_RIGHT && e >= 720 - C3_WRAP_BAND) e -= 1440;

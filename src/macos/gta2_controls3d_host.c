@@ -115,6 +115,7 @@ static uint32_t g_tick_ms;               /* the host's clock at the last new wor
 static int g_act_seen = -1, g_act_lines; /* the translator as last logged; the lines so far */
 static c3_still_t g_still;               /* the 3D view's standing frames (C18) */
 static int g_vk[4], g_scan[4];           /* gta_keys_lookup's up, down, left and right, by C3_* bit */
+static int g_keys_ok;                    /* all four found: without them the translator stays off (no key sent as vk 0) */
 static unsigned g_arrows, g_wasd;        /* the directions the hand's arrows and free W A S D hold (C3_* bits) */
 static unsigned g_wasd_taken, g_wasd_passed;   /* C3K_W..C3K_D: the downs the key hook took, and passed */
 
@@ -146,7 +147,11 @@ static void send_keys(const c3_key_t *out, int n) {
 static void log_act(int act, uint32_t tick, const char *why) {
     if (act == g_act_seen) return;
     g_act_seen = act;
-    if (g_act_lines++ >= MOVE_LOG_MAX) return;
+    if (g_act_lines >= MOVE_LOG_MAX) {            /* said once, then silent */
+        if (g_act_lines == MOVE_LOG_MAX) g_act_lines++, fprintf(stderr, "[3d] controls: translator: further on/off lines suppressed\n");
+        return;
+    }
+    g_act_lines++;
     if (act) fprintf(stderr, "[3d] controls: translator on (tick %u)\n", tick);
     else fprintf(stderr, "[3d] controls: translator off (tick %u): %s\n", tick, why);
 }
@@ -159,20 +164,21 @@ static void move_state(unsigned *keys, unsigned *phys, unsigned *passed) {
     static const SDL_Scancode wasd[4] = { SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D };
     static const int wasd_k[4] = { C3K_W, C3K_S, C3K_A, C3K_D };
     static const uint32_t vk[4] = { 0x26, 0x28, 0x25, 0x27 };   /* VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT */
-    unsigned wasd_held = 0;
+    static const uint32_t wasd_vk[4] = { 'W', 'S', 'A', 'D' };
     *phys = *passed = g_wasd = 0;
     const Uint8 *kb = g_audit ? NULL : SDL_GetKeyboardState(NULL);
     for (int i = 0; i < 4; i++) {
-        unsigned bit = 1u << i;                   /* C3_UP, C3_DOWN, C3_LEFT, C3_RIGHT */
+        unsigned bit = 1u << i, kbit = 1u << wasd_k[i];   /* C3_UP, C3_DOWN, C3_LEFT, C3_RIGHT; its W A S D */
         if (kb && kb[arrow[i]]) *phys |= bit;
-        if (kb && kb[wasd[i]]) {
-            wasd_held |= 1u << wasd_k[i];
-            if (g_bind_ok && (g_free >> wasd_k[i] & 1)) g_wasd |= bit;
-        }
         if (hle_input_vk(vk[i]) & 0x80) *passed |= bit;
+        g_wasd_taken &= ~kbit, g_wasd_passed &= ~kbit;
+        if (kb && kb[wasd[i]] && g_bind_ok && (g_free & kbit)) {   /* a free W A S D held: its up goes where the game says its down went */
+            g_wasd |= bit;
+            if (hle_input_vk(wasd_vk[i]) & 0x80) g_wasd_passed |= kbit;
+            else g_wasd_taken |= kbit;
+        }
     }
     g_arrows = *phys, *keys = *phys | g_wasd;
-    g_wasd_taken &= wasd_held, g_wasd_passed &= wasd_held;   /* a W A S D let go unseen has nowhere to send its up */
 }
 static void move_resync(void) {
     unsigned keys, phys, passed;
@@ -182,6 +188,7 @@ static void move_resync(void) {
 /* The option went off: c3's keys handed back before anyone else sends one (C8). */
 static void move_off(void) {
     if (!g_on || gta2_controls3d_wanted()) return;
+    if (!g_audit) move_resync();                  /* the hand's arrows as they are now (one let go in F10's menu goes up) */
     c3_key_t out[8];
     int n = c3_off(&g_c3, out);
     send_keys(out, n);
@@ -223,7 +230,7 @@ static void read_bindings(void) {
         return;
     }
     g_free = c3_free_keys(b, debug != 0);
-    g_moves_ok = c3_moves_default(b);
+    g_moves_ok = g_keys_ok && c3_moves_default(b);
     g_menu_was = 1;                               /* the keys read again at the next pump, now that the free ones are known */
     if (g_on) move_resync();                      /* the free W A S D, now known */
     unsigned unbound = c3_free_keys(b, 0);
@@ -236,14 +243,14 @@ static void read_bindings(void) {
     }
     fprintf(stderr, "[3d] controls: GTA III: camera keys taken: %s; left to the game (bound in its controls): %s\n",
             taken[0] ? taken : "none", left[0] ? left : "none");
-    if (!g_moves_ok)
+    if (g_keys_ok && !g_moves_ok)
         fprintf(stderr, "[3d] controls: GTA2's movement keys are not the arrows; the translator stays off\n");
 }
 
 /* The first reason the translator may not drive the ped this tick, or NULL
  * with its Ang16 and the shown camera's yaw. */
-static const char *may_act(uint16_t *a, float *yaw) {
-    *yaw = NAN;
+static const char *may_act(uint16_t *a, int *have_a, float *yaw) {
+    *yaw = NAN, *have_a = 0;
     uint32_t game = 0, player = 0, mode = 0, ped = 0, car = 0, phys = 0;
     uint8_t prompt = 0;
     if (!gta2_controls3d_wanted()) return "the option is GTA 2";
@@ -257,6 +264,7 @@ static const char *may_act(uint16_t *a, float *yaw) {
     if (car) return "in a car";
     if (!gta2_replay_read_at(ped, PHYS_OFF, &phys, 4) || !gta2_replay_read_at(phys, HEADING_OFF, a, 2))
         return "the heading is unreadable";
+    *have_a = 1;
     if (!gta2_replay_read_at(player, PROMPT_OFF, &prompt, 1)) return "the quit prompt is unreadable";
     if (prompt) return "the quit prompt is open";
     if (hle_screen_menu_open()) return "the F10 menu is open";
@@ -265,27 +273,25 @@ static const char *may_act(uint16_t *a, float *yaw) {
     return NULL;
 }
 
-static int wrap_ang16(int e) { e %= 1440; if (e < 0) e += 1440; return e > 720 ? e - 1440 : e; }
-
 /* Once a world tick, with c3 holding the keys: GTA2's up, left and right. */
 static void move_tick(uint32_t tick) {
     uint16_t a = 0;
+    int have_a;
     float yaw;
-    const char *why = may_act(&a, &yaw);
+    const char *why = may_act(&a, &have_a, &yaw);
     int act = why == NULL;
     if (g_log) {                                  /* the state the decision starts from; "-" for what is not known */
         float ang = 0;
-        char si[16] = "-", sy[16] = "-", sr[16] = "-", se[16] = "-";
+        char si[16] = "-", sy[16] = "-", sa[16] = "-", sr[16] = "-", se[16] = "-";
         if (c3_intent(&g_c3, &ang)) snprintf(si, sizeof si, "%.3f", (double)ang);
         if (!isnan(yaw)) snprintf(sy, sizeof sy, "%.4f", (double)yaw);
-        if (act && si[0] != '-') {                /* c3_tick's error, before its wrap band: the step the held turn key asked for counted */
-            unsigned side = g_c3.held & (C3_LEFT | C3_RIGHT);
-            int s = c3_step(g_c3.turn_run), req = v3d_ang16_of_heading(yaw + ang);
-            snprintf(sr, sizeof sr, "%d", req);
-            snprintf(se, sizeof se, "%d", wrap_ang16(req - ((int)a + (side == C3_LEFT ? s : side == C3_RIGHT ? -s : 0))));
+        if (have_a) snprintf(sa, sizeof sa, "%u", (unsigned)a);
+        if (act && si[0] != '-') {                /* c3_tick's own error, before its wrap band */
+            int req, e = c3_error(&g_c3, a, yaw, ang, &req);
+            snprintf(sr, sizeof sr, "%d", req), snprintf(se, sizeof se, "%d", e);
         }
-        fprintf(stderr, "[ctrl3d] tick %u act %d intent %s yaw %s a %u req %s e %s held %#x passed %#x\n", tick, act, si, sy,
-                (unsigned)a, sr, se, g_c3.held, g_c3.passed);
+        fprintf(stderr, "[ctrl3d] tick %u act %d intent %s yaw %s a %s req %s e %s held %#x passed %#x\n", tick, act, si, sy,
+                sa, sr, se, g_c3.held, g_c3.passed);
     }
     c3_key_t out[8];
     int n = c3_tick(&g_c3, act, a, yaw, out);
@@ -434,7 +440,7 @@ static void pad_cam(int16_t rx, int16_t ry, unsigned buttons) {
  * (move_on) starts c3 from what the game then has down (C8). */
 static int pad_move(int16_t lx, int16_t ly, unsigned dpad) {
     move_off();
-    if (!gta2_controls3d_wanted()) return 0;
+    if (!g_keys_ok || !gta2_controls3d_wanted()) return 0;   /* no keys to send: gta_pad keeps its own */
     if (g_on) {
         c3_key_t out[8];
         int n = c3_pad(&g_c3, lx, ly, dpad, out);
@@ -445,8 +451,9 @@ static int pad_move(int16_t lx, int16_t ly, unsigned dpad) {
 
 void gta2_controls3d_start(void) {
     static const char *const name[4] = { "up", "down", "left", "right" };
-    for (int i = 0; i < 4; i++)
-        if (!gta_keys_lookup(name[i], &g_vk[i], &g_scan[i])) fprintf(stderr, "[3d] controls: no key '%s'\n", name[i]);
+    g_keys_ok = 1;
+    for (int i = 0; i < 4 && g_keys_ok; i++) g_keys_ok = gta_keys_lookup(name[i], &g_vk[i], &g_scan[i]);
+    if (!g_keys_ok) fprintf(stderr, "[3d] controls: GTA_KEYS has no arrow keys; the translator stays off\n");
     g_audit = getenv("GTA2_SCRIPTED_INPUT_ONLY") != NULL;
     gta_menu_gta2_cam3d(&g_mouse_deg, &g_stick_deg, &g_invert);
     g_prev_key = hle_screen_key_hook;
@@ -504,7 +511,7 @@ void gta2_controls3d_frame(void) {
         if (!menu && (g_menu_was || (focus && !g_focus_was))) keys_resync();
         g_menu_was = menu, g_focus_was = focus;
     }
-    if (want && !g_on && (g_audit || !hle_screen_menu_open())) move_on();
+    if (want && g_keys_ok && !g_on && (g_audit || !hle_screen_menu_open())) move_on();
     move_guard();
     int live = want && gta2_view3d_drawn() && !hle_screen_menu_open() && !paused();
     if (live != g_rel_host) g_rel_host = live, rel_send();

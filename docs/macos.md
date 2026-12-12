@@ -884,6 +884,9 @@ the presentation still on the GPU and frames still shown.
 (`GTA2_TICK_KEYS`, `GTA2_TICK_SHOTS`), so two runs of a build repeat each
 other exactly; compare two sessions with
 `python3 tools/compare_gta2_replay.py SESSION_A SESSION_B`.
+With "3D controls" at GTA III, a script walks on foot with `mc-up` … `mc-downright`
+(a screen direction for the translator, held like a key: `60:mc-up*40`); arrow
+keys in a script reach the game beside the translator's own and can meet them.
 
 `classic-controls` checks movement, attack input, F6 pause/resume with a frozen
 world tick, the quit prompt, and two gameplay/menu cycles. Traffic is variable:

@@ -659,11 +659,37 @@ static void test_cam_still(void) {
     CHECK(c3_cam_still(&w, 0, 0x00000030u), "112 ms later, across the wrap: dropped");
 }
 
+/* c3_error: the error c3_tick acts on, which the host's [ctrl3d] log prints (review I1). */
+static void test_error(void) {
+    float yaw = v3d_heading_of_ang16(100);
+    c3_t c = { 0 };
+    int req = -1;
+    CHECK(c3_error(&c, 0, yaw, 0, &req) == 100 && req == 100, "no key held: %d, req %d", c3_error(&c, 0, yaw, 0, NULL), req);
+    c.held = C3_UP | C3_LEFT, c.turn_run = 1;
+    CHECK(c3_error(&c, 0, yaw, 0, NULL) == 80, "LEFT held a tick: its 20 counted: %d", c3_error(&c, 0, yaw, 0, NULL));
+    c.held = C3_RIGHT, c.turn_run = 3;
+    CHECK(c3_error(&c, 0, yaw, 0, NULL) == 148, "RIGHT held three ticks: its 48 counted: %d", c3_error(&c, 0, yaw, 0, NULL));
+    c.held = 0, c.turn_run = 0;
+    CHECK(c3_error(&c, 1400, yaw, 0, NULL) == 140, "across 0: %d", c3_error(&c, 1400, yaw, 0, NULL));
+    CHECK(c3_error(&c, 820, yaw, 0, NULL) == 720, "a half turn is +720: %d", c3_error(&c, 820, yaw, 0, NULL));
+    CHECK(c3_error(&c, 0, v3d_heading_of_ang16(0), PI / 2, &req) == wrap(req) && req == v3d_ang16_of_heading(v3d_heading_of_ang16(0) + PI / 2),
+          "the intent's angle joins the camera's: req %d", req);
+    /* c3_tick acts on it: inside C3_SETTLE no turn key, past it the side of its sign */
+    game_t g;
+    g_init(&g, 0, 1);
+    c3_t d = { 0 };
+    d.keys = C3_UP;
+    tick(&d, &g, 1, v3d_heading_of_ang16(C3_SETTLE));
+    CHECK(!(g.keys & LR) && c3_error(&d, 0, v3d_heading_of_ang16(C3_SETTLE), 0, NULL) == C3_SETTLE, "settled: %#x", g.keys);
+    tick(&d, &g, 1, v3d_heading_of_ang16(1440 - C3_SETTLE - 1));   /* e -25 */
+    CHECK((g.keys & LR) == C3_RIGHT, "past the settle, right: %#x", g.keys);
+}
+
 int main(void) {
     test_step(); test_intent(); test_reach_every_heading(); test_half_turn_one_side(); test_walk_rule();
     test_intent_zero_releases(); test_release_on_every_change(); test_hand_keys_back(); test_no_double_key();
     test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_wrap_band(); test_acting_shape(); test_tether_circle(); test_cam_resync();
-    test_cam_still();
+    test_cam_still(); test_error();
     if (fails) { printf("gta2_controls3d: %d failures\n", fails); return 1; }
     printf("gta2_controls3d: all passed\n");
     return 0;

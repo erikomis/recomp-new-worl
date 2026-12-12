@@ -111,7 +111,10 @@ int gta2_replay_start(void) {
             if (star) *star = 0, hold = strtol(star + 1, NULL, 10);
             int vk, scan;
             if (!strncasecmp(name, "host-", 5)) vk = -1, scan = 0, hold = 1;   /* a host command (host-3d: F9); the hook is set later */
-            else if ((scan = mc_dirs(name)) && hold >= 1) vk = -2;             /* before the key names (C15) */
+            else if ((scan = mc_dirs(name))) {                                 /* before the key names (C15) */
+                if (hold < 1) { fprintf(stderr, "[replay] '%s*%ld': held for less than a tick\n", name, hold); continue; }
+                vk = -2;
+            }
             else if (!gta_keys_lookup(name, &vk, &scan) || hold < 1) { fprintf(stderr, "[replay] no key '%s'\n", name); continue; }
             g_events = realloc(g_events, sizeof *g_events * (size_t)(g_nevents + 2));
             uint32_t t = (uint32_t)strtoul(it, NULL, 10);
