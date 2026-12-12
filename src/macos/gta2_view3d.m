@@ -2844,9 +2844,9 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
     for (int k = n3; k < 2 * n3; k++) o[k].col[3] = ARROW_GHOST;
     memcpy(o + 2 * n3, edge, sizeof edge[0] * (size_t)ne);
     v3d_uni_t w = *u, s = *u;
-    w.fog[2] = 0;                                    /* a pointer: not lost in the fog */
+    w.fog[2] = 0, w.fog3[2] = 0;                     /* a pointer: not lost in the fog, today's or GTA III's */
     w.tone[0] = w.tone[1] = w.tone[2] = 1;           /* ...nor darkened by the hour (the arrows share the sprites' fragments) */
-    s.tone[0] = s.tone[1] = s.tone[2] = 1;
+    s.tone[0] = s.tone[1] = s.tone[2] = 1, s.fog3[2] = 0;   /* the edge's too (copied from *u, not w): clip space, no distance */
     memset(w.ao, 0, sizeof w.ao), memset(s.ao, 0, sizeof s.ao);   /* no ambient occlusion on the arrows */
     memset(s.vp, 0, sizeof s.vp), s.vp[0] = s.vp[5] = s.vp[10] = s.vp[15] = 1, s.fog[2] = 0;   /* the edge's: clip space as given */
     [e setCullMode:MTLCullModeNone];
