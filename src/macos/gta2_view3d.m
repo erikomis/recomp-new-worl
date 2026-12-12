@@ -3296,6 +3296,7 @@ static void fire_frame(void) {
 }
 static void ped_log(void);
 static void peds2_log(void);
+static void cardetail_log(void);
 
 void gta2_view3d_draw_begin(void) {
     hle_metal_tri_hook = NULL, g_phase = 0;
@@ -3386,6 +3387,7 @@ void gta2_view3d_draw_end(void) {
     g_ck_frames++, g_ck_spr += (uint64_t)g_nspr;
     ped_log();                                       /* GTA2_3D_CHECK=peds */
     peds2_log();                                     /* GTA2_3D_CHECK=peds2 */
+    cardetail_log();                                 /* GTA2_3D_CHECK=cardetail */
     live_report(g_nspr);
     double used = 100.0 * (double)g_used_px / ((double)ATLAS * ATLAS);
     if (used > g_ck_used_max) g_ck_used_max = used;
@@ -4119,6 +4121,137 @@ static void peds2_log(void) {
         float cp[2], ch;
         if (!p2_car_place(cars[k], cp, &ch)) snprintf(line + n, sizeof line - (size_t)n, " at %.3f %.3f h %.1f", cp[0], cp[1], ch * 180.0f / 3.14159265f);
         fprintf(stderr, "%s\n", line);
+    }
+}
+
+/* ---- GTA2_3D_CHECK=cardetail: the light and dent bits, traced (GTA3 car details, Task 1; a diagnostic) ----
+ * .superpowers/sdd/cardetail-research/cardetail.md. Off unless GTA2_3D_CHECK holds the word "cardetail". Every read
+ * is checked (guest_read); nothing is written; static tables only.
+ *  - Once a world tick (TICK16 changes), for each car drawn this frame (a type 2 sprite's owner, g_spr) within
+ *    CD_RANGE blocks of the camera's look point (g_cam.look, x and y), one line: the delta mask car+8 (what the 2D
+ *    draws over the car, gta2_hd.c's gta2_hd_composite), the intent byte car+0xA4, the engine state car+0x9C, the
+ *    model (the byte car+0x84), its CARI flags rec+0x0C/+0x0D (rec = [[style+0x5C] + model*4], taken when its first
+ *    byte names the model back), the car's absolute sprite index and its delta count, and its damage word car+0x74,
+ *    driver car+0x54, place and heading (g_spr).
+ *  - The absolute sprite index: [[style+0x14]+0], the car group's first index (sub_004BF2A0, type 2: 0x004BF2B3), plus
+ *    the car sprite's number in its group, the word [[car+0x50]+0x22]; the index the deltas' table [style+0x54] and
+ *    SPRX [style+0x20] are indexed by (gta2_hd.c comp_map; the composite's entry+4 under GTA2_HD_TRACE).
+ *  - Once per model and style, from the style's own delta runs (style+0x54: per sprite a count at +2 and from +4 per
+ *    delta a pointer and a size; runs of a u16 offset, a u8 length and that many pixels, pitch 256, walked as
+ *    comp_map walks the unmirrored applier): each of the deltas CD_DELTAS' pixel centroid (image x, y; y down from the
+ *    image's top) and pixel count, with the sprite's size (SPRX: +4 w, +5 h) and CARI's base sprite rec+1. */
+#define CD_RANGE 12.0f
+static const int CD_DELTAS[] = { 5, 6, 15, 16, 17, 18 };
+static int cardetail_on(void) {
+    static int on = -1;
+    if (on < 0) on = check_word("cardetail");
+    return on;
+}
+/* model's CARI record, or 0 (none, or not naming the model back) */
+static uint32_t cd_cari(uint32_t style, int model) {
+    uint32_t tab = 0, rec = 0;
+    uint8_t m = 0;
+    if (!style || model < 0 || model > 255 || guest_read(style + 0x5C, &tab, 4) || !tab ||
+        guest_read(tab + (uint32_t)model * 4, &rec, 4) || !rec || guest_read(rec, &m, 1) || m != model)
+        return 0;
+    return rec;
+}
+/* The deltas of absolute sprite abs: its record in [style+0x54] and its delta count; -1 not readable */
+static int cd_deltas(uint32_t style, uint32_t abs, uint32_t *rec_out) {
+    uint32_t tab = 0, rec = 0;
+    uint16_t n = 0;
+    uint8_t cnt = 0;
+    if (!style || guest_read(style + 0x54, &tab, 4) || !tab || guest_read(tab, &n, 2) || abs >= n ||
+        guest_read(tab + 4 + abs * 4, &rec, 4) || !rec || guest_read(rec + 2, &cnt, 1))
+        return -1;
+    *rec_out = rec;
+    return cnt;
+}
+/* Once per model and style: the centroids of CD_DELTAS in the model's sprite abs */
+static void cd_model_note(uint32_t style, int model, uint32_t abs, uint32_t cari) {
+    static uint8_t said[256];
+    static uint32_t key_style;
+    if (style != key_style) memset(said, 0, sizeof said), key_style = style;
+    if (model < 0 || model > 255 || said[model]) return;
+    said[model] = 1;
+    uint32_t sprx = 0, drec = 0;
+    uint8_t wh[2] = { 0, 0 }, base = 0;
+    if (!guest_read(style + 0x20, &sprx, 4) && sprx) guest_read(sprx + 8 * abs + 4, wh, 2);
+    if (cari) guest_read(cari + 1, &base, 1);
+    int cnt = cd_deltas(style, abs, &drec);
+    char line[768];
+    int n = snprintf(line, sizeof line, "[3d] cardetail: model %d sprite %u %ux%u cari base %d deltas %d:", model, abs, wh[0], wh[1],
+                     cari ? base : -1, cnt);
+    for (size_t k = 0; k < sizeof CD_DELTAS / sizeof CD_DELTAS[0]; k++) {
+        int d = CD_DELTAS[k];
+        uint32_t data = 0, at = 0, px = 0;
+        uint16_t size = 0;
+        uint64_t sx = 0, sy = 0;
+        const char *why = NULL;
+        if (cnt < 0) why = "unread";
+        else if (d >= cnt) why = "none";
+        else if (guest_read(drec + 4 + (uint32_t)d * 8, &data, 4) || guest_read(drec + 4 + (uint32_t)d * 8 + 4, &size, 2) || !data || !size)
+            why = "unread";
+        int32_t cur = 0;
+        while (!why && at < size) {
+            uint8_t hd[3];
+            if (size - at < 3 || guest_read(data + at, hd, 3)) { why = "bad"; break; }
+            uint32_t off = (uint32_t)hd[0] | (uint32_t)hd[1] << 8, len = hd[2];
+            at += 3;
+            if (size - at < len) { why = "bad"; break; }
+            cur += (int32_t)off;
+            for (uint32_t i = 0; i < len; i++, cur++) sx += (uint32_t)(cur & 255), sy += (uint32_t)(cur >> 8), px++;
+            at += len;
+        }
+        if (why) n += snprintf(line + n, sizeof line - (size_t)n, " d%d %s", d, why);
+        else if (!px) n += snprintf(line + n, sizeof line - (size_t)n, " d%d empty", d);
+        else n += snprintf(line + n, sizeof line - (size_t)n, " d%d %.1f,%.1f n%u", d, (double)sx / px, (double)sy / px, px);
+    }
+    fprintf(stderr, "%s\n", line);
+}
+static void cardetail_log(void) {
+    if (!cardetail_on()) return;
+    static uint32_t last16 = 0xFFFFFFFFu;
+    static int said_on;
+    uint32_t t16 = TICK16();
+    if (t16 == last16 || !g_cam.have) return;        /* once a world tick */
+    last16 = t16;
+    if (!said_on)
+        said_on = 1, fprintf(stderr, "[3d] cardetail: on: a line a tick for each drawn car within %.0f blocks of the camera's look point "
+                                     "(mask car+8, a4, 9c, model, CARI +0x0C/+0x0D, absolute sprite and delta count); a model line once per "
+                                     "model (deltas 5 6 15 16 17 18: image centroid x,y and pixel count)\n", (double)CD_RANGE);
+    uint32_t style = MEM32(STYLE_VA), grp = 0;
+    uint16_t grp0 = 0;
+    int grp_ok = style && !guest_read(style + 0x14, &grp, 4) && grp && !guest_read(grp, &grp0, 2);
+    uint32_t done[64];
+    int ndone = 0;
+    for (int i = 0; i < g_nspr && ndone < 64; i++) {
+        const v3d_sprite_t *s = &g_spr[i];
+        if (s->kind != K_CAR || !s->car) continue;
+        if (hypotf(s->pos[0] - g_cam.look[0], s->pos[1] - g_cam.look[1]) > CD_RANGE) continue;
+        int dup = 0;
+        for (int k = 0; k < ndone && !dup; k++) dup = done[k] == s->car;
+        if (dup) continue;
+        done[ndone++] = s->car;
+        uint32_t mask = 0, drv = 0, spr = 0;
+        uint8_t c[0xA5 - 0x74];                      /* car+0x74 .. car+0xA4 */
+        uint16_t fr = 0;
+        if (guest_read(s->car + 8, &mask, 4) || guest_read(s->car + 0x54, &drv, 4) || guest_read(s->car + 0x74, c, sizeof c)) continue;
+        int model = c[0x84 - 0x74];
+        uint32_t cari = cd_cari(style, model);
+        uint8_t f[2] = { 0, 0 };
+        int f_ok = cari && !guest_read(cari + 0x0C, f, 2);
+        int have_abs = grp_ok && !guest_read(s->car + 0x50, &spr, 4) && spr && !guest_read(spr + 0x22, &fr, 2);
+        uint32_t abs = (uint32_t)grp0 + fr, drec = 0;
+        int cnt = have_abs ? cd_deltas(style, abs, &drec) : -1;
+        char cs[16], as[48];
+        if (f_ok) snprintf(cs, sizeof cs, "%02X/%02X", f[0], f[1]); else snprintf(cs, sizeof cs, "-");
+        if (have_abs) snprintf(as, sizeof as, "%u (grp %u + %u)", abs, grp0, fr); else snprintf(as, sizeof as, "-");
+        fprintf(stderr, "[3d] cardetail: tick %u car %08X model %d mask %08X a4 %02X 9c %u cari %s sprite %s deltas %d dmg %u drv %08X "
+                        "at %.2f %.2f h %.1f\n",
+                t16, s->car, model, mask, c[0xA4 - 0x74], c[0x9C - 0x74], cs, as, cnt, (unsigned)(c[0] | c[1] << 8), drv, s->pos[0],
+                s->pos[1], s->heading * 180.0f / 3.14159265f);
+        if (have_abs) cd_model_note(style, model, abs, cari);
     }
 }
 

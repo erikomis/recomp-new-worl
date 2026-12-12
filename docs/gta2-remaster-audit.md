@@ -4431,3 +4431,38 @@ O que se viu (rodadas em wil, 3D ligado, 1080p, sem som; `work/marks/`, evidênc
 `GTA2_3D_CHECK=marks` registra a cada 30 quadros o tipo, a classe, a cor e se está à vista de cada seta mostrada, e o
 retângulo do jogo. **Repetição:** o trajeto a pé duas vezes, com `marks` e o log das setas contra sem nada: 1140 ticks
 em comum, 0 diferentes.
+
+## Vista 3D com detalhes de carro do GTA III: as luzes e os amassados, rastreados (11 de dezembro de 2026)
+
+**O registro.** `GTA2_3D_CHECK=cardetail` (`gta2_view3d.m`, `cardetail_log`) escreve, uma vez por tick do mundo, só
+com leituras conferidas (`guest_read`) e tabelas estáticas, sem escrever nada no jogo: uma linha por carro desenhado a
+até 12 blocos do ponto que a câmera olha, com a máscara de deltas `car+8`, o byte de intenções `car+0xA4`, o estado do
+motor `car+0x9C`, o modelo `car+0x84`, as flags do CARI `+0x0C`/`+0x0D`, o índice absoluto do sprite
+(`[[style+0x14]+0] + [[car+0x50]+0x22]`) e quantos deltas ele tem; e uma linha por modelo com o centro (x, y da
+imagem) e a contagem de pixels dos deltas 5, 6, 15, 16, 17 e 18, percorrendo os trechos do estilo como o `comp_map`
+de `gta2_hd.c`. A palavra é inteira (`gta2_view3d_check_word`).
+
+**O que se viu** (wil, uma rodada de 220 s com o roteiro de teclas e os códigos GOURANGA e GODOFGTA; tabela completa
+em `.superpowers/sdd/cardetail-research/trace-findings.md`, evidência local em `work/cardetail/`):
+- luz de freio 5/22 acesa exatamente quando `a4 & 1`, faróis 6/23 exatamente quando `a4 & 2`, e todo carro com o motor
+  ligado (`9c == 3`) estava de faróis acesos, de dia; carro estacionado (`9c == 1`) fica sem luz nenhuma;
+- o amassado dianteiro esquerdo (bit 2) apagou o farol 6 no mesmo tick, e o dianteiro direito (bit 3) o 23;
+- a sirene da polícia alterna 16 e 15, 10 ticks acesa e 5 apagada cada fase, num ciclo de 30 ticks;
+- o lado: o delta 6 fica em x maior que a metade da imagem em todos os 15 modelos vistos, e o delta 5 (freio) nas
+  primeiras linhas da imagem: a frente do carro fica embaixo na imagem, e o lado sem espelho é o esquerdo;
+- o índice absoluto do sprite é igual à base do CARI (`rec+1`) nos 15 modelos e confere com as linhas `composite` do
+  `GTA2_HD_TRACE` (241 iguais, nenhuma contradição).
+
+**Correções à tabela da especificação:**
+- carro de farol escamoteável (CARI `+0x0D & 2`, só o modelo 46 em wil): os bits 11/28 são o primeiro quadro do farol
+  subindo; `sub_00423C30` passa 11→12→13→14→6 e 28→29→30→31→23, então o farol aceso é 6/23 também;
+- o bit 15 tem quatro escritores: a fase A da sirene, a luz de teto com os faróis (`+0x0C & 0x04`, o caminhão do
+  modelo 63), a luz de táxi livre a cada tick (`+0x0C & 0x20`: motor ligado e `[car+4] == 0`, o táxi 56) e um
+  **decalque, não luz**: `+0x0C & 0x40` com modelo diferente de 19 liga o 15 uma vez na criação do carro (a antena da
+  van de TV, modelo 67, 340 pixels).
+
+**Não alcançado pelo roteiro:** a oficina de pintura, batida de trás, para-brisa, alarme (`a4 & 8` nunca apareceu),
+ambulância (17/18), o modelo 46 e o modelo 19. Essas linhas ficam pelo código.
+
+**Repetição:** o mesmo roteiro com `cardetail,trace` e `GTA2_HD_TRACE=1` contra nada: 4727 ticks em comum, 0
+diferentes.
