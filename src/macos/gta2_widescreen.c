@@ -143,17 +143,23 @@ int gta2_ws_camera(void) {
 
 /* sub_0041EB70 (a camera's viewport): the HUD scale +0xA8 from the height,
  * H / 480, instead of W / 640. Called with the camera in esi and W. */
+/* The --ui-scale the HUD takes on a w x h screen, Hor+ on (hor) or not:
+ * larger only while the HUD's 640-wide layout still fits the width (its
+ * right-hand parts would otherwise move over the middle ones): without Hor+
+ * the original fills it already (1 at most); with Hor+, up to W / (4/3 H). */
+static double ui_applied(int hor, uint32_t w, uint32_t h) {
+    double u = g_ui, fit = hor ? (double)w * 480.0 / 640.0 / (double)h : 1.0;
+    return u > fit ? fit : u;
+}
 uint32_t gta2_ws_hud_size(uint32_t cam, uint32_t w) {
     int hor = cam_aspect(cam) != 0;
     uint32_t size = hor ? MEM32(cam + 0x6C) : w;
     if (g_ui == 1.0) return size;
-    /* Larger only while the HUD's 640-wide layout still fits the width (its
-     * right-hand parts would otherwise move over the middle ones): without
-     * Hor+ the original fills it already; with Hor+, up to W / (4/3 H). */
-    double u = g_ui, fit = hor ? (double)w * 480.0 / 640.0 / (double)size : 1.0;
-    if (u > fit) u = fit;
-    return (uint32_t)(size * u + 0.5);
+    return (uint32_t)(size * ui_applied(hor, w, size) + 0.5);
 }
+/* The same scale for a w x h picture (the 3D view's radar): what
+ * gta2_ws_hud_size applies, not the requested gta2_ui_scale_get(). */
+double gta2_ui_scale_applied(uint32_t w, uint32_t h) { return ui_applied(aspect(w, h) != 0, w, h); }
 /* The HUD is placed by the host: Hor+ applies, or --ui-scale is not 1. */
 static int hud_moved(uint32_t cam) { return cam_aspect(cam) || g_ui != 1.0; }
 uint32_t gta2_ws_hud_base(uint32_t cam) { return cam_aspect(cam) ? 480u : 640u; }

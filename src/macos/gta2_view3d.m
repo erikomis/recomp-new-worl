@@ -2388,6 +2388,9 @@ static double g_draw_t;                              /* when this frame's draw b
 static double g_game_t;                              /* the game time this draw shows (s), see game_time() */
 static float g_game_a;                               /* ...its blend */
 static uint32_t g_game_n;                            /* ...its ticks */
+/* The target as drawn (target_note): its place and heading; after live_camera, g_tgt_head is the heading the camera
+ * followed (the ped's own [ped+0x168]+0x40 on foot, the car's sprite in a car), which the radar's centre shows. Both
+ * headings are gta2_view3d_cam.h's (v3d_heading_of_ang16: 0 north, clockwise), as g_cam.yaw is. */
 static float g_tgt_pos[3], g_tgt_head;
 static uint32_t g_rect_t0;
 static uint64_t g_rect_frames, g_rect_spr, g_rect_changed;
@@ -2570,6 +2573,7 @@ static void live_camera(void) {
     }
     g_cam3_ok = c3 && src == V3D_SRC_PED;
     g_cam3_yaw = g_cam.yaw;
+    g_tgt_head = t.heading;                          /* the last target's heading, for the radar's centre (read above only when seen) */
     if (snapped) {
         static int n;
         if (n++ < 200)
@@ -2657,6 +2661,17 @@ static const void *g_arrow_tex;
 static int (*g_arrow_prev)(const void *, const void *, const void *, const void *);
 static uint32_t g_ar_t0;
 static uint64_t g_ar_frames, g_ar_shown, g_ar_view, g_ar_edge, g_ar_unseen, g_ar_dropped, g_ar_model, g_ar_simple, g_ar_cyl, g_ar_noground;
+/* GTA III's radar on screen (the radar's section, after its map): shown this frame, or why not. */
+enum { RADAR_SHOWN, RADAR_OFF, RADAR_NOT_READY, RADAR_NO_TEXTURES, RADAR_HUD_HIDDEN, RADAR_NO_VIEW, RADAR_WHYS };
+static const char *const k_radar_why[RADAR_WHYS] = { "shown", "radar off", "map not ready", "textures missing", "HUD hidden",
+                                                     "no view rectangle" };
+static uint64_t g_ar_dot, g_ar_pinned, g_ar_dot_lost, g_ar_edge_why[RADAR_WHYS];
+typedef struct { float p[3], rgba[4]; } radar_dot_t;
+static int radar_setup(v3d_radar_t *rad, float W, float H, int hud);   /* RADAR_SHOWN with rad set, else why not */
+/* The radar into e, last: its vertices from vb's vertex first on (V3D_RADAR_VERTS + V3D_RADAR_DOT_VERTS a dot). 1 drawn,
+ * 0 not (said once): its dots then are not drawn. */
+static int radar_draw(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, size_t first, const v3d_radar_t *rad, const radar_dot_t *dots,
+                      int nd, const v3d_uni_t *u);
 
 static uint32_t arrows_va(void) { uint32_t h = MEM32(HUD_VA); return h ? h + ARROWS_OF_HUD : 0; }
 static uint32_t arrow_counter(void) { uint32_t p = MEM32(ARROW_COUNTER_VA); return p ? MEM32(p) : 0; }
@@ -2755,29 +2770,47 @@ static void arrows_report(void) {
     uint32_t t = hle_ticks_ms();
     if (!g_ar_t0) g_ar_t0 = t;
     if (t - g_ar_t0 < 5000) return;
-    if (g_ar_shown || g_ar_unseen)
+    if (g_ar_shown || g_ar_unseen) {
+        char why[160];                               /* the edge triangles left: why the radar did not take them */
+        int k = 0;
+        why[0] = 0;
+        for (int w = 1; w < RADAR_WHYS; w++)
+            if (g_ar_edge_why[w]) k += snprintf(why + k, sizeof why - (size_t)k, "%s%s %llu", k ? ", " : ": ", k_radar_why[w],
+                                                (unsigned long long)g_ar_edge_why[w]);
         fprintf(stderr, "[3d] arrows: %llu shown in 3D over %llu frames (%llu over their targets: %llu as GTA III's arrow, %llu simple; "
-                "%llu on the edge; %llu cylinders, %llu places with no ground), %llu left to the 2D (the sprite's colour not seen yet), %llu 2D triangles dropped\n",
+                "%llu on the edge%s; %llu cylinders, %llu places with no ground; %llu radar dots, %llu pinned to its rim, %llu lost with "
+                "the radar's draw), %llu left to the 2D (the sprite's colour not seen yet), %llu 2D triangles dropped\n",
                 (unsigned long long)g_ar_shown, (unsigned long long)g_ar_frames, (unsigned long long)g_ar_view,
                 (unsigned long long)g_ar_model, (unsigned long long)g_ar_simple,
-                (unsigned long long)g_ar_edge, (unsigned long long)g_ar_cyl, (unsigned long long)g_ar_noground,
+                (unsigned long long)g_ar_edge, why, (unsigned long long)g_ar_cyl, (unsigned long long)g_ar_noground,
+                (unsigned long long)g_ar_dot, (unsigned long long)g_ar_pinned, (unsigned long long)g_ar_dot_lost,
                 (unsigned long long)g_ar_unseen, (unsigned long long)g_ar_dropped);
+    }
     g_ar_t0 = t, g_ar_frames = g_ar_shown = g_ar_view = g_ar_edge = g_ar_unseen = g_ar_dropped = g_ar_model = g_ar_simple = g_ar_cyl = g_ar_noground = 0;
+    g_ar_dot = g_ar_pinned = g_ar_dot_lost = 0;
+    memset(g_ar_edge_why, 0, sizeof g_ar_edge_why);
 }
 static void marks_check(int i, uint32_t a, uint32_t tg, const float vp[16]);   /* GTA2_3D_CHECK=marks, beside fx_level_update */
 static int marks_class(uint32_t tg);                 /* the class of a target, from its type [tg+0x10] (beside marks_check) */
+static void draw_arrows_out(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, v3d_svert_t *o, int n3, int ne, int nc, size_t cbase,
+                            const v3d_svert_t *edge, const uint8_t *mark, id<MTLTexture> ztex, const v3d_uni_t *u);
 /* Each arrow in view is GTA III's arrow model (gta2_view3d_marks.m's cache, "3D markers" gta3) or, with the option
  * simple or no arrow model, the simple arrow (v3d_arrow_3d), as v3d_mark_plan says; the vertices go into this frame's
- * buffer of the marks' ring. */
+ * buffer of the marks' ring. With GTA III's radar shown (radar_setup), every arrow is a dot on it and none gets the
+ * edge triangle; the radar is drawn last, after the arrows, the cylinders and any edge triangles. */
 static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const float view[16], float W, float H, const v3d_uni_t *u) {
     gta2_view3d_marks_frame();                       /* once a 3D pass: the ring's next buffer */
     g_ar_frames++;
     arrows_report();
-    uint32_t base = arrows_va();
-    if (!base || MEM8(0x005EAD64u) || !g_atlas) return;   /* no HUD this frame: no arrow */
+    int hud = !MEM8(0x005EAD64u);                    /* the HUD draws nothing while [0x5EAD64] is set (0x004CA440..0x004CA44A) */
+    const g3k_cache_t *mk = gta2_view3d_marks_cache();   /* opened here, before the radar asks for its textures */
+    v3d_radar_t rad;
+    int rwhy = radar_setup(&rad, W, H, hud), radar_ok = rwhy == RADAR_SHOWN;
+    if (!hud) return;                                /* no HUD this frame: no arrow, no radar */
+    uint32_t base = g_atlas ? arrows_va() : 0;       /* no manager or no atlas: no arrow, the radar alone */
+    if (!base && !radar_ok) return;
     static int log = -1;
     if (log < 0) log = getenv("GTA2_3D_ARROW_LOG") != NULL;
-    const g3k_cache_t *mk = gta2_view3d_marks_cache();
     const g3c_model_t *am = mk && mk->have_arrow && mk->arrow.nparts ? &mk->arrow : NULL;
     int per = V3D_ARROW_VERTS;                       /* the vertices of one arrow over its target, at most */
     if (am && (int)(am->parts[0].nidx / 3 * 3) > per) per = (int)(am->parts[0].nidx / 3 * 3);
@@ -2786,18 +2819,20 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
     int cyl_ok = cm && ztex;                         /* GTA III's cylinder under a place: the model and its texture at hand */
     int cper = cyl_ok ? (int)(cm->parts[0].nidx / 3 * 3) : 0;
     size_t cbase = (size_t)V3D_ARROW_N * (size_t)(2 * per + V3D_EDGE_VERTS);   /* each arrow, its ghost, its edge ... */
-    size_t room = cbase + (size_t)V3D_ARROW_N * (size_t)cper;                     /* ... then each cylinder */
+    size_t rbase = cbase + (size_t)V3D_ARROW_N * (size_t)cper;                    /* ... then each cylinder ... */
+    size_t room = rbase + V3D_RADAR_VERTS + (size_t)V3D_ARROW_N * V3D_RADAR_DOT_VERTS;   /* ... then the radar and its dots */
     id<MTLBuffer> vb = gta2_view3d_marks_ring(sizeof(v3d_svert_t) * room);
     if (!vb) return;                                 /* said once: g_arrow_drawn stays clear, the 2D draws them */
     v3d_svert_t *o = (v3d_svert_t *)vb.contents;
-    int n3 = 0, ne = 0, nc = 0;
+    int n3 = 0, ne = 0, nc = 0, nd = 0;
     v3d_svert_t edge[V3D_ARROW_N * V3D_EDGE_VERTS];
-    uint8_t mark[V3D_ARROW_N] = { 0 };                /* drawn: 1 over its target, 2 on the edge (its 2D goes once drawn) */
+    radar_dot_t dots[V3D_ARROW_N];
+    uint8_t mark[V3D_ARROW_N] = { 0 };                /* drawn: 1 over its target, 2 on the edge, 3 a dot alone (its 2D goes once drawn) */
     float right[2] = { view[0], view[4] }, rl = hypotf(right[0], right[1]);
     if (rl < 1e-4f) right[0] = 1, right[1] = 0;
     else right[0] /= rl, right[1] /= rl;
-    uint32_t counter = arrow_counter();
-    if (log && g_ar_frames % 150 == 0)                /* GTA2_3D_ARROW_LOG: the manager's arrows with a target */
+    uint32_t counter = base ? arrow_counter() : 0;
+    if (base && log && g_ar_frames % 150 == 0)        /* GTA2_3D_ARROW_LOG: the manager's arrows with a target */
         for (int i = 0; i < V3D_ARROW_N; i++) {
             uint32_t a = base + ARROW_BYTES * (uint32_t)i, k0 = MEM32(a + 0x40), k1 = MEM32(a + 0x64);
             if (k0 || k1)
@@ -2807,7 +2842,7 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
                         k1, (int32_t)MEM32(a + 0x68) / 16384.0, (int32_t)MEM32(a + 0x6C) / 16384.0, (int32_t)MEM32(a + 0x70) / 16384.0,
                         MEM32(a + 0x78) - a, MEM32(a + 0x20), MEM16(a + 0x24), MEM8(a + 0x2D), counter, TICK16());
         }
-    for (int i = 0; i < V3D_ARROW_N; i++) {
+    for (int i = 0; base && i < V3D_ARROW_N; i++) {
         uint32_t a = base + ARROW_BYTES * (uint32_t)i, tg = MEM32(a + 0x78);
         if (!arrow_shown(a)) continue;
         if (!tg || !MEM32(tg + 0x10)) {                /* the active target empty: its place means nothing */
@@ -2835,7 +2870,7 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
             fprintf(stderr, "[3d] arrow %d colour %d target kind %u at %.2f %.2f %.2f %s rgba %.2f %.2f %.2f %.2f tick %u\n", i, code,
                     MEM32(tg + 0x10), p[0], p[1], p[2], in ? "in view" : "out of view", rgba[0], rgba[1], rgba[2], rgba[3], TICK16());
         if (rgba[3] <= 0) { g_arrow_drawn[i] = 1; continue; }   /* the brief's flash, off: the 2D's goes too */
-        unsigned plan = v3d_mark_plan(in, marks_class(tg), am != NULL, cyl_ok, 0);   /* this pass draws no radar dot */
+        unsigned plan = v3d_mark_plan(in, marks_class(tg), am != NULL, cyl_ok, radar_ok);
         if (plan & (V3D_MARK_MODEL | V3D_MARK_SIMPLE)) {
             float d = hypotf(hypotf(p[0] - g_cam.eye[0], p[1] - g_cam.eye[1]), p[2] - g_cam.eye[2]);
             float tip[3] = { p[0], p[1], p[2] + v3d_arrow_lift(g_game_t) }, sc = fmaxf(1.0f, d / 20.0f);   /* at least its size, and ~20 px far off */
@@ -2860,12 +2895,30 @@ static void draw_arrows(id<MTLRenderCommandEncoder> e, const float vp[16], const
                     if (kc > 0) nc += kc, g_ar_cyl++;
                 }
             }
-        } else {
+        } else if (plan & V3D_MARK_EDGE) {           /* out of view with no radar this frame */
             ne += v3d_arrow_edge(edge + ne, clip, W, H, head, NULL, NULL);
-            g_ar_edge++, mark[i] = 2;
+            g_ar_edge++, g_ar_edge_why[rwhy]++, mark[i] = 2;
+        }
+        if (plan & V3D_MARK_DOT) {                   /* on the radar, in the colour the edge triangle had */
+            memcpy(dots[nd].p, p, sizeof dots[nd].p), memcpy(dots[nd].rgba, head, sizeof dots[nd].rgba);
+            nd++;
+            if (!mark[i]) mark[i] = 3;
         }
     }
-    if (!n3 && !ne && !nc) return;
+    if (n3 || ne || nc) draw_arrows_out(e, vb, o, n3, ne, nc, cbase, edge, mark, ztex, u);
+    if (radar_ok) {                                  /* last: over the arrows, the cylinders and any edge triangle */
+        if (radar_draw(e, vb, rbase, &rad, dots, nd, u)) {
+            g_ar_dot += (uint64_t)nd;
+            for (int i = 0; i < V3D_ARROW_N; i++) if (mark[i] == 3) g_arrow_drawn[i] = 1;
+        } else {
+            g_ar_dot_lost += (uint64_t)nd;           /* not drawn: their 2D stays */
+        }
+    }
+}
+
+/* The arrows' draws: over their targets (and faint behind walls), the cylinders, the edge triangles. */
+static void draw_arrows_out(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, v3d_svert_t *o, int n3, int ne, int nc, size_t cbase,
+                            const v3d_svert_t *edge, const uint8_t *mark, id<MTLTexture> ztex, const v3d_uni_t *u) {
     memcpy(o + n3, o, sizeof o[0] * (size_t)n3);     /* the same arrows again, faint: where a wall hides them */
     for (int k = n3; k < 2 * n3; k++) o[k].col[3] = ARROW_GHOST;
     memcpy(o + 2 * n3, edge, sizeof edge[0] * (size_t)ne);
@@ -3172,6 +3225,127 @@ static void radar_map_update(id<MTLCommandBuffer> c) {
             (now_s() - g_radar_t0) * 1000.0);
     g_radar_squares = 0;
     radar_dump(c);
+}
+
+/* ---- GTA III's radar on screen (spec stage 5, gta2_view3d_radar.h) ----
+ * In the bottom-left corner, sized by the HUD's applied scale; its top where the camera looks (g_cam.yaw), its range 1.5
+ * times the half width of the game's own view rectangle, its centre the camera's target. Drawn last in city_pass, in
+ * clip space with no depth: the map (g_radar_map through its border sampler), radardisc over it (a whole picture, not a
+ * quarter: Task 2's findings), the arrows' dots, radar_north on the rim toward -y, then radar_centre turned by the
+ * player's heading relative to the radar's top. It does not darken at night (spec decision 11): tint 1, tone 1, no fog,
+ * today's or GTA III's. Shown only with "Radar" GTA III, its map whole, its three textures (the GTA III markers' cache),
+ * the game's HUD shown and a view rectangle to read; otherwise the edge triangles stay, and the change is said. */
+double gta2_ui_scale_applied(uint32_t w, uint32_t h);   /* gta2_widescreen.c: the --ui-scale the game's HUD takes (capped) */
+
+/* The game's own view rectangle, x0 x1 y0 y1 in blocks: as the game left it (g_rect.saved, Q14) while the 3D view holds
+ * it widened, else the words at the render camera's +0x78..+0x84 (Task 1: Q14 blocks). 0: no player to read. */
+static int radar_rect(float rect[4]) {
+    if (g_rect.held) {
+        for (int i = 0; i < 4; i++) rect[i] = (float)(int32_t)g_rect.saved[i] / 16384.0f;
+        return 1;
+    }
+    uint32_t player = player_of();
+    if (!player) return 0;
+    uint32_t cam = player + 0x14C;
+    for (int i = 0; i < 4; i++) rect[i] = (float)(int32_t)MEM32(cam + v3d_rect_off[i]) / 16384.0f;
+    return 1;
+}
+
+/* A change of the radar's state, said (the first 40). */
+static void radar_say(int why) {
+    static int last = -1, n;
+    if (why == last) return;
+    last = why;
+    if (n++ >= 40) return;
+    if (why == RADAR_SHOWN) { fprintf(stderr, "[3d] radar: on screen; the arrows out of view are its dots\n"); return; }
+    if (why == RADAR_NO_TEXTURES) {
+        static const char *const name[3] = { "radardisc", "radar_centre", "radar_north" };
+        static const int which[3] = { G3K_TEX_DISC, G3K_TEX_CENTRE, G3K_TEX_NORTH };
+        char list[64];
+        int k = 0;
+        list[0] = 0;
+        for (int i = 0; i < 3; i++)
+            if (!gta2_view3d_marks_texture(which[i])) k += snprintf(list + k, sizeof list - (size_t)k, " %s", name[i]);
+        fprintf(stderr, "[3d] radar: not shown, textures missing:%s (%s); the edge arrows stay\n", list,
+                gta2_view3d_marks_cache() ? "not in the GTA III markers' cache" : "no GTA III markers' cache open: \"3D markers\" simple, or none");
+        return;
+    }
+    fprintf(stderr, "[3d] radar: not shown (%s); the edge arrows stay\n", k_radar_why[why]);
+}
+
+static int radar_setup(v3d_radar_t *rad, float W, float H, int hud) {
+    float rect[4];
+    int why = RADAR_SHOWN;
+    if (!gta_menu_gta2_radar()) why = RADAR_OFF;
+    else if (!radar_map_ready()) why = RADAR_NOT_READY;
+    else if (!gta2_view3d_marks_texture(G3K_TEX_DISC) || !gta2_view3d_marks_texture(G3K_TEX_CENTRE) || !gta2_view3d_marks_texture(G3K_TEX_NORTH))
+        why = RADAR_NO_TEXTURES;
+    else if (!hud) why = RADAR_HUD_HIDDEN;
+    else if (!radar_rect(rect) || !(rect[1] > rect[0])) why = RADAR_NO_VIEW;
+    radar_say(why);
+    if (why != RADAR_SHOWN) return why;
+    v3d_radar_layout(rad, W, H, (float)gta2_ui_scale_applied((uint32_t)W, (uint32_t)H));
+    rad->range = v3d_radar_range(rect), rad->yaw = g_cam.yaw;
+    memcpy(rad->at, g_cam.tgt, sizeof rad->at);      /* the camera's target: the player, as live_camera followed it */
+    return RADAR_SHOWN;
+}
+
+static int radar_draw(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb, size_t first, const v3d_radar_t *rad, const radar_dot_t *dots,
+                      int nd, const v3d_uni_t *u) {
+    id<MTLRenderPipelineState> bp = spr_blend_pp(5 | 6 << 8);   /* SRCALPHA, INVSRCALPHA (nil said once) */
+    id<MTLTexture> disc = gta2_view3d_marks_texture(G3K_TEX_DISC), north = gta2_view3d_marks_texture(G3K_TEX_NORTH);
+    id<MTLTexture> centre = gta2_view3d_marks_texture(G3K_TEX_CENTRE);
+    if (!bp || !g_ds_off || !disc || !north || !centre || !g_radar_map || !g_radar_smp) {
+        static int said;
+        if (!said) said = 1, fprintf(stderr, "[3d] radar: not drawn (%s); its dots left to the 2D arrows\n",
+                                     !bp ? "no blended pipeline" : "a texture or state gone");
+        return 0;
+    }
+    static const float white[4] = { 1, 1, 1, 1 };
+    v3d_svert_t *o = (v3d_svert_t *)vb.contents + first;
+    int n = 0, pinned = 0;
+    const int nfan = v3d_radar_fan(o, rad);
+    n += nfan;
+    const int ndisc = v3d_radar_disc(o + n, rad, 0);
+    n += ndisc;
+    const int d0 = n;
+    for (int k = 0; k < nd; k++) {
+        float at[2];
+        int shape;
+        pinned += v3d_radar_point(rad, dots[k].p, at, &shape);
+        n += v3d_radar_dot(o + n, rad, at, shape, dots[k].rgba);
+    }
+    const int ndots = n - d0, n0 = n;
+    float at[2];
+    v3d_radar_north(rad, at);
+    n += v3d_radar_icon(o + n, rad, at, V3D_RADAR_ICON * rad->r, 0, white);   /* upright: only its place turns */
+    at[0] = rad->cx, at[1] = rad->cy;
+    n += v3d_radar_icon(o + n, rad, at, V3D_RADAR_ICON * rad->r, g_tgt_head - g_cam.yaw, white);   /* its point at the top: heading 0 */
+    v3d_uni_t ru = *u;                               /* clip space as given; not darkened, not fogged (decision 11, K1) */
+    memset(ru.vp, 0, sizeof ru.vp), ru.vp[0] = ru.vp[5] = ru.vp[10] = ru.vp[15] = 1;
+    ru.fog[2] = 0, ru.fog3[2] = 0;
+    for (int i = 0; i < 4; i++) ru.tint[i] = 1, ru.tone[i] = 1;
+    memset(ru.ao, 0, sizeof ru.ao);
+    [e setRenderPipelineState:bp];
+    [e setDepthStencilState:g_ds_off];
+    [e setCullMode:MTLCullModeNone];
+    [e setVertexBuffer:vb offset:0 atIndex:0];
+    [e setVertexBytes:&ru length:sizeof ru atIndex:1];
+    [e setFragmentBytes:&ru length:sizeof ru atIndex:0];
+    [e setFragmentTexture:g_radar_map atIndex:0];    /* 1. the map, black outside it */
+    [e setFragmentSamplerState:g_radar_smp atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first vertexCount:(NSUInteger)nfan];
+    [e setFragmentTexture:disc atIndex:0];           /* 2. the frame */
+    [e setFragmentSamplerState:g_smp[1][0] atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first + (size_t)nfan vertexCount:(NSUInteger)ndisc];
+    if (ndots)                                       /* 3. the dots: flat, the texture unread */
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first + (size_t)d0 vertexCount:(NSUInteger)ndots];
+    [e setFragmentTexture:north atIndex:0];          /* 4. north */
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first + (size_t)n0 vertexCount:6];
+    [e setFragmentTexture:centre atIndex:0];         /* 5. the player */
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first + (size_t)n0 + 6 vertexCount:6];
+    g_ar_pinned += (uint64_t)pinned;
+    return 1;
 }
 
 /* hle_metal_at_target's callback (gta2_present_hle.m's world_cb), with the 3D view on. */
