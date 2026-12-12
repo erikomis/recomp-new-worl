@@ -1616,7 +1616,8 @@ phones, the traffic light, the pickups) GTA III models.
     `[[spr+8]+0x18]`: the table's `object` lines give the model and its pose
     (standing, damaged, lying, falling, hidden). A knocked cone lies down at
     once (its fall countdown reads 0 in play). On a ramp an object stands on
-    the ramp's surface: GTA2 keeps its z flat under it (`g3o_object_floor`). The traffic light's housing
+    the ramp's surface: GTA2 keeps its z flat under it (`g3o_object_floor`;
+    a slope's surface only, so an object sinking in water stays sunk). The traffic light's housing
     (kind 170) is `trafficlight1` fitted to the crossing, and GTA2's lamp bar
     (kind 255) lights the matching lens of its head (frame 549 red on top,
     551 amber in the middle, 550 green at the bottom), an emissive disc of

@@ -250,7 +250,9 @@ float g3o_spin_scale(const g3o_model_t *md, float w, float h);
 /* A loose object's foot (Task 10 fix round 1, found in the cone captures): GTA2's z, raised to the ground under
  * (x, y) where that is higher (v3d_ground_z near z: a ramp's surface up to half a block over it). GTA2 keeps an
  * object's z flat across a ramp: ste's knocked cone slides onto the bridge's ramp at (50.3, 146.7) still at 2.000
- * with the ramp's surface at 2.35, and drawn there it lies buried. Never lowered; GTA2's z with no map or no ground. */
+ * with the ramp's surface at 2.35, and drawn there it lies buried. Only a slope's surface (codes 1-44) raises it, never
+ * a flat lid: over water the level-0 lid is ground too, and an object sinking there (a car's mine) stays sunk. Never
+ * lowered; GTA2's z with no map, no ground or no slope. */
 float g3o_object_floor(const v3d_dmap_t *map, const float pos[3]);
 
 /* A loose object's light, as the props shader takes it (rgb = texel x (prelight + ambient) x the lid's shade, the

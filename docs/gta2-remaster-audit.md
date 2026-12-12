@@ -4659,7 +4659,9 @@ baixo):
   acharam um defeito: o cone derrubado desliza para a rampa da ponte em
   (50,3; 146,7), onde o GTA 2 mantém o z em 2,000 e a rampa está a 2,35, e o
   cone deitado ficava enterrado. O pé de um objeto solto agora sobe até o
-  chão sob ele quando este é mais alto (`g3o_object_floor`,
+  chão sob ele quando este é a superfície de uma rampa (códigos 1 a 44) mais
+  alta; uma tampa plana não o levanta, e um objeto afundando na água (a tampa
+  do nível 0 é chão ali) continua afundado (`g3o_object_floor`,
   `test_object_floor`, que falhou antes e passa depois;
   `cone-knocked-01504-*`, `cone-lying-01520-x2.png`).
 - Testes novos: `test_spin_scale`, `test_pickup_light`, `test_signal_hang`,

@@ -1630,6 +1630,13 @@ static void test_object_floor(void)
     CHECK(NEAR(g3o_object_floor(&map, (float[]){ 2.5f, 2.5f, 1.0f }), 1.0f));     /* no ground */
     CHECK(NEAR(g3o_object_floor(&map, (float[]){ -1.0f, 2.5f, 1.0f }), 1.0f));    /* off the map */
     CHECK(NEAR(g3o_object_floor(NULL, (float[]){ 12.5f, 12.5f, 1.0f }), 1.0f));
+    /* water: a level-0 lid of ground type 3 (field) on nearly every water block of the three maps (wil 4960 of 5063,
+     * ste 6204 of 6204, bil 2669 of 2691); an object sinking in it (z 0.5-1.0, a car's mine) stays sunk */
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 20.5f, 20.5f, 0.7f }), 0.7f));
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 20.5f, 20.5f, 0.55f }), 0.55f));
+    c[1] = blk(0, 0, 0, 0, 102, 2);                      /* a raised flat pavement block: a kerb, a step, not a ramp */
+    column(14, 14, 2, c);
+    CHECK(NEAR(g3o_object_floor(&map, (float[]){ 14.5f, 14.5f, 1.7f }), 1.7f));
 }
 
 /* Stage 3: spin is the whole atomic, upright, flagged (its turn and bob are g3o_spin's); decal draws no model (it

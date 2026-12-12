@@ -754,12 +754,19 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) 
         rc = signal_fit(o, &p, m, head);
         if (rc == G3O_FIT_REACH) {                   /* no pole within reach (bil's six over the road under the railway): the
                                                         heads alone, hung at the card's middle (the owner's "3D pendurado") */
+            /* The anchors differ on purpose: a fitted signal's heads are placed by its pole (within a block of pos.z,
+             * g3o_signal_fit's R_HEIGHT), a hung one has no pole and takes the place the card was seen at, its middle */
             float at[3] = { o->pos[0], o->pos[1], o->pos[2] + 0.5f * o->size[1] };
             if (g3o_signal_hang(p.model, p.atomic, at, o->heading, m, head) == G3O_FIT_OK) hung = 1;
         }
         if (rc != G3O_FIT_OK && !hung) { g_o_refused[rc]++; goto card; }
-        light = hung ? floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2])
-                     : floor_light(g_omap, m[3], m[7], m[11] + m[10] * p.model->bbox_min[2]);
+        if (hung) {                                  /* the road's lid under it, as a fitted one takes its pole foot's */
+            float g;
+            light = g_omap && v3d_ground_z(g_omap, o->pos[0], o->pos[1], o->pos[2], &g) == 0
+                        ? floor_light(g_omap, o->pos[0], o->pos[1], g) : floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2]);
+        } else {
+            light = floor_light(g_omap, m[3], m[7], m[11] + m[10] * p.model->bbox_min[2]);
+        }
     } else if (p.spin) {                             /* turned and lifted by the screen clock alone (not the sprite's heading), */
         float at[3] = { o->pos[0], o->pos[1], g3o_object_floor(g_omap, o->pos) };   /* scaled to its card ("maior") */
         g3o_spin(g_spin_t, &p.yaw, &lift);
@@ -772,7 +779,10 @@ int gta2_view3d_props_object(id<MTLRenderCommandEncoder> e, const v3d_obj_t *o) 
         g3o_object_matrix(&p, at, o->heading, m);
         light = floor_light(g_omap, o->pos[0], o->pos[1], o->pos[2]);
     }
-    if (!object_draw(e, p.model, p.atomic, m, light, fade, g3o_object_lit(&p, AMBIENT), hung)) goto card;
+    if (!object_draw(e, p.model, p.atomic, m, light, fade, g3o_object_lit(&p, AMBIENT), hung)) {
+        if (hung) g_o_refused[rc]++;                 /* no heads to hang (head_make): the reach refusal stands */
+        goto card;
+    }
     if (!hung) {                                     /* its blob shadow, queued for draw_sprites' flush (a hung head: none) */
         float c[2], z, h, half[2];
         g3o_object_footprint(p.model, m, 1.0f / SHADOW_CORE, lift, c, &z, &h, half);

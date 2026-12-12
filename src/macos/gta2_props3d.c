@@ -1598,6 +1598,16 @@ uint32_t g3o_head_tris(const g3o_model_t *md, int atomic, uint32_t *idx, uint32_
 float g3o_object_floor(const v3d_dmap_t *map, const float pos[3])
 {
     float g;
-    if (map && v3d_ground_z(map, pos[0], pos[1], pos[2], &g) == 0 && g > pos[2]) return g;   /* up to z + 0.5 (v3d_ground_z) */
+    int L, code;
+    const uint8_t *b;
+    if (!map || v3d_ground_z(map, pos[0], pos[1], pos[2], &g) != 0 || !(g > pos[2])) return pos[2];   /* up to z + 0.5 */
+    /* Only a slope's surface (codes 1-44) raises it: a ramp, which GTA2's z does not follow. A flat lid does not: over
+     * water the level-0 lid is ground (type 3 on nearly every water block), and an object sinking there stays sunk;
+     * a slope is never at level 0 in the map format, so no water block is one. */
+    L = (int)floorf(g - EPS);
+    b = L >= 0 && L < 8 ? v3d_block(map, (int)pos[0], (int)pos[1], L) : NULL;
+    code = b && (b[11] & 3) ? b[11] >> 2 : 0;
+    if (code >= 1 && code <= 44 && fabsf((float)L + slope_h(code, pos[0] - floorf(pos[0]), pos[1] - floorf(pos[1])) - g) < EPS)
+        return g;
     return pos[2];
 }
