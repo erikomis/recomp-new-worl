@@ -873,7 +873,7 @@ int gta2_view3d_cars_weapon(id<MTLRenderCommandEncoder> e, const void *u, size_t
     const gmodel_t *g = &g_gm[mi];
     float m44[16], sh[4] = { shade[0], shade[1], shade[2], alpha };
     static const float white[2][4] = { { 1, 1, 1, 1 }, { 1, 1, 1, 1 } };
-    mat44_of_rows34(m, m44);
+    v3d_mat44_of_rows34(m, m44);
     cd_t d;
     cd_base(&d, m44, sh, alpha < 0.999f);
     [e setCullMode:MTLCullModeNone];
