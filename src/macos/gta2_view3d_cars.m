@@ -189,7 +189,13 @@ typedef struct {
     float p[3];                                      /* model space, the top of the solid mesh there (flip applied) */
     float rgb[3];                                    /* the delta's brightest pixels, 0..1 */
 } roof_pt_t;
-typedef struct { uint8_t done; uint32_t id[2], sprite; int mi; roof_pt_t d[ROOF_N]; } roof_key_t;
+typedef struct {
+    uint8_t done;                                    /* measured for id, sprite and mi */
+    uint8_t waiting;                                 /* drawn, not measured yet: no known part or a door open so far */
+    uint32_t id[2], sprite;
+    int mi;
+    roof_pt_t d[ROOF_N];
+} roof_key_t;
 static roof_key_t g_roof[KEYS];
 static uint8_t g_roof_runs[65536];                   /* a delta's runs (a u16 size at most) while one is measured */
 
@@ -201,6 +207,7 @@ static uint64_t g_rep_frames, g_n_model, g_n_none, g_n_noentry, g_n_missing, g_n
  * drawn for want of the corona (an old cache), ROOF/REAR bits that are no light (v3d_carlight_not_light), headlights
  * past the list */
 static uint64_t g_n_cl_head, g_n_cl_brake, g_n_cl_roof, g_n_cl_nopoint, g_n_cl_nocorona, g_n_cl_notlight, g_n_head_lost;
+static uint64_t g_n_cl_nopart;                       /* lit roof/rear lights of a key not measured yet (roof_measure waits) */
 
 /* GTA2_3D_CHECK=vehicles2: once a second, one frame's trains, trucks and trailers, where they are and what drew
  * them, from the v3d_car_t the draw gets (nothing else is read, nothing written). A trailer (55, 65, 66) with a cab
@@ -673,20 +680,27 @@ static void v2_note(const v3d_car_t *car, int mi) {
 }
 
 /* A key's roof and rear lights' places (g_roof), measured once a key, style and level (and again if the car's sprite
- * or the key's model differs), at the key's first draw with the style at hand, on the CPU: for each of the deltas
+ * or the key's model differs), at the key's first draw with the style at hand and the image's part known: a draw whose
+ * part is opaque_part's whole-image fallback (no texels at hand) or whose doors are open (their frames widen the
+ * picture) is no measure (v3d_carlight_measure_ready): the key waits, marked, for a later draw, its lit lights counted
+ * in the 5 s line, and the keys still waiting named there too. Then, on the CPU: for each of the deltas
  * 15..18 of the car's sprite (gta2_view3d_car_delta: the style's own runs) its pixels' centroid (v3d_delta_centroid,
  * unmirrored: bits under 22) and the colour of its brightest quarter through the sprite's own palette
  * (gta2_view3d_car_sprite: the default one the game registers the sprite with, not the car's remap: a light keeps its
  * colour on a recoloured car), the centroid mapped onto the model's box (v3d_delta_to_model; a flipped entry turns the
  * model half a turn, so the image's part is taken mirrored both ways) and dropped onto the top of the model's solid
  * intact mesh there (v3d_model_top_z). A delta that cannot be read or placed is no corona; the log names the key and
- * model once. NULL for a key past KEYS or a car whose sprite was not read. */
+ * model once. NULL for a key past KEYS, a car whose sprite was not read or a key still waiting. */
 static const roof_key_t *roof_measure(const v3d_car_t *car, int mi, const g3c_model_t *m, int flip) {
     if (car->key < 0 || car->key >= KEYS || car->sprite == V3D_CAR_NO_SPRITE) return NULL;
     uint32_t id[2];
     gta2_view3d_style_id(id);
     roof_key_t *k = &g_roof[car->key];
     if (k->done && k->id[0] == id[0] && k->id[1] == id[1] && k->sprite == car->sprite && k->mi == mi) return k;
+    if (!v3d_carlight_measure_ready(car->part_ok, car->deltas)) {
+        k->done = 0, k->waiting = 1;                 /* tried again at the key's next draw */
+        return NULL;
+    }
     memset(k, 0, sizeof *k);
     k->done = 1, k->id[0] = id[0], k->id[1] = id[1], k->sprite = car->sprite, k->mi = mi;
     int wh[2] = { 0, 0 }, spr = 0;                   /* the sprite's size and palette, read at its first delta: 1 read, -1 not */
@@ -776,6 +790,7 @@ static void car_lights(id<MTLDevice> dev, const v3d_car_t *car, int mi, const g3
         int l = V3D_CL_ROOF_A + i;
         if (!(lit >> l & 1u)) continue;
         const roof_pt_t *d = rk ? &rk->d[i] : NULL;
+        if (!d && car->key >= 0 && car->key < KEYS && g_roof[car->key].waiting) { g_n_cl_nopart++; continue; }
         if (!d || d->state != 1) { g_n_cl_nopoint++; continue; }
         float w[3];
         for (int r = 0; r < 3; r++) w[r] = mat[r] * d->p[0] + mat[4 + r] * d->p[1] + mat[8 + r] * d->p[2] + mat[12 + r];
@@ -1003,16 +1018,19 @@ void gta2_view3d_cars_end(id<MTLRenderCommandEncoder> e) {
     if (!g_rep_t0) g_rep_t0 = t;
     if (t - g_rep_t0 < 5000 || !g_rep_frames) return;
     double f = (double)g_rep_frames;
+    int waiting = 0;                                 /* keys drawn whose roof and rear lights are not measured yet */
+    for (int k = 0; k < KEYS; k++) waiting += g_roof[k].waiting;
     fprintf(stderr, "[3d] cars: a frame over %llu frames: %.1f GTA III models, boxes %.1f (none in the table %.1f, no entry %.1f, "
             "not in the cache %.1f, no GPU model %.1f, no car %.1f)%s; lights: headlights %.1f, brake lights %.1f, roof/rear "
-            "lights %.1f, lit with no lamp point %.1f, not drawn %.1f%s, roof/rear bits not a light %.1f%s\n",
+            "lights %.1f (lit, waiting for a known part %.1f; keys waiting %d), lit with no lamp point %.1f, not drawn %.1f%s, "
+            "roof/rear bits not a light %.1f%s\n",
             (unsigned long long)g_rep_frames, g_n_model / f,
             (g_n_none + g_n_noentry + g_n_missing + g_n_nogpu + g_n_nokey) / f, g_n_none / f, g_n_noentry / f, g_n_missing / f,
             g_n_nogpu / f, g_n_nokey / f, g_trans_lost ? "; see-through parts left out (too many)" : "", g_n_cl_head / f,
-            g_n_cl_brake / f, g_n_cl_roof / f, g_n_cl_nopoint / f, g_n_cl_nocorona / f, g_corona < 0 ? " (no corona in the cache)" : "",
+            g_n_cl_brake / f, g_n_cl_roof / f, g_n_cl_nopart / f, waiting, g_n_cl_nopoint / f, g_n_cl_nocorona / f, g_corona < 0 ? " (no corona in the cache)" : "",
             g_n_cl_notlight / f, g_n_head_lost ? " (headlights past the sky's list)" : "");
     g_rep_t0 = t, g_rep_frames = g_n_model = g_n_none = g_n_noentry = g_n_missing = g_n_nogpu = g_n_nokey = 0, g_trans_lost = 0;
-    g_n_cl_head = g_n_cl_brake = g_n_cl_roof = g_n_cl_nopoint = g_n_cl_nocorona = g_n_cl_notlight = g_n_head_lost = 0;
+    g_n_cl_head = g_n_cl_brake = g_n_cl_roof = g_n_cl_nopart = g_n_cl_nopoint = g_n_cl_nocorona = g_n_cl_notlight = g_n_head_lost = 0;
 }
 
 const g3c_cache_t *gta2_view3d_cars_cache(void) { return g_open && !g_exit ? &g_c : NULL; }

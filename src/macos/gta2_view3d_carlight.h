@@ -111,8 +111,20 @@ int v3d_delta_colour(const uint8_t *runs, uint32_t size, const uint32_t pal[256]
  * fit, g3c_fit, scales the box's length to the part's and centres it there); y = bbox_min.y + vn * (bbox_max.y -
  * bbox_min.y), the image's bottom being the front (the trace: the headlight delta in the bottom rows); x = centre.x -
  * (un - 0.5) * (bbox_max.x - bbox_min.x), image +x being the car's left (the trace: delta 6 at x > w/2 on all 15
- * models), GTA III's -x. A part of no width or height on an axis is taken as the whole image on it. */
+ * models), GTA III's -x. A part of no width or height on an axis is taken as the whole image on it. Both axes are
+ * proportional to the box, not the inverse of the car's uniform fit: x is a fraction of the model's own width, and a
+ * table entry's scale= and at= are not applied (in today's table only the trailers, keys 55 and 65, have them, and
+ * they have no light deltas). */
 void v3d_delta_to_model(const float px[2], int w, int h, const float part[4], const g3c_model_t *m, float out[2]);
+
+/* The delta bits of the doors' frames: 7..10 / 24..27 doors 0 / 1, 11..14 / 28..31 doors 2 / 3 (or, on a pop-up model,
+ * its lamp rising). An open door widens the car's picture, and with it the image's part that shows. */
+#define V3D_CL_DOOR_BITS 0xFF007F80u
+
+/* 1 when a car's draw may measure its key's roof and rear lights (v3d_delta_to_model against its part): part_ok, the
+ * part came from the image's texels (not opaque_part's whole-image fallback for want of them), and no door bit
+ * (V3D_CL_DOOR_BITS) is set in deltas. 0: the measurement waits for a later draw. */
+int v3d_carlight_measure_ready(int part_ok, uint32_t deltas);
 
 /* 1 and *z, the highest z (model space) where the vertical line at x, y meets a triangle of m's solid intact mesh; 0
  * (*z untouched) when none does. The solid intact mesh: the parts g3c_part_drawn(m, i, G3C_INTACT) draws, the extraN

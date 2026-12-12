@@ -146,6 +146,7 @@ typedef struct { float pos[3]; float heading; int kind; /* 0 object 1 car 2 ped 
                  uint8_t car_door_frame[4]; uint32_t car_driver, car_door_user[4];   /* a car's doors, driver and door users: see car_doors_read */
                  uint8_t cari[2];                          /* a car's model's CARI flags +0x0C, +0x0D: see car_cari */
                  uint32_t car_sprite;                      /* a car's absolute sprite index: see car_sprite */
+                 uint8_t part_ok;                          /* part came from the texels, not the whole-image fallback (opaque_part) */
 
                  uint8_t decal;                            /* the props table lays its card flat (draw_sprites, decal_geom) */
                  uint16_t bullet;                          /* a bullet in flight's object kind, else 0: see obj_read */
@@ -362,19 +363,23 @@ static void trace_edge(const rstate_t *st, const rvert_t *a, const rvert_t *b, c
  * given), not scanned again while the texture's generation holds. */
 #define PART_SLOTS 1024                              /* a power of two */
 typedef struct { const surf_t *t; uint32_t gen; int x0, y0, w, h, tw, th; float u0, u1, v0, v1, f[4];
-                 uint8_t roof[3], roof_state; /* 0 not taken, 1 taken, 2 none */ } part_slot_t;
+                 uint8_t roof[3], roof_state; /* 0 not taken, 1 taken, 2 none */
+                 uint8_t f_ok; /* f from the texels (opaque_scan found what shows) */ } part_slot_t;
 static part_slot_t g_part[PART_SLOTS];
 static int g_part_used;
 static uint64_t g_ck_part_hits, g_ck_part_scans;
-static void opaque_scan(const surf_t *t, const texrect_t *r, float f[4]);
+static int opaque_scan(const surf_t *t, const texrect_t *r, float f[4]);
 static void roof_take(const surf_t *t, const texrect_t *r, part_slot_t *e) {
     static uint16_t hist[V3D_ROOF_BINS];
     e->roof_state = v3d_roof_rgb(t->argb, t->keyed, t->w, r->x0, r->y0, r->w, r->h, hist, e->roof) > 0 ? 1 : 2;
 }
-/* roof: NULL, or a car's v3d_sprite_t's roof colour and roof_ok to fill. */
-static void opaque_part(const surf_t *t, const texrect_t *r, float f[4], uint8_t roof[3], uint8_t *roof_ok) {
+/* roof: NULL, or a car's v3d_sprite_t's roof colour and roof_ok to fill. part_ok: NULL, or 1 when f came from the
+ * texels, 0 when it is the whole image for want of them (or nothing showed): the cars' roof and rear lights are
+ * measured against a known part only (gta2_view3d_cars.m roof_measure). */
+static void opaque_part(const surf_t *t, const texrect_t *r, float f[4], uint8_t roof[3], uint8_t *roof_ok, uint8_t *part_ok) {
     f[0] = f[1] = 0, f[2] = f[3] = 1;
     if (roof_ok) *roof_ok = 0;
+    if (part_ok) *part_ok = 0;
     if (!t->argb || t->argb_gen != t->gen || t->argb_w != t->w || t->argb_h != t->h) {
         static int said;
         if (!said) said = 1, fprintf(stderr, "[3d] sprites: a texture's texels are not at hand; its sprite stands on the whole image\n");
@@ -388,11 +393,13 @@ static void opaque_part(const surf_t *t, const texrect_t *r, float f[4], uint8_t
         memcpy(f, e->f, sizeof e->f);
         g_ck_part_hits++;
     } else {
-        opaque_scan(t, r, f);
+        int ok = opaque_scan(t, r, f);
         g_ck_part_scans++;
-        *e = (part_slot_t){ t, t->gen, r->x0, r->y0, r->w, r->h, t->w, t->h, r->u0, r->u1, r->v0, r->v1, { f[0], f[1], f[2], f[3] }, { 0 }, 0 };
+        *e = (part_slot_t){ t, t->gen, r->x0, r->y0, r->w, r->h, t->w, t->h, r->u0, r->u1, r->v0, r->v1, { f[0], f[1], f[2], f[3] }, { 0 }, 0,
+                            (uint8_t)ok };
         g_part_used = 1;
     }
+    if (part_ok) *part_ok = e->f_ok;
     if (!roof) return;
     if (!e->roof_state) roof_take(t, r, e);
     if (e->roof_state == 1) memcpy(roof, e->roof, 3), *roof_ok = 1;
@@ -404,8 +411,9 @@ void gta2_view3d_forget(surf_t *s) {
     for (int i = 0; i < PART_SLOTS; i++) if (g_part[i].t == s) g_part[i].t = NULL;
 }
 
-/* The scan itself: the texels that show, their bounding box as fractions. */
-static void opaque_scan(const surf_t *t, const texrect_t *r, float f[4]) {
+/* The scan itself: the texels that show, their bounding box as fractions. 1 found; 0 (f untouched) nothing shows or
+ * the UVs span no texel. */
+static int opaque_scan(const surf_t *t, const texrect_t *r, float f[4]) {
     int x0 = r->w, y0 = r->h, x1 = -1, y1 = -1;
     for (int y = 0; y < r->h; y++)
         for (int x = 0; x < r->w; x++) {
@@ -416,13 +424,14 @@ static void opaque_scan(const surf_t *t, const texrect_t *r, float f[4]) {
             if (y < y0) y0 = y;
             if (y > y1) y1 = y;
         }
-    if (x1 < 0) return;
+    if (x1 < 0) return 0;
     /* texel edges to fractions of the UVs' span (the game's corners carry u0..u1, v0..v1) */
     float U0 = r->u0 * (float)t->w - (float)r->x0, U1 = r->u1 * (float)t->w - (float)r->x0;
     float V0 = r->v0 * (float)t->h - (float)r->y0, V1 = r->v1 * (float)t->h - (float)r->y0;
-    if (U1 - U0 < 1e-3f || V1 - V0 < 1e-3f) return;
+    if (U1 - U0 < 1e-3f || V1 - V0 < 1e-3f) return 0;
     f[0] = fmaxf(0, ((float)x0 - U0) / (U1 - U0)), f[2] = fminf(1, ((float)x1 + 1 - U0) / (U1 - U0));
     f[1] = fmaxf(0, ((float)y0 - V0) / (V1 - V0)), f[3] = fminf(1, ((float)y1 + 1 - V0) / (V1 - V0));
+    return 1;
 }
 
 /* A quad's texels, from its first triangle, into the atlas at the next free
@@ -465,8 +474,8 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
     g_body = g_nspr++, g_body_xy[0] = a->x, g_body_xy[1] = a->y;
     texrect_t r = tex_rect(st->tex, a, b, c);
     if (s->kind == K_CAR || (s->kind == K_OBJECT && s->obj_model == V3D_SIGNAL_LAMP_KIND))
-        opaque_part(st->tex, &r, s->part, s->roof, &s->roof_ok);   /* and its roof colour (a lamp bar's: its lamp's), kept with it */
-    else opaque_part(st->tex, &r, s->part, NULL, NULL);
+        opaque_part(st->tex, &r, s->part, s->roof, &s->roof_ok, &s->part_ok);   /* and its roof colour (a lamp bar's: its lamp's), kept with it */
+    else opaque_part(st->tex, &r, s->part, NULL, NULL, NULL);
     fire_note_image(r.w, r.h);
     electro_note_image(s->fx_rel, st->tex, r.x0, r.y0, r.w, r.h);   /* the electro gun's colour, once a level */
     shots_note_image(r.w, r.h);
@@ -1667,7 +1676,7 @@ static int car_model(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s) {
     memcpy(c.door_frame, s->car_door_frame, sizeof c.door_frame), c.driver = s->car_driver;
     memcpy(c.cari, s->cari, sizeof c.cari);
     c.sprite = s->car_sprite;
-    memcpy(c.part, s->part, sizeof c.part);
+    memcpy(c.part, s->part, sizeof c.part), c.part_ok = s->part_ok;
     int nd = s->key >= 0 && s->key < 256 ? cari_doors(s->key, c.door_rx, c.door_ry) : -1;
     c.ndoors = nd > 0 ? nd : 0;
     return gta2_view3d_cars_draw(e, &c);

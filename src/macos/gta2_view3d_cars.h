@@ -42,6 +42,7 @@ typedef struct {
     uint32_t sprite;         /* its absolute sprite index (car_sprite in gta2_view3d.m), V3D_CAR_NO_SPRITE if unread */
     float part[4];           /* its image's part that shows: s0, t0, s1, t1, fractions of the image's width and height (the
                                 corners are that part's: opaque_part in gta2_view3d.m) */
+    uint8_t part_ok;         /* 1: part came from the image's texels; 0: the whole image, for want of them */
 } v3d_car_t;
 #define V3D_CAR_NO_SPRITE 0xFFFFFFFFu
 

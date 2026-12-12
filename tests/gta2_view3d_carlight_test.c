@@ -356,6 +356,21 @@ static void test_top_z(void) {
     CHECK(v3d_model_top_z(&c, &m, 0.3f, 0.5f, &z) == 0);
 }
 
+/* A key's roof and rear lights are measured against the image's part that shows, so only when that part came from the
+ * texels (not opaque_part's whole-image fallback) and no door is open (a door's frames, 7..10/24..27 and 11..14/28..31,
+ * or a pop-up lamp rising on those last, widen the picture): else the measurement waits for a later draw. */
+static void test_measure_ready(void) {
+    CHECK(v3d_carlight_measure_ready(1, 0) == 1);
+    CHECK(v3d_carlight_measure_ready(0, 0) == 0);    /* the part not known */
+    /* the lights, the dents and the windscreen do not hold it back */
+    uint32_t calm = 0x1Fu | BIT(5) | BIT(6) | BIT(15) | BIT(16) | BIT(17) | BIT(18) | BIT(19) | BIT(20) | BIT(21) | BIT(22) | BIT(23);
+    CHECK(v3d_carlight_measure_ready(1, calm) == 1);
+    for (int b = 7; b <= 14; b++) CHECK(v3d_carlight_measure_ready(1, BIT(b)) == 0);   /* doors 0..3 (or a pop-up lamp) */
+    for (int b = 24; b <= 31; b++) CHECK(v3d_carlight_measure_ready(1, BIT(b)) == 0);
+    CHECK(v3d_carlight_measure_ready(0, BIT(8)) == 0);
+    CHECK(V3D_CL_DOOR_BITS == 0xFF007F80u);
+}
+
 int main(void) {
     test_lit_bits();
     test_lit_popup();
@@ -371,6 +386,7 @@ int main(void) {
     test_delta_colour();
     test_delta_to_model();
     test_top_z();
+    test_measure_ready();
     if (failures) fprintf(stderr, "gta2_view3d_carlight: %d failures\n", failures);
     return failures ? 1 : 0;
 }

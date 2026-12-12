@@ -403,6 +403,7 @@ static int comp_map(int style, uint32_t sprite, uint16_t dkey, uint32_t deltas, 
         int e = emap_find(style, K_DELTA, DELTA_INDEX(sprite, dkey), n);
         if (e < 0) { g_comp_missing++; return -1; }
         if (g_entries[e].w != w || g_entries[e].h != h) return -1;
+        /* gta2_view3d_carlight.c's walk() is a copy of this walk (the 3D view's car lights): change both together. */
         int32_t cur = 0, edi = w - 1;                    /* the normal applier's cursor; the mirrored one's */
         for (uint32_t at = 0; at < size;) {
             if (size - at < 3) return -1;

@@ -21,6 +21,8 @@ uint32_t v3d_carlight_lit(uint32_t deltas, int model, uint8_t cari0) {
     return lit & ~v3d_carlight_not_light(model, cari0);
 }
 
+int v3d_carlight_measure_ready(int part_ok, uint32_t deltas) { return part_ok && !(deltas & V3D_CL_DOOR_BITS); }
+
 int v3d_carlight_bit(int light) { return light >= 0 && light < V3D_CL_N ? k_bit[light] : -1; }
 
 int v3d_carlight_point(const g3c_model_t *m, int light, int flip, float out[3]) {
@@ -43,7 +45,9 @@ float v3d_carlight_intensity(int light, float bright, float alpha) {
 
 /* The runs' walk (see v3d_delta_centroid): each pixel's place (x, y) and index to f, as comp_map's two appliers move
  * their cursors (the mirrored one's edi, 0x004C02D0's arithmetic, kept as gta2_hd.c has it); w, h 0: no place check
- * (the colour needs none). -1 for runs cut short or a pixel outside w x h, else the pixel count. */
+ * (the colour needs none). -1 for runs cut short or a pixel outside w x h, else the pixel count.
+ * A copy of gta2_hd.c's comp_map walk (its run loop, about lines 406-420), which this must match: change both together
+ * (ruling CD6: kept a copy, gta2_hd.c being the HD pack's path). */
 typedef void (*pixel_fn)(void *ctx, int x, int y, uint8_t idx);
 static int walk(const uint8_t *runs, uint32_t size, int w, int h, int mirrored, pixel_fn f, void *ctx) {
     int32_t cur = 0, edi = w - 1;                    /* the normal applier's cursor; the mirrored one's */
