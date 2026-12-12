@@ -62,6 +62,18 @@ int g3pc_seat_pos(const g3c_model_t *m, int seat, float out[3])
     return 0;
 }
 
+int g3pc_flip_door(int g3door, int flip)
+{
+    if (g3door < G3C_DOOR_LF || g3door > G3C_DOOR_RR) return -1;
+    return flip ? G3C_DOOR_RR - g3door : g3door;
+}
+
+int g3pc_flip_seat(int seat, int flip)
+{
+    if (seat < G3PC_SEAT_DRIVER || seat > G3PC_SEAT_BACK_R) return -1;
+    return flip ? G3PC_SEAT_BACK_R - seat : seat;
+}
+
 int g3pc_side_of_seat(int seat)
 {
     switch (seat) {

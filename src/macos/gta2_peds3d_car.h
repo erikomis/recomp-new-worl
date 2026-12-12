@@ -38,6 +38,13 @@ int g3pc_seat_of_door(int g3door);
  * seat); BACK_R is backseat, BACK_L backseat with x negated. 0, or -1 when the model lacks the point (or the seat). */
 int g3pc_seat_pos(const g3c_model_t *m, int seat, float out[3]);
 
+/* A table entry with flip turns the car's model half a turn about z (gta2_view3d_cars.m), so the car's front left is the
+ * model's rear right: the car's door g3door is the model's 3 - g3door, and its seat the model's 3 - seat (DRIVER <->
+ * BACK_R, FRONT <-> BACK_L; the seat behind a door turns with it). flip 0 gives the index as is; -1 for an index
+ * outside 0..3, either way. */
+int g3pc_flip_door(int g3door, int flip);
+int g3pc_flip_seat(int seat, int flip);
+
 /* 0 (LHS) for DRIVER and BACK_L, 1 (RHS) for FRONT and BACK_R; -1 for anything else. */
 int g3pc_side_of_seat(int seat);
 

@@ -59,6 +59,12 @@ float v3d_car_pitch(const v3d_dmap_t *m, const v3d_car_place_t *p);
  * axes (forward fwd, right (-fwd.y, fwd.x), up z), at pos. */
 void v3d_car_matrix(const float fit[12], float lift, float pitch, const float fwd[2], const float pos[3], float out[16]);
 
+/* The crossing of the two matrix layouts: the cache's and the people's 3 rows x 4, row-major (r[row * 4 + col], the
+ * translation r[3], r[7], r[11]: gta2_peds3d.h, gta2_peds3d_car.h), and the cars' column-major 4x4 (o[col * 4 + row],
+ * the bottom row 0 0 0 1). v3d_rows34_of_mat44 drops the bottom row (an affine 4x4, as every matrix here). */
+void v3d_mat44_of_rows34(const float r[12], float o[16]);
+void v3d_rows34_of_mat44(const float m[16], float r[12]);
+
 /* A forward (x, y) as a heading: radians, 0 north, clockwise (east pi/2), as v3d_motion_note takes it. */
 float v3d_car_yaw(const float fwd[2]);
 
@@ -84,7 +90,9 @@ void v3d_motion_frame(v3d_motions_t *mt);                  /* a frame begins */
  * clockwise), game time t; radius: its wheels' (blocks, <= 0 none).
  * NULL for car 0. */
 v3d_motion_t *v3d_motion_note(v3d_motions_t *mt, uint32_t car, const float pos[2], float yaw, double t, float radius);
-/* The car's entry as it was last noted (its t the game time of that note), or NULL: not noted, or car 0. */
+/* The car's entry as it was last noted (its t the game time of that note), or NULL: not noted, or car 0. The entry
+ * may be stale: noted more than V3D_MOTION_AGE frames ago (its seen against the frame), it is still found until another
+ * car takes its slot, and the next v3d_motion_note of the car starts it again at rest. */
 v3d_motion_t *v3d_motion_find(v3d_motions_t *mt, uint32_t car);
 
 /* Which of a model's n extras a car shows (GTA III draws one): (car >> 4) % n; -1 for none. */

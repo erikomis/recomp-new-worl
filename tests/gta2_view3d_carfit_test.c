@@ -270,6 +270,32 @@ static void test_motion_door_reset(void) {
     for (int g = 0; g < 4; g++) CHECK(o && o != e && o->door[g] == -1);
 }
 
+/* The two layouts: a 3x4 row-major (r[row * 4 + col]) as a column-major 4x4 (o[col * 4 + row], the bottom row 0 0 0 1)
+ * and back. */
+static void test_mat_layouts(void) {
+    const float r[12] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    float o[16], back[12];
+    v3d_mat44_of_rows34(r, o);
+    for (int row = 0; row < 3; row++)
+        for (int col = 0; col < 4; col++) CHECK(o[col * 4 + row] == r[row * 4 + col]);
+    CHECK(o[3] == 0 && o[7] == 0 && o[11] == 0 && o[15] == 1);
+    CHECK(o[12] == 4 && o[13] == 8 && o[14] == 12);  /* the translation, column 3 */
+    v3d_rows34_of_mat44(o, back);
+    for (int i = 0; i < 12; i++) CHECK(back[i] == r[i]);
+    /* a car matrix (column-major) to rows and back: the same 4x4, and the same point moved */
+    float fit[12] = { 0.2f, 0, 0, 0.01f, 0, 0.2f, 0, -0.02f, 0, 0, 0.2f, 0.03f }, fwd[2] = { 0.6f, 0.8f }, pos[3] = { 10, 20, 2 };
+    float m[16], m34[12], m2[16], p[3] = { 0.4f, -0.9f, 0.3f }, a[3], b[3];
+    v3d_car_matrix(fit, 0.05f, 0.1f, fwd, pos, m);
+    v3d_rows34_of_mat44(m, m34);
+    v3d_mat44_of_rows34(m34, m2);
+    for (int i = 0; i < 16; i++) CHECK(m2[i] == m[i]);
+    for (int k = 0; k < 3; k++) {
+        a[k] = m[k] * p[0] + m[4 + k] * p[1] + m[8 + k] * p[2] + m[12 + k];
+        b[k] = m34[k * 4] * p[0] + m34[k * 4 + 1] * p[1] + m34[k * 4 + 2] * p[2] + m34[k * 4 + 3];
+        CHECK(NEAR(a[k], b[k]));
+    }
+}
+
 int main(void) {
     test_slope();
     test_ground();
@@ -277,6 +303,7 @@ int main(void) {
     test_heading();
     test_motion();
     test_motion_door_reset();
+    test_mat_layouts();
     test_roof();
     test_extra();
     if (failures) { fprintf(stderr, "gta2_view3d_carfit: %d failure(s)\n", failures); return 1; }

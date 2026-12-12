@@ -473,14 +473,6 @@ static void wheel_local(const float t[3], float z, float x, float s, const float
     for (int row = 0; row < 3; row++) o[12 + row] = t[row] - (o[row] * c[0] + o[4 + row] * c[1] + o[8 + row] * c[2]);
     o[15] = 1;
 }
-/* The one crossing of layouts here: a 3x4 row-major matrix (the cache's and the people's rules' layout, r[row * 4 +
- * col], the translation r[3], r[7], r[11]: g3pc_door_matrix) as this file's column-major 4x4 (o[col * 4 + row]). */
-static void mat44_of_rows34(const float r[12], float o[16]) {
-    for (int col = 0; col < 4; col++) {
-        for (int row = 0; row < 3; row++) o[col * 4 + row] = r[row * 4 + col];
-        o[col * 4 + 3] = col == 3 ? 1.0f : 0.0f;
-    }
-}
 
 /* ---- drawing ---- */
 typedef struct { float m[16]; float col[4]; float shade[4]; float sun[4]; float light[4]; float camx[4]; float camy[4]; float misc[4]; } cd_t;
@@ -697,22 +689,21 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
     float dt = was && g_game_t > was->t ? (float)(g_game_t - was->t) : 0.0f;
     v3d_motion_t *mo = v3d_motion_note(&g_motion, car->car, pl.centre, yaw, g_game_t, wr * s);
     /* The doors, when "3D people" is at GTA III too ("3D cars" is, or nothing is drawn here): each door of the car's
-     * CARI list as the model's (g3pc_door_map; a flipped entry turns the model half a turn, so the car's left front is
-     * the model's right rear, 3 - g), when the model has its hinge, its shown opening eased toward the game's frame
-     * (g3pc_door_ease) and swung about the hinge: door_m[g] = mat * the door's 3x4 (mat44_of_rows34). A door mapped
-     * twice keeps the first. The rest stay shut. */
+     * CARI list as the model's (g3pc_door_map, then g3pc_flip_door: a flipped entry turns the model half a turn, so the
+     * car's left front is the model's right rear), when the model has its hinge, its shown opening eased toward the
+     * game's frame (g3pc_door_ease) and swung about the hinge: door_m[g] = mat * the door's 3x4, the one crossing of
+     * layouts here (v3d_mat44_of_rows34). A door mapped twice keeps the first. The rest stay shut. */
     float door_m[G3C_DOORS][16], frac[G3C_DOORS] = { 0 };
     unsigned swung = 0;
     if (mo && gta_menu_gta2_peds3d())
         for (int i = 0; i < car->ndoors && i < 4; i++) {
-            int gd = g3pc_door_map(car->ndoors, car->door_rx, car->door_ry, i);
+            int gd = g3pc_flip_door(g3pc_door_map(car->ndoors, car->door_rx, car->door_ry, i), en && en->flip);
             if (gd < 0) continue;
-            if (en && en->flip) gd = G3C_DOOR_RR - gd;
             if (!(m->door_mask & (1u << gd)) || (swung >> gd & 1u)) continue;
             mo->door[gd] = g3pc_door_ease(mo->door[gd], car->door_frame[i], dt);
             float d34[12], d44[16];
             g3pc_door_matrix(m->door[gd], gd, mo->door[gd], V3D_DOOR_MAX_DEG, d34);
-            mat44_of_rows34(d34, d44);
+            v3d_mat44_of_rows34(d34, d44);
             mul(mat, d44, door_m[gd]);
             frac[gd] = mo->door[gd], swung |= 1u << gd;
         }
@@ -725,6 +716,7 @@ int gta2_view3d_cars_draw(id<MTLRenderCommandEncoder> e, const v3d_car_t *car) {
         r->pose.scale_frame = s;
         r->pose.scale = car->key < KEYS ? g3pc_key_scale(&g_key_scale[car->key], s) : s;
         r->pose.model = m;
+        r->pose.flip = en && en->flip;
         memcpy(r->pose.door_frac, frac, sizeof r->pose.door_frac);
     } else {
         static int said_poses;

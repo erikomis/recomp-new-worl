@@ -26,6 +26,16 @@
  *    times the game's light of the ped's sprite, then the city's fog; a ped
  *    fading out at the view's edge cut by the cars' ordered dither.
  *
+ * People stage 2, Part A (gta2_view3d_peds.h): each ped goes through one
+ * dispatch, in this order: 1. the car states (a door: draw_door; the jacked:
+ * draw_jacked), 2. the falls (Part B), 3. the combat (Part C), 4. locomotion
+ * (draw_loco: stage 1's clips above), 5. anything else, the sprite, counted
+ * by state. Every branch poses through the action layer (g3p_act_step, a
+ * pose, g3p_act_finish, or g3p_act_hold for the last known pose) and draws
+ * with ped_submit; Part A keeps its memory in the slot's user[0] (U_*). The
+ * seated (gta2_view3d_peds_seated) sit in the GTA III car the cars drew this
+ * frame (gta2_view3d_cars_pose), at its scale, with no shadow.
+ *
  * Resources: the cache (CPU) is read at start (gta2_main.c) or when the
  * option is turned on, and freed when it is turned off, all on the drawing
  * thread but the start. A model's GPU buffers are made at its first draw and
@@ -43,7 +53,9 @@
 #include <sys/stat.h>
 #include "win32hle.h"
 #include "gta2_peds3d.h"
+#include "gta2_peds3d_car.h"
 #include "gta2_view3d.h"
+#include "gta2_view3d_carfit.h"
 #include "gta2_view3d_cars.h"
 #include "gta2_view3d_peds.h"
 #include "gta2_view3d_shadow.h"
@@ -98,6 +110,8 @@ static id<MTLTexture> *g_tex;
 static int8_t *g_tex_state;                          /* 0 not made, 1 made, -1 could not be */
 static int16_t g_name_model[G3P_TABLE_NAMES];        /* the table's name i: -2 not looked up, -1 not in the cache, else the model */
 static g3p_pool_t g_pool;
+static const g3p_anim_t *g_car_anim[G3PC_CLIPS][2];  /* Part A's clips by side (g3pc_clip_name), looked up when the cache
+                                                       opens; NULL: the cache lacks it (said once), its state keeps the sprite */
 static id<MTLRenderPipelineState> g_pp;
 static id<MTLDepthStencilState> g_ds;
 static id<MTLSamplerState> g_smp;
@@ -117,6 +131,20 @@ static uint64_t g_tick;
 static uint32_t g_rep_t0;
 static uint64_t g_rep_frames, g_n_model, g_n_state[V3D_PED_STATES + 1], g_n_hidden, g_n_car, g_n_nokey, g_n_missing, g_n_nogpu,
     g_n_full, g_n_unread;
+/* ...people stage 2, Part A: the models at a door (on the 3D car, at the GTA2 door point), the jacked, the held poses; the
+ * sprites for a missing clip or no scale; the seated drawn (drivers, passengers, of them shuffling) and not (no seat,
+ * past 3, the car not a model, no model or clip for the ped) */
+static uint64_t g_n_door3d, g_n_doorfb, g_n_jacked, g_n_hold, g_n_clipmiss, g_n_noscale, g_n_seat_drv, g_n_seat_pas,
+    g_n_shuffle, g_n_seat_none, g_n_seat_past, g_n_seat_nocar, g_n_seat_nomodel;
+
+/* Part A's memory in a slot's user[0] (a slot reset zeroes it): */
+#define U_PULLED 0x01u       /* the ped pulled a driver out (a pull-out seen in state 6 or 9): state 6's get-in follows one */
+#define U_RHS 0x02u          /* its last door was on the model's right (RHS) */
+#define U_SEAT_SHIFT 2       /* bits 2..4: its last seat (the model's G3PC_SEAT_*) + 1; 0 none */
+#define U_SHUFFLED 0x20u     /* seated as the driver after a right door: CAR_shuffle_RHS has played */
+#define U_SEATED 0x40u       /* seated on its last frame */
+#define U_ST18 0x80u         /* in state 18 on its last frame (hidden, transitional: a ped created at a jack, the trace) */
+#define U_JACKED 0x100u      /* thrown out of its car: state 8 plays car_jackedLHS */
 
 /* ---- the cache ---- */
 
@@ -134,6 +162,7 @@ static void gpu_models_free(void) {
 static void cache_close(void) {
     if (!g_open) return;
     gpu_models_free();
+    memset(g_car_anim, 0, sizeof g_car_anim);
     g3p_close(&g_c);
     g_open = 0;
     g3p_pool_init(&g_pool, TICKS_PER_S);
@@ -146,6 +175,27 @@ static void config_path(const char *dir, const char *name, char *out, size_t n) 
     char idir[PATH_MAX];
     snprintf(out, n, "%s/%s", dir, name);
     if (!exists(out) && gta_menu_gta2_dir(idir, sizeof idir)) snprintf(out, n, "%s/%s", idir, name);
+}
+
+/* People stage 2's clips (final review, Important 2): Part A's are every g3pc_clip_name (Parts B and C add their own
+ * lists here). A cache converted before they joined pedclips.txt lacks them: said once, by name, with "convert again";
+ * a state whose clip is missing then keeps its sprite (counted "clip missing"), never another clip. */
+static void stage2_clips(const char *dir) {
+    static int said;
+    const char *names[2 * G3PC_CLIPS];
+    char buf[512];
+    int n = 0;
+    for (int c = 0; c < G3PC_CLIPS; c++)
+        for (int r = 0; r < 2; r++) {
+            const char *nm = g3pc_clip_name(c, r);
+            int dup = 0;
+            for (int k = 0; k < n; k++) dup |= !strcmp(names[k], nm);   /* CAR_sit, CAR_sitp, CAR_shuffle_RHS: one side */
+            if (!dup) names[n++] = nm;
+            g_car_anim[c][r] = g3p_anim(&g_c, nm);
+        }
+    if (g3p_missing(&g_c, names, n, buf, sizeof buf) > 0 && !said++)
+        fprintf(stderr, "[3d] peds: the cache lacks %s; convert again for people stage 2 (python3 tools/gta3_xbox_peds.py "
+                "convert <iso> %s); those states keep their sprites\n", buf, dir);
 }
 
 static void cache_open(void) {
@@ -180,6 +230,7 @@ static void cache_open(void) {
         return;
     }
     for (int i = 0; i < G3P_TABLE_NAMES; i++) g_name_model[i] = -2;
+    stage2_clips(dir);
     g3p_pool_init(&g_pool, TICKS_PER_S);
     g_have_t = 0;
     g_open = 1, g_failed = 0;
@@ -460,49 +511,39 @@ static void nokey_note(int remap, int set) {
     fprintf(stderr, "[3d] peds: no model in the table for remap %d set %d; those peds are drawn as sprites\n", remap, set);
 }
 
-int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p) {
-    if (!g_frame_ok) return 0;
-    if (!p->ped) { g_n_unread++; return 0; }
-    if (!v3d_ped_gate(p->state)) { g_n_state[p->state >= 0 && p->state < V3D_PED_STATES ? p->state : V3D_PED_STATES]++; return 0; }
-    if (p->flags & 0x02000000u) { g_n_hidden++; return 0; }   /* hidden: as sub_004BE060 tests it (0x004BE30B) */
-    if (p->in_car) { g_n_car++; return 0; }
-    const char *name = g3p_table_pick(&g_t, p->remap, p->set, p->is_player, p->ped);
-    if (!name) { g_n_nokey++, nokey_note(p->remap, p->set); return 0; }
+/* The model of a key (the table's pick, stable by key), looked up in the cache and made on the GPU: its index, or -1
+ * no model in the table (said once), -2 not in the cache, -3 no GPU model. */
+static int pick_model(id<MTLDevice> dev, int remap, int set, int is_player, uint32_t key, const char **name_out) {
+    const char *name = g3p_table_pick(&g_t, remap, set, is_player, key);
+    if (!name) { nokey_note(remap, set); return -1; }
     int mi = model_of_name(name);
-    if (mi < 0) { g_n_missing++; return 0; }
-    id<MTLDevice> dev = e.device;
-    if (model_make(dev, mi) != 0) { g_n_nogpu++; return 0; }
-    g3p_slot_t *s = g3p_pool_get(&g_pool, p->ped, name, p->tick_pos, g_tick);
-    if (!s) { g_n_full++; return 0; }
-    const g3p_model_t *m = &g_c.models[mi];
+    if (mi < 0) return -2;
+    if (model_make(dev, mi) != 0) return -3;
+    *name_out = name;
+    return mi;
+}
+
+/* The skin draw of model mi posed (pal, world: g3p_act_finish's or g3p_act_hold's) at w (model to world, 3x4), lit by
+ * shade and faded by alpha, and GTA III's blob under the feet at shadow (NULL: none, a seated ped), turned to heading.
+ * Every branch's last step. */
+static void ped_submit(id<MTLRenderCommandEncoder> e, int mi, float pal[G3P_MAX_BONES][12], float world[G3P_MAX_BONES][12],
+                       const float w[12], const float shade[3], float alpha, const float *shadow, float heading) {
     const pmodel_t *g = &g_pm[mi];
-
-    /* the clip, from the speed over the ground; played at that speed */
-    float speed = g3p_speed_note(s, p->tick_pos, g_tick, TICKS_PER_S);
-    int clip = g3p_choose_hyst(s->clip, speed, V3D_PED_WALK_MIN, V3D_PED_RUN_MIN, V3D_PED_HYST);
-    g3p_step(s, clip, speed, g->stride[clip], V3D_PED_BLOCKS_PER_UNIT, g_dt, g->dur);
-    float pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12], out[PAL_N][12];
-    g3p_pose_slot(m, s, g->anim, 1, pal, world);
-
-    /* model to world: GTA III's +X right, +Y forward, +Z up onto the ped's right, its heading and up (as
-     * v3d_car_matrix maps a car), scaled, its feet on the ped's z */
-    const float sc = V3D_PED_BLOCKS_PER_UNIT;
-    float w[12];
-    g3p_world_matrix(p->heading + V3D_PED_YAW, p->pos, g->foot, sc, w);
+    id<MTLDevice> dev = e.device;
+    float out[PAL_N][12];
     for (int i = 0; i < G3P_MAX_BONES; i++) m34_mul(w, pal[i], out[i]);
     for (int r = 0; r < g->nrigid; r++) {
         float rm[12];
         g3p_rigid_matrix(world[g->rigid_bone[r]], g->rigid_m[r], rm);
         m34_mul(w, rm, out[G3P_MAX_BONES + r]);
     }
-
     if (!g_bound) bind_frame(e);
     [e setVertexBuffer:g->vb offset:0 atIndex:0];
     [e setVertexBytes:out length:sizeof out[0] * (size_t)(G3P_MAX_BONES + g->nrigid) atIndex:3];
     pd_t d;
     float sun[3] = { -0.4f, -0.3f, 0.85f }, l = sqrtf(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);   /* the cars' */
     d.sun[0] = sun[0] / l, d.sun[1] = sun[1] / l, d.sun[2] = sun[2] / l, d.sun[3] = 0;
-    d.shade[0] = p->shade[0], d.shade[1] = p->shade[1], d.shade[2] = p->shade[2], d.shade[3] = p->alpha;
+    d.shade[0] = shade[0], d.shade[1] = shade[1], d.shade[2] = shade[2], d.shade[3] = alpha;
     for (int i = 0; i < g->nitems; i++) {
         const item_t *it = &g->items[i];
         id<MTLTexture> t = it->tex != G3C_NO_TEXTURE ? texture(dev, it->tex) : nil;
@@ -513,8 +554,225 @@ int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p) {
         [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:it->count indexType:MTLIndexTypeUInt32 indexBuffer:g->ib
                indexBufferOffset:(NSUInteger)it->first * 4];
     }
-    gta2_view3d_shadow_ped(p->pos, p->heading, p->alpha);      /* GTA III's blob under the feet (gta2_view3d_shadow.h) */
+    if (shadow) gta2_view3d_shadow_ped(shadow, heading, alpha);   /* GTA III's blob under the feet (gta2_view3d_shadow.h) */
+}
+
+/* A ped's model-to-world in a GTA III car: the car's matrix as drawn (column-major 4x4) times T(at) S(k), at in the car
+ * model's units, made the people's 3x4 rows once here (Ruling A4's crossing: v3d_rows34_of_mat44). */
+static void car_place(const v3d_car_pose_t *pose, const float at[3], float k, float w[12]) {
+    float c[12], ts[12] = { k, 0, 0, at[0], 0, k, 0, at[1], 0, 0, k, at[2] };
+    v3d_rows34_of_mat44(pose->m, c);
+    m34_mul(c, ts, w);
+}
+
+/* One sprite of state st kept, counted by state (as stage 1). */
+static void count_state(int st) { g_n_state[st >= 0 && st < V3D_PED_STATES ? st : V3D_PED_STATES]++; }
+
+/* 4. Locomotion (states 0, 1, 2 and 5): stage 1's clip from the speed over the ground, through the action layer
+ * (G3P_ACT_LOCO), at the scale off a car (V3D_PED_BLOCKS_PER_UNIT, blended back from a car's). */
+static int draw_loco(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi, g3p_slot_t *s) {
+    const g3p_model_t *m = &g_c.models[mi];
+    const pmodel_t *g = &g_pm[mi];
+    float sc = g3p_scale_step(s, V3D_PED_BLOCKS_PER_UNIT, g_dt);
+    if (!(sc > 0.0f)) { g_n_noscale++; return 0; }
+    /* the clip, from the speed over the ground; played at that speed */
+    float speed = g3p_speed_note(s, p->tick_pos, g_tick, TICKS_PER_S);
+    int clip = g3p_choose_hyst(s->clip, speed, V3D_PED_WALK_MIN, V3D_PED_RUN_MIN, V3D_PED_HYST);
+    g3p_step(s, clip, speed, g->stride[clip], sc, g_dt, g->dur);
+    g3p_act_step(s, G3P_ACT_LOCO, g_dt);
+    g3p_locals_t l;
+    g3p_slot_locals(m, s, g->anim, &l);
+    /* model to world: GTA III's +X right, +Y forward, +Z up onto the ped's right, its heading and up (as
+     * v3d_car_matrix maps a car), scaled, its feet on the ped's z */
+    float wn[12], w[12], pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12];
+    g3p_world_matrix(p->heading + V3D_PED_YAW, p->pos, g->foot, sc, wn);
+    g3p_act_finish(m, s, &l, G3P_ROOT_DROP_XY, wn, pal, world, w);
+    s->user[0] = 0;                                  /* off any car */
+    ped_submit(e, mi, pal, world, w, p->shade, p->alpha, p->pos, p->heading);
     g_n_model++;
+    return 1;
+}
+
+/* 1. A car's door (states 6, 7, 9, with p->car): the clip and phase from the game (g3pc_door_phase); the side and seat
+ * from the door's place in the car's CARI list (g3pc_door_map, g3pc_flip_door for a turned model, g3pc_seat_of_door).
+ * With the car drawn as a GTA III model that has that door and seat, the ped is anchored in the car (g3pc_anchor: the
+ * get-in's last root, or the get-out's first, on the seat) at the car's scale; else (decision 6) the same clip at the
+ * CARI door point, facing the car, at V3D_PED_BLOCKS_PER_UNIT. A frame that is no door frame holds the last pose. */
+static int draw_door(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi, g3p_slot_t *s) {
+    const g3p_model_t *m = &g_c.models[mi];
+    const pmodel_t *g = &g_pm[mi];
+    uint32_t u = s->user[0];
+    int clip = -1, st = p->state, exit = st == 7;
+    float phase = 0;
+    int rc = g3pc_door_phase(st, p->frame, p->ticks, p->per, (u & U_PULLED) != 0, &clip, &phase);
+    int gcar = g3pc_door_map(p->ndoors, p->doors_rx, p->doors_ry, p->door), seat = -1;
+    v3d_car_pose_t pose;
+    float seatp[3];
+    int anchored = 0;
+    if (gta2_view3d_cars_pose(p->car, &pose) && pose.scale_frame > 0.0f) {
+        int gm = g3pc_flip_door(gcar, pose.flip);
+        seat = g3pc_seat_of_door(gm);
+        anchored = gm >= 0 && (pose.model->door_mask >> gm & 1u) && g3pc_seat_pos(pose.model, seat, seatp) == 0;
+    }
+    int side = anchored ? g3pc_side_of_seat(seat)
+             : gcar >= 0 ? g3pc_side_of_seat(g3pc_seat_of_door(gcar))
+             : p->door_pt_ok && p->door_rx < 0;      /* a marker door or none: by its CARI point (-rx the car's right) */
+    const g3p_anim_t *a = rc == 0 ? g_car_anim[clip][side] : NULL;
+    const g3p_anim_t *ref = anchored ? g_car_anim[exit ? G3PC_GETOUT : G3PC_GETIN][side] : NULL;
+    if ((rc == 0 && !a) || (anchored && !ref)) { g_n_clipmiss++; return 0; }
+    float sc = g3p_scale_step(s, anchored ? pose.scale : V3D_PED_BLOCKS_PER_UNIT, g_dt);
+    if (!(sc > 0.0f)) { g_n_noscale++; return 0; }
+    float wn[12];
+    if (anchored) {
+        float root[3], anchor[3];
+        g3p_root_at(m, ref, exit ? 0.0f : ref->duration, G3P_HOLD, root);
+        seatp[2] += V3D_SEAT_LIFT;
+        g3pc_anchor(seatp, root, anchor);
+        car_place(&pose, anchor, sc / pose.scale_frame, wn);   /* k: the ped's world size is exactly the slot's scale */
+    } else {
+        float at[3] = { p->pos[0], p->pos[1], p->pos[2] }, h = p->car_ok ? p->car_heading : p->heading;
+        if (p->car_ok && p->door_pt_ok) {            /* the CARI point: +rx the car's left, +ry its nose, 64 a block */
+            float fx = sinf(h), fy = -cosf(h), rx = cosf(h), ry = sinf(h);   /* forward and right on the y-down map */
+            float l = -p->door_rx / 64.0f, f = p->door_ry / 64.0f;
+            at[0] = p->car_pos[0] + l * rx + f * fx, at[1] = p->car_pos[1] + l * ry + f * fy, at[2] = p->car_pos[2];
+        }
+        g3p_world_matrix(h + V3D_PED_YAW, at, g->foot, sc, wn);
+    }
+    float w[12], pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12];
+    if (rc != 0) {                                   /* no door frame: the last known pose, at the door's place now */
+        if (g3p_act_hold(m, s, wn, pal, world) != 0) { count_state(st); return 0; }
+        memcpy(w, wn, sizeof w);
+        g_n_hold++;
+    } else {
+        if (clip == G3PC_PULLOUT) u |= U_PULLED;
+        g3p_act_t act = { a, g3p_once_time(a, phase), G3P_HOLD, NULL, 0.0f, G3P_HOLD, G3P_ROOT_KEEP };
+        g3p_act_step(s, g3p_act_key(&act), g_dt);
+        g3p_locals_t l;
+        g3p_act_locals(m, &act, &l);
+        g3p_act_finish(m, s, &l, G3P_ROOT_KEEP, wn, pal, world, w);
+    }
+    s->user[0] = (st == 7 ? 0u : (u & U_PULLED)) | (side ? U_RHS : 0u) |
+                 (anchored ? (uint32_t)(seat + 1) << U_SEAT_SHIFT : 0u);
+    ped_submit(e, mi, pal, world, w, p->shade, p->alpha, p->pos, p->heading);
+    if (anchored) g_n_door3d++;
+    else g_n_doorfb++;
+    g_n_model++;
+    return 1;
+}
+
+/* 1. The driver thrown out (state 8 after a seat, after state 18, or first seen in it): car_jackedLHS (the driver's
+ * side, door 0), phased by the game's 4 frames, its root's x and y dropped at the ped's GTA2 place: the game throws
+ * the victim at once (the trace). */
+static int draw_jacked(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p, int mi, g3p_slot_t *s) {
+    const g3p_model_t *m = &g_c.models[mi];
+    const pmodel_t *g = &g_pm[mi];
+    const g3p_anim_t *a = g_car_anim[G3PC_JACKED][0];
+    if (!a) { g_n_clipmiss++; return 0; }
+    float sc = g3p_scale_step(s, V3D_PED_BLOCKS_PER_UNIT, g_dt);
+    if (!(sc > 0.0f)) { g_n_noscale++; return 0; }
+    float wn[12], w[12], pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12];
+    g3p_world_matrix(p->heading + V3D_PED_YAW, p->pos, g->foot, sc, wn);
+    float ph = g3p_game_phase(p->frame, (float)p->ticks, p->per, 4);
+    if (ph < 0.0f) {                                 /* the frame clock unread: the last known pose */
+        if (g3p_act_hold(m, s, wn, pal, world) != 0) { count_state(p->state); return 0; }
+        memcpy(w, wn, sizeof w);
+        g_n_hold++;
+    } else {
+        g3p_act_t act = { a, g3p_once_time(a, ph), G3P_HOLD, NULL, 0.0f, G3P_HOLD, G3P_ROOT_DROP_XY };
+        g3p_act_step(s, g3p_act_key(&act), g_dt);
+        g3p_locals_t l;
+        g3p_act_locals(m, &act, &l);
+        g3p_act_finish(m, s, &l, G3P_ROOT_DROP_XY, wn, pal, world, w);
+    }
+    s->user[0] = U_JACKED;
+    ped_submit(e, mi, pal, world, w, p->shade, p->alpha, p->pos, p->heading);
+    g_n_jacked++, g_n_model++;
+    return 1;
+}
+
+int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> e, const v3d_ped_t *p) {
+    if (!g_frame_ok) return 0;
+    if (!p->ped) { g_n_unread++; return 0; }
+    int st = p->state;
+    int loco = v3d_ped_gate(st), door = (st == 6 || st == 7 || st == 9) && p->car, st8 = st == 8, st18 = st == 18;
+    if (!loco && !door && !st8 && !st18) { count_state(st); return 0; }
+    if (!st18 && (p->flags & 0x02000000u)) { g_n_hidden++; return 0; }   /* hidden: as sub_004BE060 tests it (0x004BE30B) */
+    if (!st18 && !door && p->in_car) { g_n_car++; return 0; }
+    const char *name = NULL;
+    int mi = pick_model(e.device, p->remap, p->set, p->is_player, p->ped, &name);
+    if (mi < 0) {
+        if (mi == -1) g_n_nokey++;
+        else if (mi == -2) g_n_missing++;
+        else g_n_nogpu++;
+        return 0;
+    }
+    g3p_slot_t *s = g3p_pool_get(&g_pool, p->ped, name, p->tick_pos, g_tick);
+    if (!s) { g_n_full++; return 0; }
+
+    /* 1. the car states (Part A) */
+    if (door) return draw_door(e, p, mi, s);
+    if (st8 && ((s->user[0] & (U_SEATED | U_ST18 | U_JACKED)) || !s->act_have)) return draw_jacked(e, p, mi, s);
+    if (st18) { s->user[0] = U_ST18; count_state(st); return 0; }   /* noted for the jack that follows; still the sprite */
+    /* 2. the falls (Part B) and 3. the combat (Part C) go here */
+    /* 4. locomotion */
+    if (loco) return draw_loco(e, p, mi, s);
+    /* 5. anything else: the sprite, counted by state */
+    s->user[0] = 0;
+    count_state(st);
+    return 0;
+}
+
+/* A seated ped (decisions 3, 5, 9): CAR_sit for the driver, CAR_sitp for a passenger, its root kept, its origin on the
+ * model's seat (+ V3D_SEAT_LIFT) in the GTA III car as drawn, at the car's scale; its slot the key's
+ * (g3pc_seated_key), so the tick it sits takes over the door's pose, place and scale with a fade. A driver whose last
+ * door was the model's right (RHS) plays CAR_shuffle_RHS first (decision 2b: anchored at the driver seat - its root's
+ * end, on the game's clock since it sat), then sits. No shadow: the car's covers it. */
+int gta2_view3d_peds_seated(id<MTLRenderCommandEncoder> e, const v3d_seated_t *q) {
+    if (!g_frame_ok) return 0;
+    v3d_car_pose_t pose;
+    if (!gta2_view3d_cars_pose(q->car, &pose) || !(pose.scale_frame > 0.0f)) { g_n_seat_nocar++; return 0; }
+    if (q->seat == V3D_SEAT_PAST) { g_n_seat_past++; return 0; }
+    int ms = g3pc_flip_seat(q->seat, pose.flip), driver = q->seat == G3PC_SEAT_DRIVER;
+    float seatp[3];
+    if (ms < 0 || g3pc_seat_pos(pose.model, ms, seatp) != 0) { g_n_seat_none++; return 0; }
+    const char *name = NULL;
+    int mi = pick_model(e.device, q->remap, q->set, q->is_player, q->key, &name);
+    const g3p_anim_t *sit = g_car_anim[driver ? G3PC_SIT : G3PC_SITP][0], *sh = g_car_anim[G3PC_SHUFFLE][1];
+    if (mi < 0 || !sit) { g_n_seat_nomodel++; return 0; }
+    const g3p_model_t *m = &g_c.models[mi];
+    float wp[3];                                     /* the seat in the world: the slot's place (a jump resets it) */
+    for (int r = 0; r < 3; r++) wp[r] = pose.m[r] * seatp[0] + pose.m[4 + r] * seatp[1] + pose.m[8 + r] * seatp[2] + pose.m[12 + r];
+    g3p_slot_t *s = g3p_pool_get(&g_pool, q->key, name, wp, g_tick);
+    float sc = s ? g3p_scale_step(s, pose.scale, g_dt) : 0.0f;
+    if (!(sc > 0.0f)) { g_n_seat_nomodel++; return 0; }
+    uint32_t u = s->user[0];
+    int shuffle = 0;
+    if (driver && ms == G3PC_SEAT_DRIVER && (u & U_RHS) && !(u & U_SHUFFLED)) {
+        if (!sh) { g_n_seat_nomodel++; return 0; }   /* the cache lacks it (said once): never another clip */
+        g3p_act_t sa = { sh, 0.0f, G3P_HOLD, NULL, 0.0f, G3P_HOLD, G3P_ROOT_KEEP };
+        if (s->act_key == g3p_act_key(&sa) && s->act_age >= sh->duration) u |= U_SHUFFLED;   /* played through: it sits */
+        else shuffle = 1;
+    }
+    float anchor[3] = { seatp[0], seatp[1], seatp[2] + V3D_SEAT_LIFT };
+    g3p_act_t act = { sit, 0.0f, G3P_LOOP, NULL, 0.0f, G3P_LOOP, G3P_ROOT_KEEP };
+    if (shuffle) {
+        float re[3];
+        g3p_root_at(m, sh, sh->duration, G3P_HOLD, re);
+        g3pc_anchor(anchor, re, anchor);
+        act.a = sh, act.mode = G3P_HOLD;
+    }
+    g3p_act_step(s, g3p_act_key(&act), g_dt);
+    act.t = s->act_age;                              /* the shuffle on the game's clock since it began; the sit looped */
+    g3p_locals_t l;
+    g3p_act_locals(m, &act, &l);
+    float wn[12], w[12], pal[G3P_MAX_BONES][12], world[G3P_MAX_BONES][12];
+    car_place(&pose, anchor, sc / pose.scale_frame, wn);
+    g3p_act_finish(m, s, &l, G3P_ROOT_KEEP, wn, pal, world, w);
+    s->user[0] = (u & (U_RHS | U_SHUFFLED)) | U_SEATED | (uint32_t)(ms + 1) << U_SEAT_SHIFT;
+    ped_submit(e, mi, pal, world, w, q->shade, q->alpha, NULL, 0.0f);
+    if (shuffle) g_n_shuffle++;
+    if (driver) g_n_seat_drv++;
+    else g_n_seat_pas++;
     return 1;
 }
 
@@ -535,12 +793,20 @@ void gta2_view3d_peds_end(void) {
         if (k == V3D_PED_STATES) at += (size_t)snprintf(st + at, sizeof st - at, "%sother %.1f", at ? ", " : "", g_n_state[k] / f);
         else at += (size_t)snprintf(st + at, sizeof st - at, "%s%d %.1f", at ? ", " : "", k, g_n_state[k] / f);
     }
-    uint64_t kept = gated + g_n_hidden + g_n_car + g_n_nokey + g_n_missing + g_n_nogpu + g_n_full + g_n_unread;
-    fprintf(stderr, "[3d] peds: a frame over %llu frames: %.1f GTA III models, sprites %.1f (by state:%s%s; hidden %.1f, in a car %.1f, "
-            "no model in the table %.1f, not in the cache %.1f, no GPU model %.1f, pool full %.1f, not read %.1f)\n",
-            (unsigned long long)g_rep_frames, g_n_model / f, kept / f, at ? " " : " none", st, g_n_hidden / f, g_n_car / f,
-            g_n_nokey / f, g_n_missing / f, g_n_nogpu / f, g_n_full / f, g_n_unread / f);
+    uint64_t kept = gated + g_n_hidden + g_n_car + g_n_nokey + g_n_missing + g_n_nogpu + g_n_full + g_n_clipmiss + g_n_noscale +
+                    g_n_unread;
+    fprintf(stderr, "[3d] peds: a frame over %llu frames: %.1f GTA III models (at a door %.1f on the 3D car, %.1f at the GTA2 "
+            "door point (door fallback); victims %.1f; holds %.1f), sprites %.1f (by state:%s%s; hidden %.1f, in a car %.1f, "
+            "no model in the table %.1f, not in the cache %.1f, no GPU model %.1f, pool full %.1f, clip missing %.1f, "
+            "no scale %.1f, not read %.1f); seated %.1f drivers, %.1f passengers (shuffles %.1f); not seated: no seat %.1f, "
+            "past 3 %.1f, the car not a model %.1f, no model or clip %.1f\n",
+            (unsigned long long)g_rep_frames, g_n_model / f, g_n_door3d / f, g_n_doorfb / f, g_n_jacked / f, g_n_hold / f,
+            kept / f, at ? " " : " none", st, g_n_hidden / f, g_n_car / f, g_n_nokey / f, g_n_missing / f, g_n_nogpu / f,
+            g_n_full / f, g_n_clipmiss / f, g_n_noscale / f, g_n_unread / f, g_n_seat_drv / f, g_n_seat_pas / f,
+            g_n_shuffle / f, g_n_seat_none / f, g_n_seat_past / f, g_n_seat_nocar / f, g_n_seat_nomodel / f);
     g_rep_t0 = t, g_rep_frames = g_n_model = g_n_hidden = g_n_car = g_n_nokey = g_n_missing = g_n_nogpu = g_n_full = g_n_unread = 0;
+    g_n_door3d = g_n_doorfb = g_n_jacked = g_n_hold = g_n_clipmiss = g_n_noscale = 0;
+    g_n_seat_drv = g_n_seat_pas = g_n_shuffle = g_n_seat_none = g_n_seat_past = g_n_seat_nocar = g_n_seat_nomodel = 0;
     memset(g_n_state, 0, sizeof g_n_state);
 }
 

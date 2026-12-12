@@ -49,13 +49,15 @@ typedef struct {
  *  - scale_frame: this frame's g3c_fit scale, the one in m;
  *  - model: the GTA III model drawn;
  *  - door_frac: by the model's G3C_DOOR_*, the shown opening 0..1 its door is drawn at; 0 for a door that does not
- *    swing (none mapped, no hinge, or not both "3D cars" and "3D people" at GTA III). A table entry with flip turns
- *    the model half a turn, so there the car's front-left door is the model's G3C_DOOR_RR (3 - g). */
+ *    swing (none mapped, no hinge, or not both "3D cars" and "3D people" at GTA III);
+ *  - flip: 1 when the table entry turns the model half a turn, so the car's doors and seats are the model's
+ *    g3pc_flip_door and g3pc_flip_seat of them (the car's front-left door is the model's G3C_DOOR_RR). */
 typedef struct {
     float m[16];
     float scale, scale_frame;
     const g3c_model_t *model;
     float door_frac[G3C_DOORS];
+    int flip;
 } v3d_car_pose_t;
 /* 1 and *out when car was drawn as a model this frame (after gta2_view3d_cars_frame, on the drawing thread); 0 not
  * (a box, not drawn yet, or more cars than the pose table keeps, said once). */

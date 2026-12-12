@@ -45,6 +45,24 @@ static void test_seat_of_door(void)
     CHECK(g3pc_side_of_seat(G3PC_SEATS) == -1);
 }
 
+/* A table entry with flip turns the model half a turn: the car's door or seat i is the model's 3 - i. */
+static void test_flip(void)
+{
+    int i;
+    CHECK(g3pc_flip_door(G3C_DOOR_LF, 1) == G3C_DOOR_RR && g3pc_flip_door(G3C_DOOR_RF, 1) == G3C_DOOR_LR);
+    CHECK(g3pc_flip_door(G3C_DOOR_LR, 1) == G3C_DOOR_RF && g3pc_flip_door(G3C_DOOR_RR, 1) == G3C_DOOR_LF);
+    CHECK(g3pc_flip_seat(G3PC_SEAT_DRIVER, 1) == G3PC_SEAT_BACK_R && g3pc_flip_seat(G3PC_SEAT_FRONT, 1) == G3PC_SEAT_BACK_L);
+    CHECK(g3pc_flip_seat(G3PC_SEAT_BACK_L, 1) == G3PC_SEAT_FRONT && g3pc_flip_seat(G3PC_SEAT_BACK_R, 1) == G3PC_SEAT_DRIVER);
+    for (i = 0; i < G3C_DOORS; i++) {
+        CHECK(g3pc_flip_door(i, 0) == i && g3pc_flip_seat(i, 0) == i);
+        CHECK(g3pc_flip_door(g3pc_flip_door(i, 1), 1) == i);
+        /* the seat behind a flipped door is the flipped seat of that door */
+        CHECK(g3pc_seat_of_door(g3pc_flip_door(i, 1)) == g3pc_flip_seat(g3pc_seat_of_door(i), 1));
+    }
+    CHECK(g3pc_flip_door(-1, 1) == -1 && g3pc_flip_door(G3C_DOORS, 1) == -1 && g3pc_flip_door(-1, 0) == -1);
+    CHECK(g3pc_flip_seat(-1, 1) == -1 && g3pc_flip_seat(G3PC_SEATS, 1) == -1 && g3pc_flip_seat(7, 0) == -1);
+}
+
 static void test_clip_names(void)
 {
     CHECK(!strcmp(g3pc_clip_name(G3PC_OPEN, 0), "CAR_open_LHS") && !strcmp(g3pc_clip_name(G3PC_OPEN, 1), "CAR_open_RHS"));
@@ -305,6 +323,7 @@ int main(int argc, char **argv)
     test_door_map();
     test_door_map_marker();
     test_seat_of_door();
+    test_flip();
     test_clip_names();
     if (argc > 1) test_seat_pos(argv[1]); else { printf("FAIL no fixture folder\n"); failures++; }
     test_seat_missing();

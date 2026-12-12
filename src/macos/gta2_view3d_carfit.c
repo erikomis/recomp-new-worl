@@ -87,6 +87,18 @@ void v3d_car_matrix(const float fit[12], float lift, float pitch, const float fw
 
 float v3d_car_yaw(const float fwd[2]) { return atan2f(fwd[0], -fwd[1]); }
 
+void v3d_mat44_of_rows34(const float r[12], float o[16]) {
+    for (int col = 0; col < 4; col++) {
+        for (int row = 0; row < 3; row++) o[col * 4 + row] = r[row * 4 + col];
+        o[col * 4 + 3] = col == 3 ? 1.0f : 0.0f;
+    }
+}
+
+void v3d_rows34_of_mat44(const float m[16], float r[12]) {
+    for (int row = 0; row < 3; row++)
+        for (int col = 0; col < 4; col++) r[row * 4 + col] = m[col * 4 + row];
+}
+
 void v3d_motion_frame(v3d_motions_t *mt) { mt->frame++; }
 
 static float wrap_pi(float a) {

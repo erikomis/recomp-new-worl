@@ -20,6 +20,17 @@
  * option off, no folder or a broken one, every ped is the sprite and
  * "[3d] peds: ..." says why once.
  *
+ * Stage 2 (2026-12-11-gta2-3d-peds2-gta3-design.md), Part A, the cars: every
+ * ped is drawn through the action layer (g3p_act_*), so a change of what it
+ * does fades its pose and place over 0.15 s. Locomotion is states 0, 1, 2 and
+ * 5. A ped working a car's door (states 6, 7, 9) plays GTA III's open, get-in,
+ * pull-out, get-out and close clips, phased by the game, anchored to the GTA
+ * III car when "3D cars" draws it with that door and seat, else at the CARI
+ * door point (decision 6); the driver thrown out (state 8 after a seat) plays
+ * car_jackedLHS; the driver and up to 3 passengers sit in a GTA III car
+ * (gta2_view3d_peds_seated), at the car's scale (decisions 3, 5, 9). A clip
+ * the cache lacks keeps its state's sprite, said once and counted.
+ *
  * Only what is drawn changes: the game's memory is read, never written.
  */
 #ifndef GTA2_VIEW3D_PEDS_H
@@ -37,14 +48,16 @@
  *  - 1 run: frames 8..15 (0x2D.. with a weapon); 1.875 blocks/s (1/16 block a
  *    tick), cops after the player 1.4..1.9; also 0 against a wall.
  *  - 2 stand: frames 0x35..0x38, 0x8B with a weapon (ped+0x21C & 0x800); still.
- * Out: 3 (never seen), 4 (frames 0x73..0x82: aiming and shooting, upright but
- * an attack: GTA III's idle would be the wrong pose; the player is a sprite
- * while firing, a stage-1 limit), 5 and 6 (punching, getting into a car), 7,
- * 8 and 9 (thrown, getting out), 10..16 (falling, lying 0x48, getting up), 17
- * and 18, 19..21 (dead, 0x9B..0x9D). A state outside 0..21 is out too. */
+ *  - 5: the people stage 2 trace (.superpowers/sdd/peds2-research/trace-findings.md, medium confidence) shows a
+ *    one-shot hop between running and a stop (the player's run up to a car door passes through it); drawn by speed
+ *    as 0..2 (the plan's decision 8).
+ * Out (other branches of gta2_view3d_peds_draw, or the sprite): 3 (never seen), 4 (frames 0x73..0x82: aiming and
+ * shooting, upright but an attack: GTA III's idle would be the wrong pose; the player is a sprite while firing, a
+ * stage-1 limit), 6 (getting into a car), 7, 8 and 9 (thrown, getting out), 10..16 (falling, lying 0x48, getting
+ * up), 17 and 18, 19..21 (dead, 0x9B..0x9D). A state outside 0..21 is out too. */
 #define V3D_PED_STATES 22
 static inline int v3d_ped_gate(int state) {
-    static const uint8_t gate[V3D_PED_STATES] = { 1, 1, 1 };
+    static const uint8_t gate[V3D_PED_STATES] = { 1, 1, 1, 0, 0, 1 };
     return state >= 0 && state < V3D_PED_STATES && gate[state];
 }
 
@@ -65,6 +78,12 @@ static inline int v3d_ped_gate(int state) {
 #define V3D_PED_WALK_MIN 0.25f
 #define V3D_PED_RUN_MIN 1.2f
 #define V3D_PED_HYST 0.15f
+
+/* A seated ped's waist above the car model's seat point (GTA III units, the car model's z): 0 until Task 7 tunes it
+ * with captures (the spec leaves the seat-to-waist offset to the builder). CAR_sit's root is at its origin (0, 0, 0
+ * in the converted cache) and CAR_getin_*'s last root lands on the seat (g3pc_anchor), so 0 already sits the waist on
+ * the model's seat point. */
+#define V3D_SEAT_LIFT 0.0f
 
 /* A ped as mode A captured it this frame. */
 typedef struct {
@@ -99,6 +118,8 @@ typedef struct {
     int car_ok;              /* 1: car_pos and car_heading were read */
     int8_t door_rx, door_ry; /* the door's point in the car's CARI list (sub_004BF210; px: +rx the car's left, +ry its nose) */
     int door_pt_ok;          /* 1: the list has that door */
+    int ndoors;              /* the car's whole CARI door list (0..4 points; 0 unread), for g3pc_door_map's front or rear */
+    int8_t doors_rx[4], doors_ry[4];
 } v3d_ped_t;
 
 /* A ped seated in a car (ped+0x16C, its Char freed), for the seated draw: the driver (car+0x54) or a passenger (a
@@ -106,9 +127,13 @@ typedef struct {
 typedef struct {
     uint32_t ped, car, key;  /* key: its animation slot's, g3pc_seated_key (a shared driver keyed by the car) */
     int remap, set, is_player;   /* as v3d_ped_t's */
-    int seat, pref_door;     /* the seat it takes (G3PC_SEAT_*), and its door byte ped+0x24C as the preference */
+    int seat, pref_door;     /* the seat it takes in the car's terms (G3PC_SEAT_*: DRIVER for the driver, a passenger's
+                                from g3pc_passenger_seats; the car's pose flip turns it into the model's), or
+                                V3D_SEAT_NONE / V3D_SEAT_PAST; and its door byte ped+0x24C as the preference */
     float shade[3], alpha;   /* the car's light and fade */
 } v3d_seated_t;
+#define V3D_SEAT_NONE (-1)   /* a passenger the model has no seat for */
+#define V3D_SEAT_PAST (-2)   /* a passenger past the 3 drawn (decision 5) */
 
 void gta2_view3d_peds_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D people" says gta3 */
 void gta2_view3d_peds_exit(void);       /* gta2_main.c's exit (any thread), as gta2_view3d_cars_exit */
@@ -123,6 +148,9 @@ void gta2_view3d_peds_exit(void);       /* gta2_main.c's exit (any thread), as g
 int gta2_view3d_peds_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_t ulen, double game_t, uint64_t tick, int reset);
 /* 1: drawn with its model; 0: the caller draws the sprite (the reason counted). */
 int gta2_view3d_peds_draw(id<MTLRenderCommandEncoder> enc, const v3d_ped_t *p);
+/* A ped seated in a car (no sprite of its own), after the people and before any glass: 1 drawn, sitting in the GTA III
+ * car gta2_view3d_cars_pose gives; 0 not (the car not a model, no seat, past 3, no model for the ped: counted). */
+int gta2_view3d_peds_seated(id<MTLRenderCommandEncoder> enc, const v3d_seated_t *p);
 void gta2_view3d_peds_end(void);        /* the 5 s line */
 #endif
 

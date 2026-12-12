@@ -97,6 +97,7 @@
 #include "gta2_view3d_live.h"
 #include "gta2_view3d_map.h"
 #include "gta2_view3d_marks.h"
+#include "gta2_peds3d_car.h"
 #include "gta2_view3d_peds.h"
 #include "gta2_view3d_shadow.h"
 #include "gta2_view3d_props.h"
@@ -1669,6 +1670,7 @@ static int fx_take(const v3d_sprite_t *s, int i, const float eye[3]) {
     f.tick = g_game_n;
     return gta2_view3d_fx_sprite(&f);
 }
+static void seated_draw(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s, int i, uint32_t me);
 static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], const float eye[3], const v3d_uni_t *u, double game_t) {
     if (!g_nspr || !g_atlas) return;
     static int said_h;
@@ -1695,6 +1697,9 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
         uint32_t player = player_of(), me = 0;
         if (player && guest_read(player + 0x2C4, &me, 4)) me = 0;   /* the player's ped (0x004A7FA2) */
         for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_PED) model[i] = (uint8_t)ped_model(e, &g_spr[i], i, me);
+        /* ...and the seated (no sprite: their Char is freed), in the GTA III cars just drawn, before any glass: each car's
+         * driver and up to 3 passengers (seated_draw); a car that is no model has its people counted, not drawn */
+        for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_CAR) seated_draw(e, &g_spr[i], i, me);
     }
     /* GTA III's street props for the loose objects (gta2_view3d_props.h): types 4 and 5 only (obj_read), each by its
      * model's table line (a model drawn queues its blob shadow before the flush below; a decal's card is laid flat);
@@ -3544,8 +3549,8 @@ static int p2_door_of(uint32_t car, uint32_t ped) {
  * with rec = [[style+0x5C] + model*4] (sub_004BF1F0, car_key's lookup: taken only when its first byte names the model
  * back), the list being {u8 count; {i8 rx, i8 ry}[count]} (px: +rx the car's left, +ry its nose). Read once per model
  * a level (the style [0x670684], a global of the image read as the rest of this file reads it, and g_level are the
- * key) into a static table; at most 4 points are kept, a longer
- * list cut and said once. Copies the points to rx, ry and returns how many (0..4); -1: no entry, or not readable. */
+ * key) into a static table; at most 4 points are kept, a longer list cut and said once. Copies the points to rx, ry
+ * and returns how many (0..4); -1: no entry, or not readable. */
 static int cari_doors(int model, int8_t rx[4], int8_t ry[4]) {
     static struct { int8_t n, rx[4], ry[4]; } doors[256];   /* n: -1 none */
     static uint8_t have[256];                        /* 1: doors[model] read this level */
@@ -3669,12 +3674,13 @@ static void ped_read(uint32_t spr, v3d_sprite_t *s) {
  *    7 or 9, the frame's car sprite one of whose door users is the ped, the door its index (the users as
  *    car_doors_read captured them, p2_door_of's field: a cop's jack, which the trace showed with +0x154 0);
  *  - that car's place and heading (p2_car_place), at the ped's own z (+0x1B4);
- *  - that door's CARI point (cari_doors on the car's model, the byte car+0x84: car_model_of). */
+ *  - that door's CARI point and the car's whole list (cari_doors on the car's model, the byte car+0x84: car_model_of). */
 static int car_model_of(uint32_t car);
 static void ped_stage2(const v3d_sprite_t *s, v3d_ped_t *p) {
     p->frame = s->ped_frame, p->ticks = s->ped_ticks, p->per = s->ped_per, p->event = s->ped_event, p->sub = s->ped_sub;
     p->pst = s->ped_pst, p->psub = s->ped_psub, p->hp = s->ped_hp, p->w238 = s->ped_w238, p->w240 = s->ped_w240;
     p->car = 0, p->door = -1, p->car_ok = 0, p->car_heading = 0, p->door_rx = p->door_ry = 0, p->door_pt_ok = 0;
+    p->ndoors = 0;
     memset(p->car_pos, 0, sizeof p->car_pos);
     p->weapon = -3;
     if (!s->ped) return;
@@ -3691,6 +3697,8 @@ static void ped_stage2(const v3d_sprite_t *s, v3d_ped_t *p) {
     int8_t rx[4], ry[4];
     int n = p->door >= 0 ? cari_doors(car_model_of(p->car), rx, ry) : -1;
     if (p->door >= 0 && p->door < n) p->door_rx = rx[p->door], p->door_ry = ry[p->door], p->door_pt_ok = 1;
+    for (int i = 0; i < n; i++) p->doors_rx[i] = rx[i], p->doors_ry[i] = ry[i];
+    p->ndoors = n > 0 ? n : 0;
 }
 
 /* ---- the seated: one walk of the ped pool a world tick (peds2.md 5) ----
@@ -3741,6 +3749,74 @@ static int seated_of_car(uint32_t car, uint32_t driver, uint32_t out_ped[], int 
         out_ped[n] = g_seated[i].ped, out_door[n] = g_seated[i].door, n++;
     }
     return n;
+}
+/* seated_walk's record of ped, or NULL. */
+static const seated_rec_t *seated_find(uint32_t ped) {
+    for (int i = 0; ped && i < g_seated_n; i++) if (g_seated[i].ped == ped) return &g_seated[i];
+    return NULL;
+}
+/* 1: ped has a sprite of its own this frame (the people loop's: one the game has not seated yet, or no longer). */
+static int ped_has_sprite(uint32_t ped) {
+    for (int i = 0; i < g_nspr; i++) if (g_spr[i].kind == K_PED && g_spr[i].ped == ped) return 1;
+    return 0;
+}
+
+/* The people seated in the car of sprite i, for gta2_view3d_peds_seated (draw_sprites, right after the people): the
+ * driver car+0x54 (car_doors_read) in the driver's seat, and seated_of_car's passengers in the seats
+ * g3pc_passenger_seats gives them (each one's door byte +0x24C the preference, through the car's CARI list; the back
+ * seats when the car's GTA III model has them, a turned model's front ones; at most 3, decision 5; past them
+ * V3D_SEAT_PAST, else with no seat V3D_SEAT_NONE), in the car's terms (the renderer turns them by the pose's flip), lit
+ * and faded as the car. A ped with a sprite this frame is the people loop's, not drawn twice. The driver's remap, set
+ * and own car come from the seated walk, else from one checked read of driver+0x16C..+0x26F (a shared traffic driver,
+ * +0x16C another car: keyed by this car, g3pc_seated_key; a failed read leaves it out). The seats and the driver read
+ * are worked out only for a car drawn as a model; another car's people go to the renderer only to be counted (the car
+ * not a model). Nothing is written. */
+#define CREW_CAP 32
+static void seated_draw(id<MTLRenderCommandEncoder> e, const v3d_sprite_t *s, int i, uint32_t me) {
+    uint32_t ped[CREW_CAP];
+    int door[CREW_CAP], pref[CREW_CAP], seat[CREW_CAP], got = 0;
+    if (!s->car) return;
+    int n = seated_of_car(s->car, s->car_driver, ped, door, CREW_CAP);
+    if (!s->car_driver && !n) return;
+    v3d_car_pose_t pose;
+    int posed = gta2_view3d_cars_pose(s->car, &pose);
+    if (posed) {
+        int8_t rx[4], ry[4];
+        int nd = s->key >= 0 && s->key < 256 ? cari_doors(s->key, rx, ry) : -1;
+        for (int k = 0; k < n; k++) pref[k] = g3pc_seat_of_door(g3pc_door_map(nd > 0 ? nd : 0, rx, ry, door[k]));
+        got = g3pc_passenger_seats(ped, pref, n, pose.flip ? pose.model->has_frontseat : pose.model->has_backseat, seat);
+    }
+    v3d_seated_t q;
+    memset(&q, 0, sizeof q);
+    q.car = s->car, q.key = s->car;
+    memcpy(q.shade, g_shade0[i], sizeof q.shade), q.alpha = g_fade[i];
+    if (s->car_driver && !ped_has_sprite(s->car_driver)) {
+        const seated_rec_t *r = seated_find(s->car_driver);
+        uint32_t own = 0;
+        int ok = 1;
+        q.ped = s->car_driver, q.seat = G3PC_SEAT_DRIVER, q.is_player = q.ped == me, q.remap = 255, q.set = 0, q.pref_door = 0;
+        if (posed && r) own = r->car, q.remap = r->remap, q.set = r->set, q.pref_door = r->door;
+        else if (posed) {
+            uint8_t b[0x270 - 0x16C];                /* driver+0x16C .. +0x26F: +0x16C its car, +0x244, +0x24C, +0x26C */
+            ok = !guest_read(q.ped + 0x16C, b, sizeof b);
+            if (ok) {
+                own = (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+                q.remap = b[0x244 - 0x16C], q.pref_door = b[0x24C - 0x16C];
+                q.set = (int)((uint32_t)b[0x26C - 0x16C] | (uint32_t)b[0x26D - 0x16C] << 8 | (uint32_t)b[0x26E - 0x16C] << 16 |
+                              (uint32_t)b[0x26F - 0x16C] << 24);
+            }
+        }
+        q.key = g3pc_seated_key(q.ped, own, s->car);
+        if (ok) gta2_view3d_peds_seated(e, &q);
+    }
+    for (int k = 0; k < n; k++) {
+        if (ped_has_sprite(ped[k])) continue;
+        const seated_rec_t *r = seated_find(ped[k]);
+        q.ped = ped[k], q.key = g3pc_seated_key(ped[k], s->car, s->car), q.is_player = ped[k] == me;
+        q.remap = r ? r->remap : 255, q.set = r ? r->set : 0, q.pref_door = door[k];
+        q.seat = !posed ? V3D_SEAT_NONE : seat[k] >= 0 ? seat[k] : got == 3 ? V3D_SEAT_PAST : V3D_SEAT_NONE;
+        gta2_view3d_peds_seated(e, &q);
+    }
 }
 
 /* GTA2_3D_CHECK=peds: the ped read against how it moves (a diagnostic).
