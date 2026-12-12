@@ -560,6 +560,10 @@ int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_
         fprintf(stderr, "[3d] cars: %s (the option)\n", want ? "GTA III models" : "boxes");
         g_want_said = want;
     }
+    /* the view's rows: the camera's right and up, for the env map; set before any return, so that a weapon in a hand
+     * (gta2_view3d_cars_weapon, after this in the same pass) has this pass's camera with "3D cars" on boxes too */
+    g_camx[0] = view[0], g_camx[1] = view[4], g_camx[2] = view[8], g_camx[3] = 0;
+    g_camy[0] = view[1], g_camy[1] = view[5], g_camy[2] = view[9], g_camy[3] = 0;
     g_failed = g3c_retry_latch(g_failed, &g_seen_cars, &g_seen_fx, want || people, fx || water);   /* an option changed: tried again */
     if (!want && !fx && !water && !people) {         /* the effects, the water and the people (their weapons) use the cache too */
         if (g_open) cache_close(), fprintf(stderr, "[3d] cars: the GTA III models freed\n");
@@ -572,8 +576,6 @@ int gta2_view3d_cars_frame(id<MTLRenderCommandEncoder> enc, const void *u, size_
     if (!g_trans && !(g_trans = malloc(sizeof *g_trans * MAX_TRANS))) return 0;
     if (ulen > sizeof g_u) return 0;
     memcpy(g_u, u, ulen), g_ulen = ulen;
-    g_camx[0] = view[0], g_camx[1] = view[4], g_camx[2] = view[8], g_camx[3] = 0;   /* the view's rows: the camera's right, up */
-    g_camy[0] = view[1], g_camy[1] = view[5], g_camy[2] = view[9], g_camy[3] = 0;
     g_game_t = game_t, g_map = map;
     v3d_motion_frame(&g_motion);
     g_rep_frames++;
@@ -865,11 +867,12 @@ int gta2_view3d_cars_weapons_state(void) {
 
 /* A weapon of the open cache at the model-to-world matrix m (3 rows of 4, row-major, the people's), for the people's
  * hands (gta2_view3d_peds.m): the people's frame uniforms u, the cars' light, its own pipelines and buffers (it does not
- * need the cars' frame). Solid items first, then the see-through ones at once with the blended pipeline (no queue). */
+ * need the cars drawn: the env map's camera is this pass's, which gta2_view3d_cars_frame sets before it returns, "3D
+ * cars" on boxes too). Solid items first, then the see-through ones at once with the blended pipeline (no queue). */
 int gta2_view3d_cars_weapon(id<MTLRenderCommandEncoder> e, const void *u, size_t ulen, const char *name, const float m[12],
                             const float shade[3], float alpha) {
-    const g3c_model_t *w = gta2_view3d_cars_weapon_model(name);
-    if (!w || !u || ulen > sizeof g_u) return 0;
+    const g3c_model_t *w = name && m && shade ? gta2_view3d_cars_weapon_model(name) : NULL;
+    if (!w || !u || !ulen) return 0;
     id<MTLDevice> dev = e.device;
     if (gpu_init(dev) != 0) return 0;
     int mi = (int)(w - g_c.models);
@@ -879,7 +882,7 @@ int gta2_view3d_cars_weapon(id<MTLRenderCommandEncoder> e, const void *u, size_t
     static const float white[2][4] = { { 1, 1, 1, 1 }, { 1, 1, 1, 1 } };
     v3d_mat44_of_rows34(m, m44);
     cd_t d;
-    cd_base(&d, m44, sh, alpha < 0.999f);
+    cd_base(&d, m44, sh, 0);                         /* the dither: each pass's, below */
     [e setCullMode:MTLCullModeNone];
     [e setVertexBytes:u length:ulen atIndex:1];
     [e setFragmentBytes:u length:ulen atIndex:0];

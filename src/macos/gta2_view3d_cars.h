@@ -99,8 +99,9 @@ id<MTLTexture> gta2_view3d_cars_texture(id<MTLDevice> dev, uint32_t i);
 const g3c_model_t *gta2_view3d_cars_weapon_model(const char *name);
 int gta2_view3d_cars_weapons_state(void);
 /* The weapon name at the model-to-world matrix m (3 rows of 4, row-major, as the people's), lit by shade (rgb) and drawn
- * with alpha, using the frame uniforms u (the people's; it does not need the cars' frame). 1 drawn, 0 not (no such
- * weapon, no cache, no GPU model). After it the encoder holds the cars' pipeline and buffers, not the caller's. */
+ * with alpha, using the frame uniforms u (the people's; it does not need the cars drawn, only gta2_view3d_cars_frame
+ * called first in the pass, which takes the env map's camera whatever the options). 1 drawn, 0 not (no such weapon, no
+ * cache, no GPU model, a NULL argument). After it the encoder holds the cars' pipeline and buffers, not the caller's. */
 int gta2_view3d_cars_weapon(id<MTLRenderCommandEncoder> e, const void *u, size_t ulen, const char *name, const float m[12],
                             const float shade[3], float alpha);
 /* For the shadows (gta2_view3d_shadow.m), likewise: GTA III's blob shadows of the open cache, looked up by name

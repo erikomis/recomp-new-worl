@@ -1,8 +1,11 @@
 /* GTA III people for GTA2's 3D view, combat: see gta2_peds3d_arms.h. */
 #include "gta2_peds3d_arms.h"
 
+#include <math.h>
 #include <string.h>
 #include <strings.h>
+
+static const char punch_up[] = "FIGHTppunch", punch_base[] = "FIGHTpunch";   /* moving; standing */
 
 static const char *const set_clips[G3PA_SETS][G3P_CLIPS] = {
     /* GROUP */   { NULL, NULL, NULL, NULL },
@@ -59,10 +62,10 @@ int g3pa_action(const g3pa_in_t *in, g3pa_out_t *out)
             out->up_phase = p;
             out->model = w->model;
         } else if (in->moving != G3P_IDLE) {
-            out->upper = "FIGHTppunch";
+            out->upper = punch_up;
             out->up_phase = p;
         } else {
-            out->base = "FIGHTpunch";
+            out->base = punch_base;
             out->base_phase = p;
         }
         return G3PA_DRAW;
@@ -86,6 +89,7 @@ int g3pa_action(const g3pa_in_t *in, g3pa_out_t *out)
 int g3pa_hand_matrix(const g3p_model_t *m, const float world[G3P_MAX_BONES][12], float out[12])
 {
     uint32_t b, i;
+    if (!m || !world || !out) return -1;
     for (b = 0; b < m->nbones && b < G3P_MAX_BONES; b++)
         if (!strcasecmp(m->bones[b].name, "SRhand")) break;
     if (b >= m->nbones || b >= G3P_MAX_BONES) return -1;
@@ -96,4 +100,71 @@ int g3pa_hand_matrix(const g3p_model_t *m, const float world[G3P_MAX_BONES][12],
         }
     memcpy(out, world[b], 12 * sizeof(float));
     return 0;
+}
+
+/* name joins names[0..*n) unless it is there already or they are full. */
+static void name_once(const char *names[], int max, int *n, const char *name)
+{
+    int k;
+    if (!name) return;
+    for (k = 0; k < *n; k++)
+        if (!strcmp(names[k], name)) return;
+    if (*n < max) names[(*n)++] = name;
+}
+
+int g3pa_clip_names(const char *names[], int max)
+{
+    int n = 0, t, set, c;
+    const g3pa_weapon_t *w;
+    if (!names || max <= 0) return 0;
+    if (max > G3PA_MAX_CLIPS) max = G3PA_MAX_CLIPS;
+    for (t = 0; (w = g3pa_weapon(t)) != NULL; t++) name_once(names, max, &n, w->upper);
+    name_once(names, max, &n, punch_up);
+    name_once(names, max, &n, punch_base);
+    for (set = 0; set < G3PA_SETS; set++)
+        for (c = 0; c < G3P_CLIPS; c++) name_once(names, max, &n, set_clips[set][c]);
+    return n;
+}
+
+uint32_t g3pa_key(const g3p_act_t *act, int set)
+{
+    static const g3p_act_t none;
+    uint32_t key;
+    if (!act) act = &none;
+    if (set < 0 || set >= G3PA_SETS) set = G3PA_SET_GROUP;
+    if (!act->a && !act->up && set == G3PA_SET_GROUP) return G3P_ACT_LOCO;
+    key = g3p_act_key(act) ^ ((uint32_t)(set + 1) * 0x9E3779B1u);
+    return key == 0 || key == G3P_ACT_LOCO ? 2u : key;
+}
+
+int g3pa_set_note(uint32_t *mem, int set)
+{
+    int was;
+    if (!mem) return -1;
+    if (set < 0 || set >= G3PA_SETS) set = G3PA_SET_GROUP;
+    was = *mem >= 1u && *mem <= (uint32_t)G3PA_SETS ? (int)*mem - 1 : G3PA_SET_GROUP;
+    *mem = (uint32_t)set + 1u;
+    return was != set ? was : -1;
+}
+
+void g3pa_set_carry(g3p_slot_t *s, const float from_dur[G3P_CLIPS], const float to_dur[G3P_CLIPS])
+{
+    if (!s || !from_dur || !to_dur || s->clip < 0 || s->clip >= G3P_CLIPS) return;
+    if (from_dur[s->clip] > 0.0f && to_dur[s->clip] > 0.0f && isfinite(s->t)) {
+        float f = fmodf(s->t / from_dur[s->clip], 1.0f);
+        if (f < 0.0f) f += 1.0f;
+        s->t = f * to_dur[s->clip];
+    }
+    s->prev_clip = s->prev2_clip = -1;
+    s->blend = 0.0f;
+    s->prev2_mix = 0.0f;
+}
+
+int g3pa_weapon_reason(int cache_state, int have_model, int have_hand)
+{
+    if (cache_state == 0) return G3PA_W_NO_CACHE;
+    if (cache_state < 0) return G3PA_W_OLD_CACHE;
+    if (!have_model) return G3PA_W_NO_MODEL;
+    if (!have_hand) return G3PA_W_NO_HAND;
+    return G3PA_W_DRAWN;
 }

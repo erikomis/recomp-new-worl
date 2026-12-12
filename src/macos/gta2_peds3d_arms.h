@@ -53,7 +53,42 @@ enum { G3PA_OK, G3PA_UNKNOWN_TYPE };
 int g3pa_action(const g3pa_in_t *in, g3pa_out_t *out);
 
 /* The matrix, model space, that puts a weapon in the hand: the bone "SRhand" (case-insensitive), times the rigid part
- * on it when there is one. 0 ok, -1 when the model has no SRhand. world: the bone world matrices of the pose. */
+ * on it when there is one. 0 ok, -1 when the model has no SRhand (or an argument is NULL). world: the bone world
+ * matrices of the pose. */
 int g3pa_hand_matrix(const g3p_model_t *m, const float world[G3P_MAX_BONES][12], float out[12]);
+
+/* ---- for the drawing (gta2_view3d_peds.m) ---- */
+
+/* Every clip g3pa_action and g3pa_set_clip can name (the upper clips, the punch's two, the sets' clips), each once, in
+ * a fixed order: the first max of them into names, their count (0 for a NULL names or max <= 0). At most
+ * G3PA_MAX_CLIPS. For the cache's "convert again" check and the drawing's lookup when the cache opens. */
+#define G3PA_MAX_CLIPS 16
+int g3pa_clip_names(const char *names[], int max);
+
+/* The action key of a ped combat draws (Ruling C2): g3p_act_key(act) with the set folded in, as
+ * key ^ (set + 1) * 0x9E3779B1, kept off 0 and G3P_ACT_LOCO (then 2). So a change of set, of base or of upper clip
+ * (starting or stopping fire, a punch) fades over the action layer's 0.15 s. The group's plain locomotion (no base, no
+ * upper: a thrown weapon carried) is G3P_ACT_LOCO itself, the unarmed walk's key: the same pose, no fade. act NULL
+ * counts as no clips with root 0. */
+uint32_t g3pa_key(const g3p_act_t *act, int set);
+
+/* Part C's memory, the slot's user[2] (a slot reset zeroes it): the armed set the slot's locomotion cycle last ran
+ * with, as set + 1; 0, or anything out of range, reads as G3PA_SET_GROUP (an unarmed ped's). g3pa_set_note stores set
+ * (a set out of range is the group's) and returns the set before it when that differs, else -1. -1 for a NULL mem. */
+int g3pa_set_note(uint32_t *mem, int set);
+
+/* The set changed (g3pa_set_note): the slot's stage-1 cycle carried into the new set's clips. The current clip's time
+ * goes to the same fraction of its cycle (from_dur: the old set's clip durations, to_dur: the new set's), so the feet
+ * stay in step; kept when either duration is not positive. The cross-fade of stage 1 (prev_clip, prev2_clip) is dropped:
+ * its clips were the old set's; the action layer's fade (the key changes with the set) covers the change. Nothing for a
+ * NULL slot or durations, or before the slot's first step (clip -1). */
+void g3pa_set_carry(g3p_slot_t *s, const float from_dur[G3P_CLIPS], const float to_dur[G3P_CLIPS]);
+
+/* Why the weapon in a hand is not drawn. cache_state: gta2_view3d_cars_weapons_state (0 no cars cache open, -1 a v1 or
+ * v2 cache: no weapons, 1 a v3); have_model: the cache has the weapon's model; have_hand: the ped's model has an SRhand.
+ * The first that fails, in that order; G3PA_W_DRAWN when none does. G3PA_W_NO_GPU is the caller's (the draw itself
+ * failed). */
+enum { G3PA_W_DRAWN, G3PA_W_NO_CACHE, G3PA_W_OLD_CACHE, G3PA_W_NO_MODEL, G3PA_W_NO_HAND, G3PA_W_NO_GPU, G3PA_W_REASONS };
+int g3pa_weapon_reason(int cache_state, int have_model, int have_hand);
 
 #endif

@@ -41,7 +41,19 @@
  * lay plays Getup or Getup_front before it walks again (GTA2 has no get-up
  * state). Every other state (11, 17, 18, 6, 7 or 9 off a car, outside 0..21)
  * holds the last 3D pose (decision 2), or with none keeps the sprite; both
- * are counted by state. 3 and 4 keep their sprites until Part C (combat).
+ * are counted by state.
+ *
+ * Part C, combat (gta2_peds3d_arms.h): an armed ped (0x800 in states 0, 1, 2,
+ * and state 3) walks, runs and stands with GTA III's armed clips (idle_armed,
+ * run_1armed, run_armed, the rocket's) and, the gun out, loops its weapon's
+ * clip from data/weapon.dat on the upper body (aiming and firing are one
+ * drawing); state 4 punches (FIGHTpunch standing, FIGHTppunch on the upper
+ * body moving) or throws a molotov or grenade (WEAPON_throw), phased by the
+ * game. The weapon is the GTA III model in the right hand (SRhand), from the
+ * cars' cache, which "3D people" opens too; one not drawn (no cars cache, an
+ * old one, a name not in it, no SRhand, a GTA2 type with no GTA III model) is
+ * said once by reason and counted, and the ped is drawn with its clips. Every
+ * state is now drawn, held at the last 3D pose, or counted.
  *
  * Only what is drawn changes: the game's memory is read, never written.
  */
@@ -63,8 +75,8 @@
  *  - 5: the people stage 2 trace (.superpowers/sdd/peds2-research/trace-findings.md, medium confidence) shows a
  *    one-shot hop between running and a stop (the player's run up to a car door passes through it); drawn by speed
  *    as 0..2 (the plan's decision 8).
- * Out (other branches of gta2_view3d_peds_draw): 3 (never seen) and 4 (frames 0x73..0x82: aiming and shooting,
- * upright but an attack: GTA III's idle would be the wrong pose), the sprite until Part C; 6 (getting into a car), 7,
+ * Out (other branches of gta2_view3d_peds_draw): 3 (never seen; armed, Part C's, else the last 3D pose) and 4 (frames
+ * 0x73..0x82: the hand attack, a punch or a throw: Part C's combat, phased by the game); 6 (getting into a car), 7,
  * 8 and 9 (thrown, getting out): Part A's; 8, 10, 12..16 (falling, lying 0x48) and 19..21 (dead, 0x9B..0x9D): Part
  * B's; 11, 17, 18 (noted by Part A first) and a state outside 0..21: the last 3D pose. */
 #define V3D_PED_STATES 22

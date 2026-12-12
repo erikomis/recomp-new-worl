@@ -167,6 +167,115 @@ static void test_hand_matrix(void)
     model.parts = NULL;
 }
 
+static void test_hand_matrix_null(void)
+{
+    float world[G3P_MAX_BONES][12], out[12];
+    memset(world, 0, sizeof world);
+    memset(&model, 0, sizeof model);
+    model.nbones = 1;
+    strcpy(model.bones[0].name, "SRhand");
+    CHECK(g3pa_hand_matrix(NULL, world, out) == -1);
+    CHECK(g3pa_hand_matrix(&model, NULL, out) == -1);
+    CHECK(g3pa_hand_matrix(&model, world, NULL) == -1);
+    CHECK(g3pa_hand_matrix(&model, world, out) == 0);
+}
+
+static void test_clip_names(void)
+{
+    static const char *const want[] = { "WEAPON_hgun_body", "WEAPON_sniper", "WEAPON_throw", "WEAPON_pump", "WEAPON_bat_h",
+                                        "FIGHTppunch", "FIGHTpunch", "idle_armed", "run_1armed", "run_armed", "idle_rocket",
+                                        "walk_rocket", "run_rocket" };
+    const char *names[G3PA_MAX_CLIPS + 4], *few[3];
+    int n = g3pa_clip_names(names, G3PA_MAX_CLIPS + 4), i, j, k;
+    CHECK(n == (int)(sizeof want / sizeof want[0]) && n <= G3PA_MAX_CLIPS);
+    for (k = 0; k < (int)(sizeof want / sizeof want[0]); k++) {
+        int found = 0;
+        for (i = 0; i < n; i++) found += eq(names[i], want[k]);
+        CHECK(found == 1);                                  /* each once */
+    }
+    for (i = 0; i < n; i++)
+        for (j = i + 1; j < n; j++) CHECK(!eq(names[i], names[j]));
+    CHECK(g3pa_clip_names(few, 3) == 3 && eq(few[0], names[0]) && eq(few[2], names[2]));   /* cut at max */
+    CHECK(g3pa_clip_names(NULL, 5) == 0 && g3pa_clip_names(names, 0) == 0);
+}
+
+static void test_key(void)
+{
+    static const g3p_anim_t a = { "WEAPON_hgun_body", 1.0f, 0, NULL }, b = { "FIGHTpunch", 1.0f, 0, NULL };
+    g3p_act_t loco = { .a = NULL, .up = NULL, .root = G3P_ROOT_DROP_XY };
+    g3p_act_t up = { .a = NULL, .up = &a, .root = G3P_ROOT_DROP_XY }, base = { .a = &b, .root = G3P_ROOT_DROP_XY };
+    uint32_t k[G3PA_SETS];
+    int s, t;
+    CHECK(g3pa_key(&loco, G3PA_SET_GROUP) == G3P_ACT_LOCO);       /* the unarmed walk's own key: no fade to or from it */
+    for (s = 0; s < G3PA_SETS; s++) {
+        k[s] = g3pa_key(&up, s);
+        CHECK(k[s] != 0 && k[s] != G3P_ACT_LOCO);
+        CHECK(g3pa_key(&up, s) == k[s]);                            /* the same action, the same key */
+        for (t = 0; t < s; t++) CHECK(k[t] != k[s]);                /* a set change is a change */
+        if (s != G3PA_SET_GROUP) CHECK(g3pa_key(&loco, s) != G3P_ACT_LOCO && g3pa_key(&loco, s) != 0);
+    }
+    up.up_t = 0.7f, up.up_mode = G3P_LOOP;                          /* times and modes are not in it */
+    CHECK(g3pa_key(&up, G3PA_SET_1ARMED) == k[G3PA_SET_1ARMED]);
+    CHECK(g3pa_key(&base, G3PA_SET_GROUP) != g3pa_key(&up, G3PA_SET_GROUP));
+    CHECK(g3pa_key(&base, G3PA_SET_GROUP) != 0 && g3pa_key(&base, G3PA_SET_GROUP) != G3P_ACT_LOCO);
+    CHECK(g3pa_key(NULL, G3PA_SET_GROUP) == G3P_ACT_LOCO);                     /* NULL: no clips */
+    CHECK(g3pa_key(NULL, G3PA_SET_ROCKET) != 0 && g3pa_key(NULL, G3PA_SET_ROCKET) != G3P_ACT_LOCO);
+    CHECK(g3pa_key(&up, 9) == g3pa_key(&up, G3PA_SET_GROUP));                   /* a set out of range is the group's */
+}
+
+static void test_set_note(void)
+{
+    uint32_t mem = 0;                                       /* a slot reset: none, taken as the group's */
+    CHECK(g3pa_set_note(&mem, G3PA_SET_GROUP) == -1 && mem == 1u);
+    CHECK(g3pa_set_note(&mem, G3PA_SET_1ARMED) == G3PA_SET_GROUP && mem == 2u);
+    CHECK(g3pa_set_note(&mem, G3PA_SET_1ARMED) == -1 && mem == 2u);
+    CHECK(g3pa_set_note(&mem, G3PA_SET_ROCKET) == G3PA_SET_1ARMED);
+    CHECK(g3pa_set_note(&mem, G3PA_SET_GROUP) == G3PA_SET_ROCKET && mem == 1u);
+    mem = 0;
+    CHECK(g3pa_set_note(&mem, G3PA_SET_ARMED) == G3PA_SET_GROUP && mem == 3u);
+    mem = 99;                                               /* garbage reads as the group's */
+    CHECK(g3pa_set_note(&mem, G3PA_SET_GROUP) == -1 && mem == 1u);
+    mem = 2;                                                /* a set out of range is the group's */
+    CHECK(g3pa_set_note(&mem, 7) == G3PA_SET_1ARMED && mem == 1u);
+    CHECK(g3pa_set_note(NULL, G3PA_SET_ARMED) == -1);
+}
+
+static void test_set_carry(void)
+{
+    static g3p_slot_t s;
+    static const float from[G3P_CLIPS] = { 2.0f, 1.0f, 0.8f, 0.6f }, to[G3P_CLIPS] = { 4.0f, 1.0f, 0.4f, 0.0f };
+    memset(&s, 0, sizeof s);
+    s.clip = G3P_RUN, s.t = 2.2f;                           /* 2.75 cycles of 0.8: the fraction 0.75 */
+    s.prev_clip = G3P_WALK, s.prev_t = 0.3f, s.blend = 0.6f;
+    s.prev2_clip = G3P_IDLE, s.prev2_mix = 0.4f;
+    g3pa_set_carry(&s, from, to);
+    CHECK(NEAR(s.t, 0.3f) && s.clip == G3P_RUN);            /* 0.75 of the new 0.4 s cycle: in step */
+    CHECK(s.prev_clip == -1 && s.prev2_clip == -1 && s.blend == 0.0f && s.prev2_mix == 0.0f);
+    s.clip = G3P_SPRINT, s.t = 0.5f;                        /* a clip with no duration in one set: its time kept */
+    g3pa_set_carry(&s, from, to);
+    CHECK(NEAR(s.t, 0.5f));
+    s.clip = -1, s.t = 0.0f;                                /* before the first step: nothing to carry */
+    g3pa_set_carry(&s, from, to);
+    CHECK(s.clip == -1 && s.t == 0.0f);
+    s.clip = G3P_IDLE, s.t = -1.0f;                         /* the fraction is taken in 0..1 */
+    g3pa_set_carry(&s, from, to);
+    CHECK(NEAR(s.t, 2.0f));
+    g3pa_set_carry(NULL, from, to);
+    s.clip = G3P_WALK, s.t = 0.25f;
+    g3pa_set_carry(&s, NULL, to);
+    CHECK(NEAR(s.t, 0.25f));
+}
+
+static void test_weapon_reason(void)
+{
+    CHECK(g3pa_weapon_reason(1, 1, 1) == G3PA_W_DRAWN);
+    CHECK(g3pa_weapon_reason(0, 0, 1) == G3PA_W_NO_CACHE && g3pa_weapon_reason(0, 1, 0) == G3PA_W_NO_CACHE);
+    CHECK(g3pa_weapon_reason(-1, 0, 1) == G3PA_W_OLD_CACHE && g3pa_weapon_reason(-1, 1, 0) == G3PA_W_OLD_CACHE);
+    CHECK(g3pa_weapon_reason(1, 0, 1) == G3PA_W_NO_MODEL && g3pa_weapon_reason(1, 0, 0) == G3PA_W_NO_MODEL);
+    CHECK(g3pa_weapon_reason(1, 1, 0) == G3PA_W_NO_HAND);
+    CHECK(G3PA_W_NO_GPU < G3PA_W_REASONS && G3PA_W_DRAWN == 0);
+}
+
 static int has_index(const char *dir)
 {
     char p[1024];
@@ -223,6 +332,12 @@ int main(int argc, char **argv)
     test_fire();
     test_weapon_unknown();
     test_hand_matrix();
+    test_hand_matrix_null();
+    test_clip_names();
+    test_key();
+    test_set_note();
+    test_set_carry();
+    test_weapon_reason();
     if (argc > 1 && has_index(argv[1])) {
         static g3p_cache_t pc;
         char why[256];
