@@ -1314,9 +1314,14 @@ follow "3D cars".
 **Limits of the cars.**
 - Damage is dents only (bonnet, bumpers, doors and boot parts that GTA III
   has); no doors that open and no broken glass.
-- No car lights: no readable lights state was found (the game's lights are
-  the map's and objects'; which bit of a car's overlay mask is a headlight
-  is the style's convention). The log says so once ("lights not shown").
+- Car lights: the headlights and brake lights are GTA III coronas at the
+  model's lamp points, lit exactly when GTA2 lights them (the car's delta
+  mask, car+8: headlights bits 6/23, brake lights 5/22, read every frame), so
+  a lamp a dent broke stays dark and a burnt car shows none. They are weak by
+  day and strong in the dark. The siren, roof and rear emergency lights are
+  not drawn yet. A cache converted before the coronas has no `corona`: the
+  log says "convert again for GTA III car lights" once and no light is
+  drawn. The 5 s line counts the lights drawn.
 - The width can differ from GTA2's collision box, by design: the model keeps
   GTA III's proportions and is scaled uniformly from the length.
 - A GTA2 model the table gives `none` stays the box with its sprite; no key

@@ -38,6 +38,7 @@ typedef struct {
     int8_t door_rx[4], door_ry[4];   /* its points (px: +rx the car's left, +ry its nose); 0 doors if unread */
     uint32_t deltas;         /* car+8, the delta mask (its low five bits G3C_DENT_*: the dents); 0 if unread */
     uint32_t driver;         /* car+0x54 (sub_004221D0 writes it); 0 none or unread */
+    uint8_t cari[2];         /* its model's CARI flags rec+0x0C, rec+0x0D (car_cari in gta2_view3d.m); 0 0 if no model or unread */
 } v3d_car_t;
 
 /* A GTA III door's full swing (degrees) at GTA2's door frame 4 (the spec's decision 4; tuned by eye in Task 7). */
@@ -63,6 +64,17 @@ typedef struct {
 /* 1 and *out when car was drawn as a model this frame (after gta2_view3d_cars_frame, on the drawing thread); 0 not
  * (a box, not drawn yet, or more cars than the pose table keeps, said once). */
 int gta2_view3d_cars_pose(uint32_t car, v3d_car_pose_t *out);
+
+/* A lit headlight as gta2_view3d_cars_draw drew it this frame (its corona; gta2_view3d_carlight.h's HEAD_L or HEAD_R
+ * lit, the model having the lamp, the car not charred), for the sky's beam on the ground: its world point (blocks), the
+ * car's forward (the unit heading on the ground, the car's and not the model's: a flipped entry's car still drives
+ * this way) and the car's fade (1, or less at the view's edge). */
+typedef struct { float pos[3]; float fwd[2]; float alpha; } v3d_headlight_t;
+#define V3D_HEADLIGHTS_MAX 512
+/* The frame's lit headlights so far (at most V3D_HEADLIGHTS_MAX; past it they are counted in the 5 s line), *out the
+ * array (never NULL). Valid from the cars' draws until gta2_view3d_cars_end; 0 outside them, and with "3D cars" not at
+ * GTA III (no car is drawn as a model). On the drawing thread. */
+int gta2_view3d_cars_headlights(const v3d_headlight_t **out);
 
 void gta2_view3d_cars_start(void);      /* gta2_main.c, before the game runs: the cache read if "3D cars", "3D effects", "3D water" or
                                            "3D people" says gta3 */

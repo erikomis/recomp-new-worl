@@ -170,6 +170,7 @@ if(APPLE)
             src/macos/gta2_view3d_shadow.m
             src/macos/gta2_view3d_corona.c
             src/macos/gta2_view3d_corona.m
+            src/macos/gta2_view3d_carlight.c
             src/macos/gta2_view3d_cars.m
             src/macos/gta2_view3d_fx.m
             src/macos/gta2_view3d_peds.m
@@ -477,6 +478,15 @@ if(APPLE)
             target_link_options(gta2_view3d_corona_test PRIVATE -fsanitize=address,undefined)
             target_link_libraries(gta2_view3d_corona_test PRIVATE m)
             add_test(NAME gta2_view3d_corona COMMAND gta2_view3d_corona_test)
+            # GTA III car details in GTA2's 3D view: which delta bits are lit lamps and where a lamp sits on the model.
+            # Pure C, under ASan/UBSan.
+            add_executable(gta2_view3d_carlight_test tests/gta2_view3d_carlight_test.c src/macos/gta2_view3d_carlight.c
+                src/macos/gta2_cars3d.c src/macos/gta2_g3tex.c)
+            target_include_directories(gta2_view3d_carlight_test PRIVATE src/macos)
+            target_compile_options(gta2_view3d_carlight_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_view3d_carlight_test PRIVATE -fsanitize=address,undefined)
+            target_link_libraries(gta2_view3d_carlight_test PRIVATE m)
+            add_test(NAME gta2_view3d_carlight COMMAND gta2_view3d_carlight_test)
             # GTA2 in 3D's live camera target and widened render rectangle: pure C.
             add_executable(gta2_view3d_live_test tests/gta2_view3d_live_test.c src/macos/gta2_view3d_live.c src/macos/gta2_view3d_cam.c)
             target_include_directories(gta2_view3d_live_test PRIVATE src/macos)
