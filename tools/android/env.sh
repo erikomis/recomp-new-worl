@@ -84,12 +84,13 @@ tablet_test() {
     return 2
 }
 
-# test_vars_gone: 0 when neither files/env.txt nor files/pad.txt is on the tablet. Anything else (a file
-# still there, or an answer that is not a clean "no") returns 1 with a line on stderr: smoke.sh then
-# never reports SMOKE PASS, because the owner's next launcher start would read those files.
+# test_vars_gone: 0 when none of files/env.txt, files/args.txt (launch.sh's), files/pad.txt and
+# files/pad.tmp (the test pad's) is on the tablet. Anything else (a file still there, or an answer that
+# is not a clean "no") returns 1 with a line on stderr: the run then never reports PASS, because the
+# owner's next launcher start would read those files.
 test_vars_gone() {
     local f
-    for f in files/env.txt files/pad.txt; do
+    for f in files/env.txt files/args.txt files/pad.txt files/pad.tmp; do
         tablet_test -e $f 2>/dev/null
         (( $? == 1 )) || { print -u2 -r -- "$f may still be on the tablet (run tools/android/stop.sh)"; return 1 }
     done

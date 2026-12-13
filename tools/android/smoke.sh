@@ -12,7 +12,7 @@
 # The scaffolding (lock, traps, preflight, launch, pull, cleanup read-back) is tools/android/session.sh,
 # shared with stage1.sh.
 # 1. Preflight, holding env.sh's device_lock for the whole run (released by
-#    the exit trap): env.sh's tablet_preflight. The tablet must be asleep or
+#    the exit hook): env.sh's tablet_preflight. The tablet must be asleep or
 #    dozing, or show this app or the launcher; another app in front of an
 #    awake tablet is its owner using it: waited for up to 9 minutes, never
 #    closed. Then KEYCODE_WAKEUP and wm dismiss-keyguard (KEYCODE_MENU after
@@ -21,7 +21,7 @@
 #    FAIL. Then the app and its game files must be on the tablet.
 # 2. Start: an env file (state log, test pad, HLE_PRESENTTRACE=1), the old
 #    state log deleted, launch.sh (which goes HOME first). From here on the
-#    exit trap runs stop.sh, which deletes files/env.txt, files/pad.txt and
+#    exit hook runs stop.sh, which deletes files/env.txt, files/pad.txt and
 #    files/pad.tmp and needs no lock.
 # 3. Frontend (<= 120 s); the intro waits for a press: pad A, then
 #    frontend.png at the menu.

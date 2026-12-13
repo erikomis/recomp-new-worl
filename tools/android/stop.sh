@@ -3,7 +3,7 @@
 # then deletes files/env.txt, files/pad.txt, files/pad.tmp and files/args.txt
 # (the deletes run even if the force-stop fails), so no test variable, test
 # pad or test argument survives into the owner's next launch from the
-# launcher. It needs no device lock: a smoke's exit trap runs it.
+# launcher. It needs no device lock: a run's exit hook (session.sh) runs it.
 #   zsh tools/android/stop.sh
 set -u
 source "${0:A:h}/env.sh"

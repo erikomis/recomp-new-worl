@@ -115,18 +115,19 @@ tablet_case() {
     print "device_lock_held: 5 owners, only this shell and its ancestors taken"
 )
 
-# env.sh's test_vars_gone (smoke.sh's cleanup check): both files must answer a clean "no"; a file left
-# or an unreadable answer is a failure, never a pass.
+# env.sh's test_vars_gone (the runs' cleanup check): each of env.txt, args.txt, pad.txt and pad.tmp must
+# answer a clean "no"; a file left or an unreadable answer is a failure, never a pass.
 (
-    fake_adb() { print -rn -- "$fake_reply"; return $fake_rc }
+    # The fake tablet has only $left on it (if set); every other test answers no.
+    fake_adb() { [[ -n ${left:-} && $* == *"files/$left ]"* ]] && print -rn -- yes || print -rn -- $fake_reply; return ${fake_rc:-0} }
     ADB=(fake_adb)
-    gone() { local got=0; fake_reply=$1 fake_rc=$2; test_vars_gone 2>/dev/null || got=$?; (( got == $3 )) \
-        || { print -r -- "test_vars_gone: FAIL, reply ${(q)1} (exit $2) gave $got, not $3" >&2; exit 1 } }
-    gone no 0 0
-    gone yes 0 1
-    gone '' 1 1
-    gone 'error: device offline' 1 1
-    print "test_vars_gone: gone passes; a file left, an empty reply and a failed call fail"
+    gone() { local got=0; left=$1 fake_reply=$2 fake_rc=$3; test_vars_gone 2>/dev/null || got=$?; (( got == $4 )) \
+        || { print -r -- "test_vars_gone: FAIL, left '$1', reply '$2' (exit $3) gave $got, not $4" >&2; exit 1 } }
+    gone '' no 0 0
+    for f in env.txt args.txt pad.txt pad.tmp; do gone $f no 0 1; done
+    gone '' '' 1 1
+    gone '' 'error: device offline' 1 1
+    print "test_vars_gone: gone passes; env.txt, args.txt, pad.txt or pad.tmp left, an empty reply and a failed call fail"
 )
 
 # launch.sh without the device lock exits 2 before any adb call (a fake adb on PATH records its calls).
@@ -146,7 +147,7 @@ echo "$@" >> "$FAKE_ADB_LOG"' > "$tmp/fakebin/adb"
     print "launch.sh without the lock: exit 2, no device call"
 )
 
-# A fake adb on PATH for the next two blocks: it keeps the tablet's files/ in $FAKE_DEV, answers what
+# A fake adb on PATH for the next three blocks: it keeps the tablet's files/ in $FAKE_DEV, answers what
 # tablet_preflight and launch.sh ask from FAKE_* variables, and logs every call.
 fake_adb_bin() {
     mkdir -p "$1/bin" "$1/dev"
@@ -154,7 +155,7 @@ fake_adb_bin() {
 #!/bin/sh
 shift 2   # -s SERIAL
 echo "$@" >> "$FAKE_DEV/../calls.log"
-last=$(printf '%s' "$*" | grep -o 'files/[a-z.]*$' | sed 's|files/||')
+last=$(printf '%s' "$*" | grep -o 'files/[a-z./-]*$' | sed 's|files/||')
 case "$1 $2" in
 "get-state ") echo device ;;
 "exec-in run-as") cat > "$FAKE_DEV/$last" ;;
@@ -162,7 +163,12 @@ case "$1 $2" in
 "logcat -d") echo "01-01 00:00:00.000 I/ActivityManager(1): Start proc 4242:io.github.gta2recomp/u0a1 for activity" ;;
 esac
 case "$*" in
-"shell run-as io.github.gta2recomp rm -f"*) for f in ${*#*rm -f }; do rm -f "$FAKE_DEV/${f#files/}"; done ;;
+"shell run-as io.github.gta2recomp rm -f"*) [ -n "$FAKE_KEEP" ] || for f in ${*#*rm -f }; do rm -f "$FAKE_DEV/${f#files/}"; done ;;
+"shell run-as io.github.gta2recomp sh -c '[ "*) t=$(printf '%s' "$*" | sed -n "s/.*\[ \(-[a-z]\) files\/\([^ ]*\) \].*/\1 \2/p")
+    if test ${t%% *} "$FAKE_DEV/${t#* }"; then echo yes; else echo no; fi ;;
+"shell pm path"*) echo "package:/data/app/x/base.apk" ;;
+"shell pidof"*) echo 4242 ;;
+"shell cmd package list packages"*) echo "package:io.github.gta2recomp uid:10321" ;;
 "shell date"*) echo "01-01 00:00:00.000" ;;
 "shell am start"*) echo "Starting: Intent" ;;
 "shell dumpsys power") echo "  mWakefulness=$FAKE_WAKE" ;;
@@ -218,6 +224,56 @@ FAKE
     rc=0; zsh "$REPO/tools/android/launch.sh" "$tmp/ln.env" "$tmp/no-such" >/dev/null 2>&1 || rc=$?
     (( rc == 1 )) || fail "a missing ARGSFILE gave exit $rc, not 1"
     print "launch.sh ARGSFILE: pushed and read back, deleted when not given"
+)
+
+# session.sh against the fake adb: the cleanup read-back, the fail-closed preflight and the exit hook.
+# run_session SCRIPT: a fresh zsh with env.sh and session.sh sourced, a lock and an evidence folder of
+# its own; the script's lines run after session_open's arguments are known. Prints its stdout.
+(
+    fake_adb_bin "$tmp/ss"
+    mkdir -p "$tmp/ss/dev/gta2/game" "$tmp/ss/repo"
+    : > "$tmp/ss/dev/gta2/game/gta2.exe"
+    export FAKE_DEV=$tmp/ss/dev PATH=$tmp/ss/bin:$PATH GTA2_DEVICE_LOCK=$tmp/ss.lock FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG=false
+    fail() { print -r -- "session: FAIL, $*" >&2; exit 1 }
+    run_session() {
+        : > "$tmp/ss/calls.log"
+        print -l A=1 > "$tmp_env"
+        zsh -f -c 'source "$1/tools/android/env.sh"; source "$1/tools/android/session.sh"; REPO=$2; '"$1" \
+            zsh "$REPO" "$tmp/ss/repo" 2>>"$tmp/ss/err.txt"
+    }
+    export tmp_env=$tmp/ss/env.txt
+    stopped() { grep -q 'files/pad.tmp' "$tmp/ss/calls.log" }   # only stop.sh removes pad.tmp
+
+    # (a) The cleanup read-back: an rm that removes nothing must end in "<WORD> FAIL: cleanup", exit 1;
+    # the same run with a working rm must not.
+    out=$(FAKE_KEEP=1 run_session 'session_open TST tst; session_launch $tmp_env; session_pull; session_finish movie' 2>/dev/null) && fail "(a) a run whose cleanup failed exited 0"
+    [[ ${out##*$'\n'} == "TST FAIL: cleanup (test files may remain on the tablet)" ]] || fail "(a) last line is '${out##*$'\n'}'"
+    rc=0; out=$(run_session 'session_open TST tst; session_launch $tmp_env; session_pull; session_finish movie' 2>/dev/null) || rc=$?
+    (( rc == 1 )) && [[ ${out##*$'\n'} != *cleanup* ]] || fail "(a) control: a clean cleanup gave exit $rc, last line '${out##*$'\n'}'"
+    [[ ! -d $GTA2_DEVICE_LOCK ]] || fail "(a) the lock is still held after the run"
+
+    # (b) A preflight that says nothing, or fails with no line of its own, is exit 2 "device unavailable";
+    # its own exit-2 line keeps its meaning, with the script's word.
+    rc=0; out=$(run_session 'tablet_preflight() { return 3 }; session_open TST tst' 2>/dev/null) || rc=$?
+    (( rc == 2 )) && [[ $out == "TST FAIL: device unavailable (the preflight gave no answer: 'nothing')" ]] || fail "(b) silent preflight: exit $rc, '$out'"
+    rc=0; out=$(run_session 'tablet_preflight() { print -r -- "SMOKE FAIL: device locked (unlock the tablet)"; return 2 }; session_open TST tst' 2>/dev/null) || rc=$?
+    (( rc == 2 )) && [[ $out == "TST FAIL: device locked (unlock the tablet)" ]] || fail "(b) locked: exit $rc, '$out'"
+    [[ ! -d $GTA2_DEVICE_LOCK ]] || fail "(b) the lock is still held after a refused run"
+
+    # (c) The exit hook: on `cannot` and on a TERM sent to the script itself, the app is stopped (stop.sh
+    # ran: it alone removes pad.tmp) and the lock is given back.
+    rc=0; out=$(run_session 'session_open TST tst; session_launch $tmp_env; cannot "TST FAIL: test"' 2>/dev/null) || rc=$?
+    (( rc == 2 )) && [[ $out == "TST FAIL: test" ]] || fail "(c) cannot: exit $rc, '$out'"
+    stopped || fail "(c) cannot did not stop the app"
+    [[ ! -d $GTA2_DEVICE_LOCK ]] || fail "(c) cannot left the lock held"
+    rc=0; out=$(run_session 'session_open TST tst; session_launch $tmp_env; kill -TERM $$; sleep 2; print reached' 2>/dev/null) || rc=$?
+    (( rc == 130 )) && [[ $out != *reached* ]] || fail "(c) TERM: exit $rc, '$out'"
+    stopped || fail "(c) TERM did not stop the app"
+    [[ ! -d $GTA2_DEVICE_LOCK ]] || fail "(c) TERM left the lock held"
+    # No launch, no stop: the hook only stops an app this run started.
+    rc=0; out=$(run_session 'session_open TST tst; cannot "TST FAIL: early"' 2>/dev/null) || rc=$?
+    ! stopped && [[ ! -d $GTA2_DEVICE_LOCK ]] || fail "(c) a run that never launched stopped the app or kept the lock"
+    print "session.sh: cleanup failure is FAIL: cleanup; a silent preflight is exit 2; cannot and TERM stop the app and free the lock"
 )
 
 (cd "$REPO" && python3 -I tools/android/check_sources.py)

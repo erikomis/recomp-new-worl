@@ -52,13 +52,27 @@ cannot() { print -r -- "$1" > "$D/result.txt"; say "$1"; print -r -- "$1"; exit 
 
 # stop.sh (it needs no lock), once, only after a launch; then the state log is deleted and files/ listed.
 stop_app() {
-    (( started && ! stopped )) || return 0
-    stopped=1
-    zsh "$TOOLS/stop.sh" >> "$D/run.txt" 2>&1 || say "stop.sh failed (see run.txt)"
-    $ADB shell run-as $PKG rm -f files/gta2/state.jsonl </dev/null >/dev/null 2>&1
-    say "files/ after the stop: $($ADB shell run-as $PKG ls files </dev/null 2>&1 | tr -s '\r\n' ' ')"
+    if (( started && ! stopped )); then
+        stopped=1
+        zsh "$TOOLS/stop.sh" >> "$D/run.txt" 2>&1 || say "stop.sh failed (see run.txt)"
+        $ADB shell run-as $PKG rm -f files/gta2/state.jsonl </dev/null >/dev/null 2>&1
+        say "files/ after the stop: $($ADB shell run-as $PKG ls files </dev/null 2>&1 | tr -s '\r\n' ' ')"
+    fi
 }
-session_cleanup() { stop_app; device_unlock }
+# The exit hook: stop the app if this run launched it and nothing stopped it yet, then give the lock back.
+# It calls no function of ours: when `exit` is called from inside a function (cannot, the traps), zsh keeps
+# unwinding as each function the hook calls returns, so a second command after one such call never ran
+# (the lock stayed held). Only builtins and programs here; device_unlock's test is written out.
+session_cleanup() {
+    local owner
+    if (( started && ! stopped )); then
+        stopped=1
+        zsh "$TOOLS/stop.sh" >> "$D/run.txt" 2>&1
+        $ADB shell run-as $PKG rm -f files/gta2/state.jsonl </dev/null >/dev/null 2>&1
+    fi
+    owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null)
+    [[ $owner == "recomp-new-worl "*" pid $$" ]] && rm -rf "$GTA2_DEVICE_LOCK"
+}
 
 check() { python3 -I "$TOOLS/smoke_check.py" "$@" }
 pull_state() { $ADB exec-out run-as $PKG cat files/gta2/state.jsonl </dev/null > "$D/state.jsonl" 2>/dev/null || true }
@@ -125,7 +139,7 @@ session_finish() {
     rc=$?
     # The cleanup must have worked: a test variable left on the tablet reaches the owner's next launch.
     if ! test_vars_gone 2>>"$D/run.txt"; then
-        print -r -- "check cleanup: FAIL (files/env.txt or files/pad.txt may still be on the tablet: run tools/android/stop.sh)" >> "$D/result.txt"
+        print -r -- "check cleanup: FAIL (files/env.txt, args.txt, pad.txt or pad.tmp may still be on the tablet: run tools/android/stop.sh)" >> "$D/result.txt"
         print -r -- "$w FAIL: cleanup (test files may remain on the tablet)" >> "$D/result.txt"
         rc=1
     fi
