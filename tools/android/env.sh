@@ -84,6 +84,18 @@ tablet_test() {
     return 2
 }
 
+# test_vars_gone: 0 when neither files/env.txt nor files/pad.txt is on the tablet. Anything else (a file
+# still there, or an answer that is not a clean "no") returns 1 with a line on stderr: smoke.sh then
+# never reports SMOKE PASS, because the owner's next launcher start would read those files.
+test_vars_gone() {
+    local f
+    for f in files/env.txt files/pad.txt; do
+        tablet_test -e $f 2>/dev/null
+        (( $? == 1 )) || { print -u2 -r -- "$f may still be on the tablet (run tools/android/stop.sh)"; return 1 }
+    done
+    return 0
+}
+
 # device_lock_held: 0 when env.sh's device lock is held by this process or one of its ancestors (the
 # device sequence that runs this script), else 1 with a line on stderr. A live lock of another
 # process, even another of this repo's, does not count. The input and screenshot scripts check it

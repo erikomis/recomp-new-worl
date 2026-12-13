@@ -106,6 +106,37 @@ tablet_case() {
     print "device_lock_held: 5 owners, only this shell and its ancestors taken"
 )
 
+# env.sh's test_vars_gone (smoke.sh's cleanup check): both files must answer a clean "no"; a file left
+# or an unreadable answer is a failure, never a pass.
+(
+    fake_adb() { print -rn -- "$fake_reply"; return $fake_rc }
+    ADB=(fake_adb)
+    gone() { local got=0; fake_reply=$1 fake_rc=$2; test_vars_gone 2>/dev/null || got=$?; (( got == $3 )) \
+        || { print -r -- "test_vars_gone: FAIL, reply ${(q)1} (exit $2) gave $got, not $3" >&2; exit 1 } }
+    gone no 0 0
+    gone yes 0 1
+    gone '' 1 1
+    gone 'error: device offline' 1 1
+    print "test_vars_gone: gone passes; a file left, an empty reply and a failed call fail"
+)
+
+# launch.sh without the device lock exits 2 before any adb call (a fake adb on PATH records its calls).
+(
+    mkdir "$tmp/fakebin"
+    print -r -- '#!/bin/sh
+echo "$@" >> "$FAKE_ADB_LOG"' > "$tmp/fakebin/adb"
+    chmod +x "$tmp/fakebin/adb"
+    export FAKE_ADB_LOG=$tmp/fake_adb.log GTA2_DEVICE_LOCK=$tmp/no-such.lock
+    : > "$FAKE_ADB_LOG"
+    rc=0
+    PATH=$tmp/fakebin:$PATH zsh "$REPO/tools/android/launch.sh" 2>/dev/null || rc=$?
+    if (( rc != 2 )) || [[ -s $FAKE_ADB_LOG ]]; then
+        print -r -- "launch.sh without the lock: FAIL, exit $rc, device calls: $(<$FAKE_ADB_LOG)" >&2
+        exit 1
+    fi
+    print "launch.sh without the lock: exit 2, no device call"
+)
+
 (cd "$REPO" && python3 -I tools/android/check_sources.py)
 
 # The smoke test's judge (tools/android/smoke_check.py) against built evidence folders.

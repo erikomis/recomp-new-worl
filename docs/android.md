@@ -54,7 +54,9 @@ zsh tools/android/host_tests.sh               # the Mac-side tests of all of the
 ```
 
 Helpers: `launch.sh [ENVFILE]`, `stop.sh`, `log.sh [-f]`, `pad.sh`, `key.sh`,
-`shot.sh OUT.png`.
+`shot.sh OUT.png`. `launch.sh`, `pad.sh`, `key.sh` and `shot.sh` run only inside
+a device sequence that holds the device lock and has passed the smoke's "who is
+in front" preflight; without the lock they exit 2 before touching the tablet.
 
 - `push_data.sh` sends `gta2.exe`, the two DLLs and `data/` every time, and
   `player/` (the saves) only when the tablet has none, so a second push keeps
@@ -78,8 +80,11 @@ Helpers: `launch.sh [ENVFILE]`, `stop.sh`, `log.sh [-f]`, `pad.sh`, `key.sh`,
   `SMOKE FAIL: tablet in use` (AN5). It goes HOME, never force-stops others.
 - **No test variable survives.** `stop.sh` deletes `env.txt`, `args.txt`,
   `pad.txt` and `pad.tmp`; `launch.sh` without an env file deletes `env.txt` and
-  `args.txt`; `smoke.sh` calls `stop.sh` from an exit trap. The owner's launcher
-  start is always a normal one.
+  `args.txt`; `smoke.sh` calls `stop.sh` from an exit trap, and after its own
+  stop checks that `env.txt` and `pad.txt` are gone (else `SMOKE FAIL: cleanup`,
+  exit 1, never `SMOKE PASS`). The owner's launcher start is a normal one unless
+  the smoke is killed with SIGKILL or the USB connection drops before its trap
+  or check can reach the tablet; then run `stop.sh`.
 
 ## Files in the app's folder
 

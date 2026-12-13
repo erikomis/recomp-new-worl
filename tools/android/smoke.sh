@@ -27,7 +27,7 @@
 #    line counts at its start and end in walk_lines.txt.
 # 6. Esc by key.sh, the quit prompt (<= 8 s), quit.png.
 # 7. Pull the log, the app's pid (alive.txt), the state, logcat of the app's pid, its uid and the ini;
-#    stop.sh; the verdict. A missed wait goes straight to 7, so a failure
+#    stop.sh; then env.txt and pad.txt must be gone from the tablet (else SMOKE FAIL: cleanup, exit 1); the verdict. A missed wait goes straight to 7, so a failure
 #    still leaves its evidence.
 set -u
 setopt pipefail
@@ -195,6 +195,12 @@ $ADB exec-out run-as $PKG cat files/gta2/gta2-android.ini </dev/null > "$D/ini.t
 stop_app
 check verdict "$D" > "$D/result.txt"
 rc=$?
+# The cleanup must have worked: a test variable left on the tablet reaches the owner's next launch.
+if ! test_vars_gone 2>>"$D/run.txt"; then
+    print -r -- "check cleanup: FAIL (files/env.txt or files/pad.txt may still be on the tablet: run tools/android/stop.sh)" >> "$D/result.txt"
+    print -r -- "SMOKE FAIL: cleanup (test files may remain on the tablet)" >> "$D/result.txt"
+    rc=1
+fi
 if (( rc > 1 )); then
     print -r -- "SMOKE FAIL: smoke_check.py verdict ended with exit $rc" >> "$D/result.txt"
     rc=1

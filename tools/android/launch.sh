@@ -6,7 +6,9 @@
 # without ENVFILE it deletes files/env.txt and files/args.txt, so no test
 # variable or argument lingers. Starts io.github.gta2recomp/.GTA2Activity and
 # prints "launched pid <n>". tools/android/stop.sh ends a test run.
-# A device sequence (launch to stop) holds env.sh's device_lock around it.
+# Runs only inside a device sequence that holds env.sh's device_lock (and has
+# passed smoke.sh's "who is in front" preflight): without the lock it exits 2
+# before touching the tablet, as key.sh, shot.sh and pad.sh do.
 set -eu
 setopt pipefail
 source "${0:A:h}/env.sh"
@@ -14,9 +16,10 @@ source "${0:A:h}/env.sh"
 envfile=${1:-}
 [[ -z $envfile || -f $envfile ]] || { print -u2 "launch: no file $envfile"; exit 1 }
 
-$ADB shell input keyevent KEYCODE_WAKEUP
-$ADB shell input keyevent KEYCODE_HOME
-$ADB shell am force-stop $PKG
+device_lock_held || exit 2
+$ADB shell input keyevent KEYCODE_WAKEUP </dev/null
+$ADB shell input keyevent KEYCODE_HOME </dev/null
+$ADB shell am force-stop $PKG </dev/null
 if [[ -n $envfile ]]; then
     # files/ exists only once the app has run: made here. exec-in gives back no exit code, and it can
     # return before cat on the tablet has written the file (which then ends with EIO): the copy is read
