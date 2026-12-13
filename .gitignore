@@ -67,3 +67,7 @@ GTA2INSTALLER/
 gta2-game/
 Grand Theft Auto (Repack) v2/
 *.cab
+
+# GTA2 on Android: the NDK build (tools/android/build.sh) and its lock
+build-android/
+build-android.lock

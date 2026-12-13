@@ -3,7 +3,7 @@
 # it) with the NDK, from cmake/Gta2Android.cmake. Run through the machine slot:
 #   zsh /Users/erik-martins/Desktop/recomp-new-worl/work/scripts/slot.sh \
 #       "android NDK build (recomp-new-worl): ~25 min" zsh tools/android/build.sh
-# Exit 2: refused (under 6 GB free, or another build holds the lock).
+# Exit 2: refused (under 6 GB free, or a live build holds the lock).
 # The whole output goes to $GTA2_ANDROID_BUILD/build-last.log too.
 set -eu
 setopt pipefail
@@ -17,10 +17,18 @@ if (( free_gb < MIN_FREE_GB )); then
     print -u2 "build: $free_gb GB free on the disk, under $MIN_FREE_GB: refused"
     exit 2
 fi
+# The lock holds its build's PID: a lock left by a build that died (its PID gone) is taken over.
 if ! mkdir "$LOCK" 2>/dev/null; then
-    print -u2 "build: another build holds $LOCK: refused"
-    exit 2
+    held=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if [[ $held == <-> ]] && kill -0 $held 2>/dev/null; then
+        print -u2 "build: another build (PID $held) holds $LOCK: refused"
+        exit 2
+    fi
+    print -u2 "build: $LOCK was left by a build that is gone (PID ${held:-none}): taken over"
+    rm -rf "$LOCK"
+    mkdir "$LOCK" 2>/dev/null || { print -u2 "build: another build took $LOCK first: refused"; exit 2 }
 fi
+print $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT INT TERM
 
 mkdir -p "$GTA2_ANDROID_BUILD"
