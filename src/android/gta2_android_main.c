@@ -13,7 +13,10 @@
  * files/env.txt: "VAR=value" lines, set with overwrite after the defaults; a
  * line whose first non-blank character is '#' is a comment; a value that
  * starts with @FILES@ has it replaced by the files folder.
- * files/args.txt: one extra argument per line (empty lines skipped). */
+ * files/args.txt: one extra argument per line (empty lines skipped).
+ * GTA2_TEST_EXIT=1 (test only, set from a test's env.txt, which stop.sh
+ * deletes): one marker line on stdout, then _exit(0) with no flush, as the
+ * game's ExitProcess path ends; the marker must be in the log file. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <inttypes.h>
@@ -188,6 +191,11 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     const char *d3d = getenv("GTA2_SOFTWARE_D3D");
     if (d3d && strcmp(d3d, "1")) printf("[android] env.txt's GTA2_SOFTWARE_D3D=%s overruled: 1 (no Direct3D on the GPU in stage 0)\n", d3d);
     set_var("GTA2_SOFTWARE_D3D", "1");
+    const char *test_exit = getenv("GTA2_TEST_EXIT");
+    if (test_exit && !strcmp(test_exit, "1")) {
+        printf("[android] GTA2_TEST_EXIT: this line, then _exit(0)\n");
+        _exit(0);
+    }
 
     hle_mem_init();                          /* the guest's 4 GB, or hle_fatal */
 #ifdef RECOMP_MEM_BASE

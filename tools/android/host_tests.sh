@@ -2,7 +2,8 @@
 # GTA2 on Android (docs/android.md): the checks that run on the Mac, no
 # device and no NDK. Run through the machine slot:
 #   zsh tools/android/host_tests.sh
-# 1. android_sha256 against the FIPS 180-4 vectors (tests/android/).
+# 1. android_sha256 against the FIPS 180-4 vectors (tests/android/), and the
+#    log's redirect: lines survive _exit and SIGKILL, the rotation (tests/android/).
 # 2. The serial lint: no script here runs a bare adb; every call goes
 #    through $ADB, which env.sh pins to the owner's tablet.
 # 3. $ADB (an array) runs as a command in a fresh zsh that sources env.sh.
@@ -17,6 +18,10 @@ cc -std=c17 -Wall -Wextra -Werror -I "$REPO/src/android" \
     "$REPO/tests/android/android_sha256_test.c" "$REPO/src/android/android_sha256.c" \
     -o "$tmp/android_sha256_test"
 "$tmp/android_sha256_test"
+cc -std=c17 -Wall -Wextra -Werror -I "$REPO/src/android" \
+    "$REPO/tests/android/android_log_test.c" "$REPO/src/android/gta2_android_log.c" \
+    -o "$tmp/android_log_test"
+"$tmp/android_log_test"
 
 # env.sh after the compile test, which needs nothing from it.
 source "$REPO/tools/android/env.sh"

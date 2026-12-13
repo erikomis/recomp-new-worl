@@ -1,10 +1,12 @@
 #!/bin/zsh
 # GTA2 on Android (docs/android.md): a fresh start of the app on the tablet.
 #   zsh tools/android/launch.sh [ENVFILE]
-# Wakes the screen, force-stops the app, pushes ENVFILE as files/env.txt (or,
-# without one, deletes files/env.txt, so no test variable lingers), starts
-# io.github.gta2recomp/.GTA2Activity and prints "launched pid <n>".
-# tools/android/stop.sh ends a test run.
+# Wakes the screen and goes HOME (never force-stopping another app), force-
+# stops this app, then pushes ENVFILE as files/env.txt and checks it arrived;
+# without ENVFILE it deletes files/env.txt and files/args.txt, so no test
+# variable or argument lingers. Starts io.github.gta2recomp/.GTA2Activity and
+# prints "launched pid <n>". tools/android/stop.sh ends a test run.
+# A device sequence (launch to stop) holds env.sh's device_lock around it.
 set -eu
 setopt pipefail
 source "${0:A:h}/env.sh"
@@ -13,11 +15,15 @@ envfile=${1:-}
 [[ -z $envfile || -f $envfile ]] || { print -u2 "launch: no file $envfile"; exit 1 }
 
 $ADB shell input keyevent KEYCODE_WAKEUP
+$ADB shell input keyevent KEYCODE_HOME
 $ADB shell am force-stop $PKG
 if [[ -n $envfile ]]; then
-    $ADB exec-in run-as $PKG sh -c 'cat > files/env.txt' < "$envfile"
+    # files/ exists only once the app has run: made here. exec-in gives back no exit code, so the copy is read back.
+    $ADB exec-in run-as $PKG sh -c 'mkdir -p files && cat > files/env.txt' < "$envfile"
+    $ADB exec-out run-as $PKG cat files/env.txt | cmp -s - "$envfile" \
+        || { print -u2 "launch: files/env.txt on the tablet is not $envfile"; exit 1 }
 else
-    $ADB shell run-as $PKG rm -f files/env.txt
+    $ADB shell run-as $PKG rm -f files/env.txt files/args.txt
 fi
 # The pid from ActivityManager's "Start proc <pid>:io.github.gta2recomp/..." line, logged from this start on:
 # the process can end before a pidof sees it (no game data: it lives a fraction of a second).
