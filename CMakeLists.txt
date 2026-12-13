@@ -28,6 +28,11 @@ if(NOT EXISTS "${PCRECOMP_HOME}/runtime/recomp32/recomp_types.h")
 endif()
 include_directories(BEFORE "${PCRECOMP_HOME}/runtime/recomp32")
 
+if(ANDROID)
+    include(cmake/Gta2Android.cmake)   # GTA2 on Android (docs/android.md): libmain.so for the APK
+    return()
+endif()
+
 # --- Collect generated recompiled sources ---
 file(GLOB GTA1_RECOMP_SOURCES "src/recomp/gen/recomp_*.c")
 

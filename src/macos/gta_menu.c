@@ -47,6 +47,9 @@ static int g_gta2;                     /* GTA2's menu: its own ini, no remaster 
 int g_gta2_3d_want;                    /* GTA2 in 3D: 0 off, 1 on (--3d / ini / menu / F9); the menu owns it, as it does the other GTA2 options, so GTA1 links without gta2_view3d.m and never reads it */
 void gta_menu_save(void);
 static void save_all(void);
+#ifdef __ANDROID__
+void gta2_view3d_toggle(void);           /* src/android/gta2_android_nogpu.c */
+#endif
 void gta_menu_gta2_toggle_3d(void) {     /* F9, from the menu or a key script */
     g_gta2_3d_want = !g_gta2_3d_want;
     fprintf(stderr, "[3d] %s\n", g_gta2_3d_want ? "on" : "off");
@@ -541,6 +544,7 @@ static void menu_open(void) {
     if (g_gta2) {   /* more world at the sides, past 4:3; it widens what the game counts as on screen */
         g_main[n].label = "Widescreen (Hor+)"; g_main[n].hint = "next start";
         g_main[n].id = ID_WIDE, g_main[n].checked = g_wide, n++;
+#ifndef __ANDROID__   /* GTA2 on Android (docs/android.md): no 3D view in stage 0, so none of its items */
         g_3dm[0].label = "Off", g_3dm[0].id = ID_3D, g_3dm[0].checked = !g_gta2_3d_want;
         g_3dm[1].label = "On", g_3dm[1].id = ID_3D + 1, g_3dm[1].checked = g_gta2_3d_want;
         g_main[n].label = "3D view"; g_main[n].hint = "F9";   /* the city seen from behind the player, on the GPU */
@@ -596,6 +600,7 @@ static void menu_open(void) {
         g_controls3dm[1].label = "GTA 2", g_controls3dm[1].id = ID_CONTROLS3D + 1, g_controls3dm[1].checked = !g_controls3d;
         g_main[n].label = "3D controls"; g_main[n].hint = "with the 3D view";   /* GTA III's camera, mouse and right stick */
         g_main[n].sub = g_controls3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+#endif
         for (int k = 0; k < 4; k++) {   /* more of the city around the player; like Widescreen, more counts as on screen */
             snprintf(g_gview_label[k], sizeof g_gview_label[k], k ? "%d%%" : "%d%% (original)", k_gview[k]);
             g_gviewm[k].label = g_gview_label[k], g_gviewm[k].id = ID_GVIEW + k, g_gviewm[k].checked = g_gview == k_gview[k];
@@ -608,6 +613,7 @@ static void menu_open(void) {
         }
         g_main[n].label = "Frame rate"; g_main[n].hint = "next start";
         g_main[n].sub = g_fpsm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+#ifndef __ANDROID__   /* GTA2 on Android (docs/android.md): no GPU presenter in stage 0, so no Picture, Anti-aliasing or Resampling */
         for (int k = 0; k < 3; k++)   /* Classic: the original picture; the others add effects */
             g_picm[k].label = k_pic[k], g_picm[k].id = ID_PIC + k, g_picm[k].checked = g_pic == k;
         g_main[n].label = "Picture"; g_main[n].hint = NULL;
@@ -620,6 +626,7 @@ static void menu_open(void) {
             g_sclm[k].label = k_scl_label[k], g_sclm[k].id = ID_SCL + k, g_sclm[k].checked = g_scl == k;
         g_main[n].label = "Resampling"; g_main[n].hint = NULL;
         g_main[n].sub = g_sclm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+#endif
     }
     g_sound[0].label = "On",  g_sound[0].id = ID_SOUND, g_sound[0].checked = !g_muted;
     g_sound[1].label = "Muted", g_sound[1].id = ID_SOUND, g_sound[1].checked = g_muted;
@@ -636,7 +643,11 @@ static int menu_key(int sdl_scancode, int down) {
         return 1;
     }
     if (sdl_scancode == SDL_SCANCODE_F9 && g_gta2) {   /* GTA2 in 3D, at once */
+#ifdef __ANDROID__
+        gta2_view3d_toggle();             /* GTA2 on Android: says the 3D view is off in this build; g_gta2_3d_want stays */
+#else
         gta_menu_gta2_toggle_3d();
+#endif
         return 1;
     }
     return 0;
@@ -650,7 +661,11 @@ void gta_menu_start(void) {
     char v[64];
     if (hle_exe_path(g_ini, sizeof g_ini - 20)) {
         char *slash = strrchr(g_ini, '/');
+#ifdef __ANDROID__
+        strcpy(slash ? slash + 1 : g_ini, "gta2-android.ini");   /* GTA2 on Android (docs/android.md): only GTA2 is built there */
+#else
         strcpy(slash ? slash + 1 : g_ini, g_gta2 ? "gta2-macos.ini" : "gta-macos.ini");
+#endif
         if (ini_get("present", "scale", v, sizeof v)) {
             if (!hle_screen_scale(v)) g_rm.scale = SCALE_SHARP;
             for (int k = 0; k < SCALE_COUNT; k++) if (!strcasecmp(v, k_scale[k])) g_rm.scale = k;

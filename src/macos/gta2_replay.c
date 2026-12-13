@@ -26,8 +26,12 @@
  * before the city is still driven by GTA_KEYS's clock. Reads are checked
  * (mach_vm_read), so a loading or freed object logs as null.
  */
+#ifdef __ANDROID__
+#include "android_vm_read.h"    /* GTA2 on Android (docs/android.md): process_vm_readv in place of mach */
+#else
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,9 +61,13 @@ static int g_on;
 int gta2_replay_read_at(uint32_t base, unsigned off, void *dst, size_t n) {
     uint64_t va = (uint64_t)base + off;
     if (!base || va + n > UINT64_C(0x100000000)) return 0;
+#ifdef __ANDROID__
+    return android_vm_read(hle_ptr((uint32_t)va), dst, n);
+#else
     mach_vm_size_t got = 0;
     return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr_t)hle_ptr((uint32_t)va), n,
                                   (mach_vm_address_t)(uintptr_t)dst, &got) == KERN_SUCCESS && got == n;
+#endif
 }
 static int read_at(uint32_t base, unsigned off, void *dst, size_t n) { return gta2_replay_read_at(base, off, dst, n); }
 static uint32_t ptr_at(uint32_t base, unsigned off) { uint32_t v = 0; return read_at(base, off, &v, 4) ? v : 0; }

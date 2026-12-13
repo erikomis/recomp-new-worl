@@ -4,8 +4,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#ifdef __ANDROID__
+#include "android_vm_read.h"    /* GTA2 on Android (docs/android.md): process_vm_readv in place of mach */
+#else
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#endif
 #include "win32hle.h"
 #include "gta2_diagnostics.h"
 
@@ -16,10 +20,14 @@ static uint16_t (*g_read_host_keys)(void);
 static int read_at(uint32_t base, unsigned offset, void *dst, size_t size) {
     uint64_t va = (uint64_t)base + offset;
     if (!base || va + size > UINT64_C(0x100000000)) return 0;
+#ifdef __ANDROID__
+    return android_vm_read(hle_ptr((uint32_t)va), dst, size);
+#else
     mach_vm_size_t copied = 0;
     return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr_t)hle_ptr((uint32_t)va),
                                   size, (mach_vm_address_t)(uintptr_t)dst, &copied) == KERN_SUCCESS
         && copied == size;
+#endif
 }
 static uint32_t pointer_at(uint32_t base, unsigned offset) {
     uint32_t value = 0;

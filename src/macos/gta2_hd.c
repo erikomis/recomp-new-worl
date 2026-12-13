@@ -34,9 +34,14 @@
  * texture maps the same way. A pack that is the original scaled up nearest
  * therefore draws the same picture.
  */
+#ifdef __ANDROID__
+#include "android_sha256.h"     /* GTA2 on Android (docs/android.md): in place of CommonCrypto */
+#include "android_vm_read.h"    /* ... and process_vm_readv in place of mach */
+#else
 #include <CommonCrypto/CommonDigest.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -166,6 +171,13 @@ static int hexsha(const char *h, uint8_t out[32]) {
 
 static int g_trace = -1;                             /* GTA2_HD_TRACE */
 int gta2_hd_start(const char *dir) {
+#ifdef __ANDROID__
+    /* GTA2 on Android, stage 0: Direct3D is the software rasteriser, which asks no texture hook. */
+    if (dir) {
+        fprintf(stderr, "[hd] HD packs need Direct3D on the GPU (Android stage 4): not loaded\n");
+        return -1;
+    }
+#endif
     if (!dir) return 0;
     g_trace = getenv("GTA2_HD_TRACE") != NULL;
     snprintf(g_dir, sizeof g_dir, "%s", dir);
@@ -244,7 +256,11 @@ int gta2_hd_start(const char *dir) {
     return 0;
 }
 
+#ifdef __ANDROID__
+static void sha256(const void *p, size_t n, uint8_t out[32]) { android_sha256(p, n, out); }
+#else
 static void sha256(const void *p, size_t n, uint8_t out[32]) { CC_SHA256(p, (CC_LONG)n, out); }
+#endif
 
 /* The style in memory, recognised by its PALX (style+0x28): again
  * whenever `force` (a style's registrations starting) or the pages move. */
@@ -265,9 +281,13 @@ static void identify_style(int force) {
          * before this size, and reading past them would fault. */
         uint32_t n = g_styles[i].bytes;
         uint8_t got[32], *copy = (uint64_t)sprg + n <= UINT64_C(0x100000000) ? malloc(n) : NULL;
+#ifdef __ANDROID__
+        int ok = copy && android_vm_read(hle_ptr(sprg), copy, n);
+#else
         mach_vm_size_t read = 0;
         int ok = copy && mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(uintptr_t)hle_ptr(sprg), n,
                                                 (mach_vm_address_t)(uintptr_t)copy, &read) == KERN_SUCCESS && read == n;
+#endif
         if (ok) sha256(copy, n, got);
         free(copy);
         if (ok && !memcmp(got, g_styles[i].sha, 32)) { now = i; break; }
