@@ -84,16 +84,23 @@ tablet_test() {
     return 2
 }
 
-# device_lock_held: 0 when env.sh's device lock is held by a live recomp-new-worl process (a device
-# sequence around this call), else 1 with a line on stderr. The input and screenshot scripts check it
+# device_lock_held: 0 when env.sh's device lock is held by this process or one of its ancestors (the
+# device sequence that runs this script), else 1 with a line on stderr. A live lock of another
+# process, even another of this repo's, does not count. The input and screenshot scripts check it
 # instead of taking the lock themselves, which would wait on their own caller's lock.
 device_lock_held() {
-    local owner pid
+    local owner pid p=$$ i
     owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null || true)
     pid=${owner##* pid }
-    if [[ $owner == "recomp-new-worl "* && $pid == <-> ]] && kill -0 $pid 2>/dev/null; then
-        return 0
+    if [[ $owner == "recomp-new-worl "* && $pid == <-> ]]; then
+        # Up the parent chain from this shell; ps answers nothing once the chain has ended.
+        for (( i = 0; i < 64; i++ )); do
+            [[ $p == $pid ]] && return 0
+            (( p > 1 )) || break
+            p=$(ps -o ppid= -p $p 2>/dev/null | tr -d ' ')
+            [[ $p == <-> ]] || break
+        done
     fi
-    print -u2 -r -- "the device lock $GTA2_DEVICE_LOCK is not held by this repo's device sequence (owner: ${owner:-none}): take it with device_lock first"
+    print -u2 -r -- "the device lock $GTA2_DEVICE_LOCK is not held by this process or its callers (owner: ${owner:-none}): take it with device_lock first"
     return 1
 }

@@ -10,6 +10,9 @@
 # 4. Parity: every C file of the Mac gta2 target is in the Android build.
 # 5. The test pad's line parser (tests/android/android_pad_test.c), and
 #    env.sh's tablet_test: only a clean yes or no from the tablet counts.
+# 6. env.sh's device_lock_held: only a lock of this shell or an ancestor.
+# 7. The smoke test's judge, tools/android/smoke_check.py
+#    (tests/android/smoke_check_test.py).
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -78,4 +81,32 @@ tablet_case() {
     print "tablet_test: $n replies, only a clean yes or no taken"
 )
 
+# env.sh's device_lock_held, against a lock in the temporary folder: only a lock whose owner is this
+# shell or one of its ancestors counts; a live process off the chain, a dead pid or no owner does not.
+(
+    export GTA2_DEVICE_LOCK=$tmp/device.lock
+    mkdir "$GTA2_DEVICE_LOCK"
+    owner() { print -r -- "recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $1" > "$GTA2_DEVICE_LOCK/owner" }
+    child() { zsh -f -c 'source "$1" && device_lock_held' zsh "$REPO/tools/android/env.sh" 2>/dev/null }
+    fail() { print -r -- "device_lock_held: FAIL, $*" >&2; exit 1 }
+    owner $$
+    device_lock_held 2>/dev/null || fail "a lock of this shell was not taken as held"
+    child || fail "a lock of the caller's shell was not taken as held by its child"
+    zsh -f -c 'zsh -f -c "source \"\$1\" && device_lock_held" zsh "$1"' zsh "$REPO/tools/android/env.sh" 2>/dev/null \
+        || fail "a lock of the grandparent was not taken as held"
+    sleep 30 &
+    other=$!
+    owner $other
+    child && { kill $other; fail "a lock of a live process off the chain was taken as held" }
+    kill $other; wait $other 2>/dev/null || true
+    owner $other
+    child && fail "a lock of a dead pid was taken as held"
+    rm -f "$GTA2_DEVICE_LOCK/owner"
+    child && fail "a lock with no owner file was taken as held"
+    print "device_lock_held: 5 owners, only this shell and its ancestors taken"
+)
+
 (cd "$REPO" && python3 -I tools/android/check_sources.py)
+
+# The smoke test's judge (tools/android/smoke_check.py) against built evidence folders.
+python3 -I "$REPO/tests/android/smoke_check_test.py"

@@ -144,8 +144,19 @@ static void *poll_thread(void *arg) {
     char text[256], refused[256] = "";
     uint64_t last_seq = 0, until = 0;
     int have_seq = 0, held = 0;
+    /* A pad.txt already there at the first read is stale (a run that ended without stop.sh): its SEQ is
+     * taken as the last one applied, so it is never pressed, and the next line written is. */
+    int n = read_file(text, sizeof text);
+    if (n > 0 && n < (int)sizeof text - 1) {
+        gta2_pad_line p;
+        if (gta2_android_pad_parse(text, &p)) {
+            have_seq = 1;
+            last_seq = p.seq;
+            printf("[android] pad file: seq %llu was there at the start: not applied\n", (unsigned long long)p.seq);
+        }
+    }
     for (;;) {
-        int n = read_file(text, sizeof text);
+        n = read_file(text, sizeof text);
         if (n > 0) {
             gta2_pad_line p;
             if (n == (int)sizeof text - 1) {
