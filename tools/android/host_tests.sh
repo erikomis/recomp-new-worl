@@ -13,6 +13,11 @@
 # 6. env.sh's device_lock_held: only a lock of this shell or an ancestor.
 # 7. The smoke test's judge, tools/android/smoke_check.py
 #    (tests/android/smoke_check_test.py).
+# 8. Every shader of src/android/shaders/shaders.txt and
+#    tests/android/shaders/shaders.txt through the build's chain:
+#    glslangValidator, spirv-opt -O, spirv-val, tools/android/spv_embed.py.
+# 9. spv_embed.py: a known file's words read back from its header; a file
+#    that is not whole words, or not SPIR-V, refused.
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -141,3 +146,65 @@ echo "$@" >> "$FAKE_ADB_LOG"' > "$tmp/fakebin/adb"
 
 # The smoke test's judge (tools/android/smoke_check.py) against built evidence folders.
 python3 -I "$REPO/tests/android/smoke_check_test.py"
+
+# The shaders, through the chain cmake/Gta2Android.cmake's gta2_android_spirv runs on each line.
+(
+    setopt extendedglob
+    n=0
+    typeset -A seen
+    for list in "$REPO/src/android/shaders/shaders.txt" "$REPO/tests/android/shaders/shaders.txt"; do
+        [[ -f $list ]] || { print -r -- "shaders: FAIL, no $list" >&2; exit 1 }
+        while IFS= read -r line || [[ -n $line ]]; do
+            words=(${=${line%%\#*}})
+            (( $#words )) || continue
+            name=$words[1] stage=${words[2]:-} file=${words[3]:-}
+            if (( $#words < 3 )) || [[ $stage != (vert|frag|comp) || $name != [A-Za-z_][A-Za-z0-9_]# ]]; then
+                print -r -- "shaders: FAIL, $list: '$line' is not <name> <vert|frag|comp> <file> [-DNAME=VALUE ...]" >&2
+                exit 1
+            fi
+            for d in ${words[4,-1]}; do
+                [[ $d == -D[A-Za-z_][A-Za-z0-9_]#(=*|) ]] || { print -r -- "shaders: FAIL, $list: '$d' is not -DNAME=VALUE" >&2; exit 1 }
+            done
+            [[ -z ${seen[$name]:-} ]] || { print -r -- "shaders: FAIL, $name is listed twice" >&2; exit 1 }
+            seen[$name]=1
+            src=${list:h}/$file o=$tmp/spv-$name
+            glslangValidator --target-env vulkan1.3 -S $stage ${words[4,-1]} -o $o.spv "$src" > $o.txt 2>&1 \
+                && spirv-opt -O $o.spv -o $o.opt.spv >> $o.txt 2>&1 \
+                && spirv-val --target-env vulkan1.3 $o.opt.spv >> $o.txt 2>&1 \
+                && python3 -I "$REPO/tools/android/spv_embed.py" $o.opt.spv $name $o.spv.h >> $o.txt 2>&1 \
+                || { cat $o.txt >&2; print -r -- "shaders: FAIL, $name ($src)" >&2; exit 1 }
+            (( ++n ))
+        done < "$list"
+    done
+    print "shaders: $n compiled, optimised and valid"
+)
+
+# spv_embed.py: a known 20-byte SPIR-V-looking file comes back word for word from its header, with its
+# size; a 6-byte file and a file with a wrong magic are refused (exit 1).
+(
+    fail() { print -r -- "spv_embed: FAIL, $*" >&2; exit 1 }
+    embed() { python3 -I "$REPO/tools/android/spv_embed.py" "$@" }
+    printf '\x03\x02\x23\x07\x00\x00\x01\x00\x0b\x00\x08\x00\x2a\x00\x00\x00\xef\xbe\xad\xde' > $tmp/e20.spv
+    embed $tmp/e20.spv known $tmp/known.spv.h || fail "the 20-byte file was refused"
+    cat > $tmp/known.c <<'C'
+#include <stdio.h>
+#include "known.spv.h"
+int main(void) {
+    static const uint32_t want[] = { 0x07230203u, 0x00010000u, 0x0008000bu, 0x0000002au, 0xdeadbeefu };
+    if (sizeof gta2_spv_known != 20 || gta2_spv_known_size != 20) { printf("size %zu %d\n", sizeof gta2_spv_known, (int)gta2_spv_known_size); return 1; }
+    for (int i = 0; i < 5; i++) if (gta2_spv_known[i] != want[i]) { printf("word %d: %08x\n", i, gta2_spv_known[i]); return 1; }
+    return 0;
+}
+C
+    cc -std=c17 -Wall -Wextra -Werror -I $tmp $tmp/known.c -o $tmp/known || fail "the header does not compile"
+    $tmp/known || fail "the words read back differ"
+    printf '\x03\x02\x23\x07\x00\x00' > $tmp/e6.spv
+    rc=0; embed $tmp/e6.spv six $tmp/six.spv.h 2>/dev/null || rc=$?
+    (( rc == 1 )) || fail "a 6-byte file gave exit $rc, not 1"
+    [[ ! -e $tmp/six.spv.h ]] || fail "a 6-byte file left a header"
+    printf '\x07\x23\x02\x03\x00\x00\x01\x00' > $tmp/magic.spv
+    rc=0; embed $tmp/magic.spv magic $tmp/magic.spv.h 2>/dev/null || rc=$?
+    (( rc == 1 )) || fail "a wrong magic gave exit $rc, not 1"
+    [[ ! -e $tmp/magic.spv.h ]] || fail "a wrong magic left a header"
+    print "spv_embed: ok"
+)

@@ -17,6 +17,11 @@
 #     above it).
 # SDL2 is built from source as libSDL2.so, which SDLActivity loads by name;
 # SDL2_ttf (freetype vendored, no harfbuzz) is linked in statically.
+#
+# Stage 2 (Direct3D on Vulkan): the Vulkan helper src/android/vk (vkh), which
+# loads libvulkan.so with dlopen, so nothing links it; the shaders, GLSL 450,
+# made SPIR-V headers on the Mac (gta2_android_spirv); and the helper's
+# on-device self-test, gta2-vkh-selftest (tools/android/vk_selftest.sh).
 
 if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "GTA2 on Android builds for arm64-v8a only (ANDROID_ABI is '${ANDROID_ABI}')")
@@ -104,6 +109,76 @@ set(GTA2_ANDROID_HLE_SOURCES ${GTA2_HLE_SOURCES})
 list(REMOVE_ITEM GTA2_ANDROID_HLE_SOURCES "${HLE}/kernel32.c" "${HLE}/gdidc.c")
 list(APPEND GTA2_ANDROID_HLE_SOURCES "${GTA2_ANDROID_HLE_KERNEL32}" "${GTA2_ANDROID_HLE_GDIDC}")
 
+# --- the shaders: GLSL 450 to SPIR-V on the Mac, embedded as C headers; the tablet compiles none ---
+# The tools are Homebrew's (glslang, spirv-tools), host programs outside the NDK's sysroot.
+find_program(GTA2_GLSLANG glslangValidator PATHS /opt/homebrew/bin NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+find_program(GTA2_SPIRV_OPT spirv-opt PATHS /opt/homebrew/bin NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+find_program(GTA2_SPIRV_VAL spirv-val PATHS /opt/homebrew/bin NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+find_program(GTA2_PYTHON3 python3 NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+set(GTA2_ANDROID_SPV_DIR "${CMAKE_BINARY_DIR}/gta2-android-spv")
+# gta2_android_spirv(listfile outdir outvar): one custom command per line of a shaders.txt
+# (src/android/shaders/shaders.txt has the format): <name> <vert|frag|comp> <file> [-DNAME=VALUE ...],
+# <file> relative to the list's folder. Each runs glslangValidator --target-env vulkan1.3, spirv-opt -O,
+# spirv-val --target-env vulkan1.3 and tools/android/spv_embed.py into <outdir>/<name>.spv.h; outvar
+# gets the headers, for a target's sources. A malformed line stops the configure, by line.
+function(gta2_android_spirv listfile outdir outvar)
+    get_filename_component(dir "${listfile}" DIRECTORY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${listfile}")
+    file(MAKE_DIRECTORY "${outdir}")
+    file(STRINGS "${listfile}" lines)
+    set(headers)
+    set(embed "${CMAKE_SOURCE_DIR}/tools/android/spv_embed.py")
+    foreach(line IN LISTS lines)
+        string(REGEX REPLACE "#.*" "" line "${line}")
+        string(STRIP "${line}" line)
+        if(line STREQUAL "")
+            continue()
+        endif()
+        separate_arguments(words UNIX_COMMAND "${line}")
+        list(LENGTH words n)
+        if(n LESS 3)
+            message(FATAL_ERROR "${listfile}: '${line}' is not <name> <vert|frag|comp> <file> [-DNAME=VALUE ...]")
+        endif()
+        list(GET words 0 name)
+        list(GET words 1 stage)
+        list(GET words 2 file)
+        set(defines)
+        if(n GREATER 3)
+            list(SUBLIST words 3 -1 defines)
+        endif()
+        if(NOT name MATCHES "^[A-Za-z_][A-Za-z0-9_]*$" OR NOT stage MATCHES "^(vert|frag|comp)$")
+            message(FATAL_ERROR "${listfile}: '${line}' is not <name> <vert|frag|comp> <file> [-DNAME=VALUE ...]")
+        endif()
+        foreach(d IN LISTS defines)
+            if(NOT d MATCHES "^-D[A-Za-z_][A-Za-z0-9_]*(=.*)?$")
+                message(FATAL_ERROR "${listfile}: '${d}' in '${line}' is not -DNAME=VALUE")
+            endif()
+        endforeach()
+        set(src "${dir}/${file}")
+        if(NOT EXISTS "${src}")
+            message(FATAL_ERROR "${listfile}: ${name}'s ${src} does not exist")
+        endif()
+        set(o "${outdir}/${name}")
+        add_custom_command(OUTPUT "${o}.spv.h"
+            COMMAND "${GTA2_GLSLANG}" --target-env vulkan1.3 -S ${stage} ${defines} -o "${o}.spv" "${src}"
+            COMMAND "${GTA2_SPIRV_OPT}" -O "${o}.spv" -o "${o}.opt.spv"
+            COMMAND "${GTA2_SPIRV_VAL}" --target-env vulkan1.3 "${o}.opt.spv"
+            COMMAND "${GTA2_PYTHON3}" -I "${embed}" "${o}.opt.spv" ${name} "${o}.spv.h"
+            DEPENDS "${src}" "${listfile}" "${embed}"
+            COMMENT "SPIR-V ${name} (${file})"
+            VERBATIM)
+        list(APPEND headers "${o}.spv.h")
+    endforeach()
+    set(${outvar} ${headers} PARENT_SCOPE)
+endfunction()
+gta2_android_spirv("${CMAKE_SOURCE_DIR}/src/android/shaders/shaders.txt" "${GTA2_ANDROID_SPV_DIR}" GTA2_ANDROID_SPV)
+gta2_android_spirv("${CMAKE_SOURCE_DIR}/tests/android/shaders/shaders.txt" "${GTA2_ANDROID_SPV_DIR}" GTA2_VKH_SELFTEST_SPV)
+
+# The Vulkan helper, compiled with every warning (its sources only).
+set(GTA2_ANDROID_VKH_SOURCES src/android/vk/vkh_loader.c src/android/vk/vkh.c)
+set_source_files_properties(${GTA2_ANDROID_VKH_SOURCES} tests/android/vkh_selftest.c PROPERTIES
+    COMPILE_OPTIONS "-Wall;-Wextra")
+
 # --- the lift: the same folders, globs and filters as the Mac ---
 file(GLOB DMAVIDEO_RECOMP_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/recomp/gen_dmavideo/*.c")
 file(GLOB D3DDLL_RECOMP_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/recomp/gen_d3ddll/*.c")
@@ -169,6 +244,8 @@ add_library(gta2_android SHARED
     src/android/gta2_android_log.c
     src/android/gta2_android_bink.c
     src/android/gta2_android_pad.c
+    ${GTA2_ANDROID_VKH_SOURCES}
+    ${GTA2_ANDROID_SPV}
     ${GTA2_ANDROID_HLE_SOURCES}
     ${GTA2_RECOMP_SOURCES}
     ${DMAVIDEO_RECOMP_SOURCES}
@@ -178,7 +255,8 @@ set_target_properties(gta2_android PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # libSDL2.so beside libmain.so, where tools/android/build.sh and the APK packer take both.
 set_target_properties(SDL2 PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-target_include_directories(gta2_android PRIVATE src/android src/macos src/remaster ${HLE} "${_gta2_ttf_include}")
+target_include_directories(gta2_android PRIVATE src/android src/android/vk src/macos src/remaster ${HLE}
+    "${_gta2_ttf_include}" "${GTA2_ANDROID_SPV_DIR}")
 target_compile_definitions(gta2_android PRIVATE RECOMP_RETADDR=0u RECOMP_LOCAL_REGS RECOMP_TRACE)
 if(GTA2_ANDROID_MEM_BASE)
     target_compile_definitions(gta2_android PRIVATE RECOMP_MEM_BASE=${GTA2_ANDROID_MEM_BASE})
@@ -194,3 +272,12 @@ set_source_files_properties(src/macos/gta2_main.c PROPERTIES
     COMPILE_DEFINITIONS "main=gta2_host_main;SDL_MAIN_HANDLED")
 target_link_libraries(gta2_android PRIVATE SDL2::SDL2 SDL2_ttf log android m dl)
 target_link_options(gta2_android PRIVATE "-Wl,--no-undefined" "-Wl,-z,max-page-size=16384")
+
+# --- the Vulkan helper's self-test: a plain executable, run from /data/local/tmp by tools/android/vk_selftest.sh ---
+add_executable(gta2_vkh_selftest ${GTA2_ANDROID_VKH_SOURCES} tests/android/vkh_selftest.c ${GTA2_VKH_SELFTEST_SPV})
+set_target_properties(gta2_vkh_selftest PROPERTIES
+    OUTPUT_NAME gta2-vkh-selftest
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+target_include_directories(gta2_vkh_selftest PRIVATE src/android/vk "${GTA2_ANDROID_SPV_DIR}")
+target_link_libraries(gta2_vkh_selftest PRIVATE dl log m)
+target_link_options(gta2_vkh_selftest PRIVATE "-Wl,-z,max-page-size=16384")

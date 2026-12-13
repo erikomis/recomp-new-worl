@@ -1,0 +1,10 @@
+# GTA2 on Android (docs/android.md): the game's shaders, GLSL 450, built on the Mac.
+# One shader per line:
+#   <name> <stage vert|frag|comp> <file> [-DNAME=VALUE ...]
+# <file> is relative to this folder; '#' starts a comment. cmake/Gta2Android.cmake's
+# gta2_android_spirv runs each line through
+#   glslangValidator --target-env vulkan1.3 -S <stage> [-D...]  ->  spirv-opt -O
+#   ->  spirv-val --target-env vulkan1.3  ->  tools/android/spv_embed.py
+# into build-android/gta2-android-spv/<name>.spv.h, which defines
+# gta2_spv_<name>[] and gta2_spv_<name>_size (bytes). Names are unique across this list
+# and tests/android/shaders/shaders.txt. Local arrays stay at 4 elements or fewer.

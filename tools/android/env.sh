@@ -116,3 +116,68 @@ device_lock_held() {
     print -u2 -r -- "the device lock $GTA2_DEVICE_LOCK is not held by this process or its callers (owner: ${owner:-none}): take it with device_lock first"
     return 1
 }
+
+# tablet_preflight: may the tablet be used now? Every device script calls it, holding device_lock.
+# Returns 0 when it may: the tablet answers (get-state is "device"); it is asleep or dozing, or shows
+# this app or the launcher (another app in front of an awake tablet is its owner using it: waited for,
+# up to 9 minutes, checked every 30 s, never closed); then KEYCODE_WAKEUP, and a keyguard dismissed
+# (wm dismiss-keyguard, then KEYCODE_MENU, which dismisses one with no PIN on this tablet). Otherwise
+# it prints one of the smoke's exit-2 lines on stdout and returns 2:
+#   SMOKE FAIL: device unavailable (...)
+#   SMOKE FAIL: tablet in use (another app in front for 9 minutes, left alone)
+#   SMOKE FAIL: device locked (unlock the tablet)
+# Its progress goes to stderr, one "HH:MM:SS ..." line per step.
+#   line=$(tablet_preflight) || { print -r -- "$line"; exit 2 }
+_pf_say() { print -u2 -r -- "$(date +%H:%M:%S) $*" }
+_pf_keyguard() { $ADB shell dumpsys window </dev/null | grep -o 'isKeyguardShowing=[a-z]*' | head -1 | cut -d= -f2 }
+tablet_preflight() {
+    local state home wake top kg waited
+    state=$($ADB get-state </dev/null 2>&1 | tr -d '\r')
+    if [[ $state != device ]]; then
+        print -r -- "SMOKE FAIL: device unavailable (get-state of $GTA2_ANDROID_SERIAL: ${state:-nothing})"
+        return 2
+    fi
+    home=$($ADB shell cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN \
+        </dev/null 2>/dev/null | tr -d '\r' | tail -1)
+    home=${home%%/*}
+    for (( waited = 0; ; waited += 30 )); do
+        wake=$($ADB shell dumpsys power </dev/null | grep -o 'mWakefulness=[A-Za-z]*' | head -1 | cut -d= -f2)
+        top=$($ADB shell dumpsys activity activities </dev/null | grep -m1 -E 'topResumedActivity|ResumedActivity' \
+            | grep -oE '[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+' | head -1)
+        _pf_say "tablet: ${wake:-unknown}, in front: ${top:-nothing}"
+        if [[ -z $wake ]]; then
+            print -r -- "SMOKE FAIL: device unavailable (dumpsys power gave no wakefulness)"
+            return 2
+        fi
+        if [[ $wake != Awake || -z $top || ${top%%/*} == $PKG || ( -n $home && ${top%%/*} == $home ) ]]; then
+            break
+        fi
+        if (( waited >= 540 )); then
+            print -r -- "SMOKE FAIL: tablet in use (another app in front for 9 minutes, left alone)"
+            return 2
+        fi
+        (( waited == 0 )) && _pf_say "the owner is using the tablet (${top%%/*} in front): waiting, up to 9 minutes"
+        sleep 30
+    done
+    $ADB shell input keyevent KEYCODE_WAKEUP </dev/null
+    sleep 1
+    kg=$(_pf_keyguard)
+    _pf_say "keyguard showing after the wake-up: ${kg:-unknown}"
+    if [[ $kg == true ]]; then
+        $ADB shell wm dismiss-keyguard </dev/null
+        sleep 1
+        kg=$(_pf_keyguard)
+        _pf_say "keyguard showing after wm dismiss-keyguard: ${kg:-unknown}"
+    fi
+    if [[ $kg == true ]]; then
+        $ADB shell input keyevent KEYCODE_MENU </dev/null
+        sleep 1
+        kg=$(_pf_keyguard)
+        _pf_say "keyguard showing after KEYCODE_MENU: ${kg:-unknown}"
+    fi
+    if [[ $kg != false ]]; then
+        print -r -- "SMOKE FAIL: device locked (unlock the tablet)"
+        return 2
+    fi
+    return 0
+}

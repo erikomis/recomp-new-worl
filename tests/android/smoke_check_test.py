@@ -231,8 +231,10 @@ class SmokeCheckTest(unittest.TestCase):
             self.assertEqual(run("state", frontend_only, "quit")[0], 1)
 
     def test_locked_device_line(self):
-        text = SMOKE.read_text()
-        self.assertIn("'SMOKE FAIL: device locked (unlock the tablet)'", text)
+        # The preflight, and its exit-2 lines, moved to env.sh's tablet_preflight (stage 2), which smoke.sh calls.
+        self.assertIn("tablet_preflight", SMOKE.read_text())
+        text = (SMOKE.parent / "env.sh").read_text()
+        self.assertIn('"SMOKE FAIL: device locked (unlock the tablet)"', text)
 
 
 if __name__ == "__main__":

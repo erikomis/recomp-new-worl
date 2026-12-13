@@ -10,12 +10,13 @@
 # the app or its game files not on the tablet.
 #
 # 1. Preflight, holding env.sh's device_lock for the whole run (released by
-#    the exit trap). The tablet must be asleep or dozing, or show this app or
-#    the launcher; another app in front of an awake tablet is its owner using
-#    it: waited for up to 9 minutes, never closed. Then KEYCODE_WAKEUP and
-#    wm dismiss-keyguard (KEYCODE_MENU after it, which dismisses a keyguard
-#    without a PIN on this tablet); a keyguard still showing ends the smoke
-#    with the locked line below, exit 2, not a game FAIL.
+#    the exit trap): env.sh's tablet_preflight. The tablet must be asleep or
+#    dozing, or show this app or the launcher; another app in front of an
+#    awake tablet is its owner using it: waited for up to 9 minutes, never
+#    closed. Then KEYCODE_WAKEUP and wm dismiss-keyguard (KEYCODE_MENU after
+#    it, which dismisses a keyguard without a PIN on this tablet); a keyguard
+#    still showing ends the smoke with its locked line, exit 2, not a game
+#    FAIL. Then the app and its game files must be on the tablet.
 # 2. Start: an env file (state log, test pad, HLE_PRESENTTRACE=1), the old
 #    state log deleted, launch.sh (which goes HOME first). From here on the
 #    exit trap runs stop.sh, which deletes files/env.txt, files/pad.txt and
@@ -34,9 +35,6 @@ setopt pipefail
 zmodload zsh/datetime
 source "${0:A:h}/env.sh"
 TOOLS=${0:A:h}
-
-LOCKED='SMOKE FAIL: device locked (unlock the tablet)'
-IN_USE='SMOKE FAIL: tablet in use (another app in front for 9 minutes, left alone)'
 
 D=$REPO/work/android/smoke-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$D" || { print -u2 "smoke: cannot make $D"; exit 2 }
@@ -60,8 +58,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
 # --- 1. Preflight ---
-state=$($ADB get-state </dev/null 2>&1 | tr -d '\r')
-[[ $state == device ]] || cannot "SMOKE FAIL: device unavailable (get-state of $GTA2_ANDROID_SERIAL: ${state:-nothing})"
+pf=$(tablet_preflight 2> >(tee -a "$D/run.txt" >&2)) || cannot "$pf"
 [[ $($ADB shell pm path $PKG </dev/null 2>&1) == *package:* ]] \
     || cannot "SMOKE FAIL: not set up ($PKG is not installed: tools/android/package_apk.sh)"
 tablet_test -f files/gta2/game/gta2.exe
@@ -70,42 +67,6 @@ case $? in
 1) cannot "SMOKE FAIL: not set up (no files/gta2/game/gta2.exe on the tablet: tools/android/push_data.sh)" ;;
 *) cannot "SMOKE FAIL: device unavailable (cannot tell whether files/gta2/game/gta2.exe is on the tablet)" ;;
 esac
-
-home=$($ADB shell cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN \
-    </dev/null 2>/dev/null | tr -d '\r' | tail -1)
-home=${home%%/*}
-for (( waited = 0; ; waited += 30 )); do
-    wake=$($ADB shell dumpsys power </dev/null | grep -o 'mWakefulness=[A-Za-z]*' | head -1 | cut -d= -f2)
-    top=$($ADB shell dumpsys activity activities </dev/null | grep -m1 -E 'topResumedActivity|ResumedActivity' \
-        | grep -oE '[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+' | head -1)
-    say "tablet: ${wake:-unknown}, in front: ${top:-nothing}"
-    [[ -n $wake ]] || cannot "SMOKE FAIL: device unavailable (dumpsys power gave no wakefulness)"
-    if [[ $wake != Awake || -z $top || ${top%%/*} == $PKG || ( -n $home && ${top%%/*} == $home ) ]]; then
-        break
-    fi
-    (( waited < 540 )) || cannot "$IN_USE"
-    (( waited == 0 )) && say "the owner is using the tablet (${top%%/*} in front): waiting, up to 9 minutes"
-    sleep 30
-done
-
-$ADB shell input keyevent KEYCODE_WAKEUP </dev/null
-sleep 1
-keyguard() { $ADB shell dumpsys window </dev/null | grep -o 'isKeyguardShowing=[a-z]*' | head -1 | cut -d= -f2 }
-kg=$(keyguard)
-say "keyguard showing after the wake-up: ${kg:-unknown}"
-if [[ $kg == true ]]; then
-    $ADB shell wm dismiss-keyguard </dev/null
-    sleep 1
-    kg=$(keyguard)
-    say "keyguard showing after wm dismiss-keyguard: ${kg:-unknown}"
-fi
-if [[ $kg == true ]]; then
-    $ADB shell input keyevent KEYCODE_MENU </dev/null
-    sleep 1
-    kg=$(keyguard)
-    say "keyguard showing after KEYCODE_MENU: ${kg:-unknown}"
-fi
-[[ $kg == false ]] || cannot "$LOCKED"
 
 # --- 2. Start ---
 print -l 'GTA2_STATE_LOG=@FILES@/gta2/state.jsonl' 'GTA2_PAD_FILE=@FILES@/pad.txt' 'HLE_PRESENTTRACE=1' > "$D/env.txt"
