@@ -21,7 +21,9 @@
 #                                        polled every 2 s (the driving window's frame rate)
 #   result.txt                           the lines below, the last one also on stdout
 # Exit 0 with "scenario <NAME> <mode>: <n> ticks, <k> shots". Exit 1 when no
-# tick was logged, the renderer is not the mode's, the intro press missed its
+# tick was logged, the shots pulled are not one for each tick_shots entry
+# (parity_check.py checks which ticks, from env.txt's GTA2_TICK_SHOTS line),
+# the renderer is not the mode's, the intro press missed its
 # window, or the cleanup or the ini's restore failed. Exit 2 when the run could
 # not happen (session.sh's preflight cases: the device unavailable or locked,
 # the tablet in use, the lock held elsewhere, the app or its files missing).
@@ -298,6 +300,8 @@ EOF
 )
 nshots=$(ls "$D/presented" | grep -c '^tick')
 (( ticks > 0 )) || faults+=("no tick logged")
+want_shots=${#${(s:,:)tick_shots}}
+(( nshots == want_shots )) || faults+=("shots ($nshots pulled, $want_shots in tick_shots: $tick_shots)")
 {
     print -r -- "drive_lines: $drive_a $drive_b"
     (( ${#faults} )) && print -r -- "SCENARIO FAIL: ${(j:, :)faults}"

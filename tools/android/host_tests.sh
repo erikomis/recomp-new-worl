@@ -371,7 +371,8 @@ FAKE
 # res=1752x1095 fps=30 goes on, and the owner's comes back byte for byte however the run ends: (a) `cannot`
 # after the test ini went on (no shots folder), exit 2; (b) a TERM to the script during its launch, exit
 # 130, the app stopped; (c) the whole normal path with a launch that starts no process, exit 1 naming the
-# launch, the renderer and the missing ticks. Each time the lock is given back.
+# launch, the renderer, the missing ticks and the shots (none of the 5 in tick_shots). Each time the lock
+# is given back.
 (
     fake_adb_bin "$tmp/sc"
     mkdir -p "$tmp/sc/dev/gta2/game"
@@ -410,7 +411,7 @@ FAKE
     rc=0; out=$(FAKE_NOPROC=1 zsh $SCEN 2>/dev/null) || rc=$?
     (( rc == 1 )) && [[ $out == "scenario replay-walk vulkan: 0 ticks, 0 shots" ]] || fail "(c) exit $rc, '$out'"
     back c
-    grep -q '^SCENARIO FAIL: launch, renderer FAIL (.*), no tick logged$' "$tmp/sc/out/result.txt" || fail "(c) result.txt: $(<$tmp/sc/out/result.txt)"
+    grep -q '^SCENARIO FAIL: launch, renderer FAIL (.*), no tick logged, shots (0 pulled, 5 in tick_shots: 30,100,160,230,280)$' "$tmp/sc/out/result.txt" || fail "(c) result.txt: $(<$tmp/sc/out/result.txt)"
     grep -qx 'GTA_KEYS=15:enter,20:enter' "$tmp/sc/out/env.txt" && grep -qx 'GTA2_TICK_SHOTS=30,100,160,230,280' "$tmp/sc/out/env.txt" \
         && ! grep -q 'GTA2_SOFTWARE_D3D' "$tmp/sc/out/env.txt" || fail "(c) env.txt: $(<$tmp/sc/out/env.txt)"
     print "scenario.sh: the owner's ini back byte for byte after cannot, TERM and a failed run; the lock given back"

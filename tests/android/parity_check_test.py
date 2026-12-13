@@ -154,6 +154,48 @@ class ParityCheck(unittest.TestCase):
         self.assertEqual(code, 1, lines)
         self.assertIn("no shots", lines[-1])
 
+    def test_expected_shots(self):
+        # A listed tick with no shot on either side (a short GTA2_TICK_SHOTS, a cut run): FAIL naming it,
+        # from the flag, from the sessions' env.txt (scenario.sh) and from result.json (the Mac's audit).
+        a, b = make_session(self.root, "a"), make_session(self.root, "b")
+        code, lines = run(a, b, "--expect-shots", "30,35,40")
+        self.assertEqual(code, 1, lines)
+        self.assertIn("parity: expected shots 30,35,40 (from --expect-shots)", lines)
+        self.assertIn("parity: tick00035 expected, missing in A and B", lines)
+        self.assertTrue(lines[-1].startswith("PARITY FAIL: ") and "tick00035" in lines[-1], lines[-1])
+        code, lines = run(a, b, "--expect-shots", "30,40")
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(lines[-1], "PARITY PASS")
+        (a / "env.txt").write_text("GTA2_STATE_LOG=x\nGTA2_TICK_SHOTS=30,35,40\n")
+        (b / "result.json").write_text('{"tick_shots": "30,35,40"}')
+        code, lines = run(a, b)
+        self.assertEqual(code, 1, lines)
+        self.assertIn("parity: expected shots 30,35,40 (from a/env.txt and b/result.json)", lines)
+        self.assertIn("tick00035 (expected, missing in A and B)", lines[-1])
+        # A shot taken a tick late (the first flip after the listed tick) still counts for it.
+        c = make_session(self.root, "c", shots={30: base_pixels(), 36: base_pixels(), 40: base_pixels()})
+        d = make_session(self.root, "d", shots={30: base_pixels(), 36: base_pixels(), 40: base_pixels()})
+        code, lines = run(c, d, "--expect-shots", "30,35,40")
+        self.assertEqual(code, 0, lines)
+        # Two sessions declaring different lists: FAIL.
+        (b / "result.json").write_text('{"tick_shots": "30,40"}')
+        code, lines = run(a, b)
+        self.assertEqual(code, 1, lines)
+        self.assertIn("expected shots differ", lines[-1])
+
+    def test_coverage(self):
+        a, b = make_session(self.root, "a"), make_session(self.root, "b")
+        code, lines = run(a, b)
+        self.assertEqual(code, 0, lines)
+        self.assertIn("parity: coverage: common ticks 1..40; A logged to tick 40, B to tick 40; last shot tick 40", lines)
+        # B's log cut at tick 35, before the shot at 40: FAIL, though every common tick agrees.
+        c = make_session(self.root, "c", ticks=TICKS[:35])
+        code, lines = run(a, c)
+        self.assertEqual(code, 1, lines)
+        self.assertIn("parity: ticks 35 common, 0 differ", lines)
+        self.assertIn("parity: coverage: common ticks 1..35; A logged to tick 40, B to tick 35; last shot tick 40", lines)
+        self.assertIn("the common range ends at tick 35, before the last shot at tick 40", lines[-1])
+
     def test_png(self):
         rows = [bytearray((40 + 9 * x + 17 * y + c) % 200 for x in range(8) for c in range(3)) for y in range(8)]
         other = [bytearray(r) for r in rows]
