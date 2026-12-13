@@ -237,5 +237,128 @@ class SmokeCheckTest(unittest.TestCase):
         self.assertIn('"SMOKE FAIL: device locked (unlock the tablet)"', text)
 
 
+MOVIE_LOG = [
+    "[android] GTA2 stage 1, files at /data/data/io.github.gta2recomp/files",
+    "[android] Bink movies: win32hle's bink.c on ffmpeg 9.1 (LGPL 2.1+), GTA2's Bink 1.x layout",
+    "[android] audio: SDL's AAudio driver (two devices play at once during a movie)",
+    "MIXER: SDL audio 22050 Hz 16-bit stereo, 512-frame buffers",
+    "[dsound] AAudio, 44100 Hz",
+    "[bink] 640x480, 1661 frames at 1873/125 fps, with sound",
+    "[bink] sound: 44100 Hz, 2 channels, the first second pushed to the mixer, peak 21562 of 32767",
+]
+
+
+def page_state(page, t):
+    e = state(1, t=t)
+    e["frontend_page"] = page
+    return e
+
+
+# The intro on page 8 for 111 s, then the menu on page 0.
+MOVIE_STATES = [{"kind": "metadata", "schema": 1}] + [page_state(8, 45000000 + 1000 * i) for i in range(111)] + [
+    page_state(0, 45000000 + 111000 + 1000 * i) for i in range(5)]
+
+
+def player(piid, uid=UID):
+    return ("  AudioPlaybackConfiguration piid:%d deviceIds:[2] u/pid:%d/%d state:started attr:AudioAttributes:"
+            " usage=USAGE_MEDIA\n" % (piid, uid, PID))
+
+
+def noisy(width, height, seed):
+    """A busy RGBA picture that differs from another seed's at nearly every sample."""
+    return [bytes(v for x in range(width) for v in (((x * 31 + y * 17) * seed) & 255, ((x * 13 + y * 29) * seed + 90) & 255,
+                                                   ((x * 7 + y * 3) * seed + 40) & 255, 255)) for y in range(height)]
+
+
+def movie_fixture(folder, log=None, states=None, intro=None, menu=None, shots=None, logcat=None):
+    folder = Path(folder)
+    (folder / "gta2.log").write_text("\n".join(MOVIE_LOG if log is None else log) + "\n")
+    (folder / "state.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (MOVIE_STATES if states is None else states)))
+    (folder / "logcat.txt").write_text(logcat if logcat is not None else "12-13 10:00:00.000  %d  %d I SDL     : x\n" % (PID, PID))
+    (folder / "uid.txt").write_text("package:io.github.gta2recomp uid:%d\n" % UID)
+    idle = "  AudioPlaybackConfiguration piid:63 deviceIds:[2] u/pid:1000/2513 state:idle attr:AudioAttributes:\n"
+    (folder / "audio-intro.txt").write_text(idle + player(71) + player(72) if intro is None else intro)
+    (folder / "audio-menu.txt").write_text(idle + player(73) if menu is None else menu)
+    shots = shots or {}
+    write_png(folder / "movie-20.png", shots.get("movie-20") or noisy(96, 72, 3))
+    write_png(folder / "movie-60.png", shots.get("movie-60") or noisy(96, 72, 5))
+    return folder
+
+
+class MovieCheckTest(unittest.TestCase):
+    def movie(self, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            return run("movie", movie_fixture(tmp, **kw))
+
+    def assert_fails(self, name, **kw):
+        code, lines, err = self.movie(**kw)
+        self.assertEqual(code, 1, "\n".join(lines) + err)
+        self.assertEqual(lines[-1], "MOVIE FAIL: " + name, lines)
+        self.assertTrue(any(line.startswith("check %s: FAIL (" % name) for line in lines), lines)
+        return lines
+
+    def test_state_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "s.jsonl"
+            f.write_text("".join(json.dumps(e) + "\n" for e in MOVIE_STATES[:3]))
+            self.assertEqual(run("state", f, "page=8")[0], 0)
+            self.assertEqual(run("state", f, "page=0")[0], 1)
+            f.write_text("".join(json.dumps(e) + "\n" for e in MOVIE_STATES))
+            self.assertEqual(run("state", f, "page=0")[0], 0)
+            self.assertEqual(run("state", f, "page=x")[0], 2)
+            # In game, a stale frontend_page of 0 is not the menu.
+            ingame = state(0, 1, [1, 2, 3], 0, 0, 5000)
+            ingame["frontend_page"] = 0
+            f.write_text(json.dumps(ingame) + "\n")
+            self.assertEqual(run("state", f, "page=0")[0], 1)
+
+    def test_movie_pass(self):
+        code, lines, err = self.movie()
+        self.assertEqual(code, 0, "\n".join(lines) + err)
+        names = ["decoder", "aaudio", "sound", "picture", "self_end", "music_after", "no_crash"]
+        self.assertEqual(lines, ["check %s: ok" % n for n in names] + ["MOVIE PASS"])
+
+    def test_movie_never_ends(self):
+        lines = self.assert_fails("self_end", states=[e for e in MOVIE_STATES if e.get("frontend_page") != 0])
+        self.assertTrue(any("did not end by itself" in line for line in lines), lines)
+
+    def test_movie_ends_at_once(self):
+        # A press ending the intro after 20 s is not the movie running its length.
+        early = [{"kind": "metadata", "schema": 1}] + [page_state(8, 1000 * i) for i in range(20)] + [page_state(0, 20000)]
+        self.assert_fails("self_end", states=early)
+
+    def test_movie_pad_press(self):
+        self.assert_fails("self_end", log=MOVIE_LOG + ["[android] pad file: seq 17 buttons 0001 stick 0 0 for 250 ms"])
+
+    def test_movie_black(self):
+        lines = self.assert_fails("picture", shots={"movie-20": uniform(96, 72)})
+        self.assertTrue(any("movie-20.png" in line for line in lines if line.startswith("check picture:")), lines)
+
+    def test_movie_frozen(self):
+        lines = self.assert_fails("picture", shots={"movie-20": noisy(96, 72, 3), "movie-60": noisy(96, 72, 3)})
+        self.assertTrue(any("frozen" in line for line in lines), lines)
+
+    def test_movie_silent(self):
+        self.assert_fails("sound", log=[l.replace("peak 21562", "peak 0") for l in MOVIE_LOG])
+
+    def test_movie_one_player(self):
+        self.assert_fails("sound", intro="  AudioPlaybackConfiguration piid:63 u/pid:1000/2513 state:idle\n" + player(71))
+
+    def test_movie_other_uid_player(self):
+        self.assert_fails("sound", intro=player(71) + player(72, uid=UID + 1))
+
+    def test_movie_opensl(self):
+        self.assert_fails("aaudio", log=[l.replace("[dsound] AAudio, 44100 Hz", "[dsound] openslES, 44100 Hz") for l in MOVIE_LOG])
+
+    def test_movie_no_decoder(self):
+        self.assert_fails("decoder", log=MOVIE_LOG + ["[bink] no movie decoder: this build has no ffmpeg"])
+
+    def test_movie_no_music(self):
+        self.assert_fails("music_after", menu="  AudioPlaybackConfiguration piid:63 u/pid:1000/2513 state:started\n")
+
+    def test_movie_crash(self):
+        self.assert_fails("no_crash", logcat="12-13 10:00:00.000  1  1 F libc    : Fatal signal 11 (SIGSEGV)\n")
+
+
 if __name__ == "__main__":
     unittest.main()

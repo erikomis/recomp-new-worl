@@ -146,6 +146,80 @@ echo "$@" >> "$FAKE_ADB_LOG"' > "$tmp/fakebin/adb"
     print "launch.sh without the lock: exit 2, no device call"
 )
 
+# A fake adb on PATH for the next two blocks: it keeps the tablet's files/ in $FAKE_DEV, answers what
+# tablet_preflight and launch.sh ask from FAKE_* variables, and logs every call.
+fake_adb_bin() {
+    mkdir -p "$1/bin" "$1/dev"
+    cat > "$1/bin/adb" <<'FAKE'
+#!/bin/sh
+shift 2   # -s SERIAL
+echo "$@" >> "$FAKE_DEV/../calls.log"
+last=$(printf '%s' "$*" | grep -o 'files/[a-z.]*$' | sed 's|files/||')
+case "$1 $2" in
+"get-state ") echo device ;;
+"exec-in run-as") cat > "$FAKE_DEV/$last" ;;
+"exec-out run-as") cat "$FAKE_DEV/$last" ;;
+"logcat -d") echo "01-01 00:00:00.000 I/ActivityManager(1): Start proc 4242:io.github.gta2recomp/u0a1 for activity" ;;
+esac
+case "$*" in
+"shell run-as io.github.gta2recomp rm -f"*) for f in ${*#*rm -f }; do rm -f "$FAKE_DEV/${f#files/}"; done ;;
+"shell date"*) echo "01-01 00:00:00.000" ;;
+"shell am start"*) echo "Starting: Intent" ;;
+"shell dumpsys power") echo "  mWakefulness=$FAKE_WAKE" ;;
+"shell dumpsys activity activities") [ -n "$FAKE_TOP" ] && echo "  topResumedActivity=ActivityRecord{1 u0 $FAKE_TOP t1}" ;;
+"shell dumpsys window") [ -n "$FAKE_KG" ] && echo "  isKeyguardShowing=$FAKE_KG" ;;
+"shell cmd package resolve-activity"*) echo "com.launcher/.Home" ;;
+esac
+exit 0
+FAKE
+    chmod +x "$1/bin/adb"
+}
+
+# tablet_preflight and tablet_wake fail closed (M23): an awake tablet whose front app cannot be read, and
+# a keyguard state that cannot be read, are "device unavailable", never "free"; a readable asleep tablet
+# with no keyguard passes.
+(
+    fake_adb_bin "$tmp/pf"
+    export FAKE_DEV=$tmp/pf/dev PATH=$tmp/pf/bin:$PATH
+    fail() { print -r -- "preflight: FAIL, $*" >&2; exit 1 }
+    pf() { zsh -f -c 'source "$1"; tablet_preflight 2>/dev/null' zsh "$REPO/tools/android/env.sh"; }
+    out=$(FAKE_WAKE=Awake FAKE_TOP= FAKE_KG=false pf) && fail "an awake tablet with no readable front app passed"
+    [[ $out == "SMOKE FAIL: device unavailable (the tablet is awake"* ]] || fail "awake, no front app: '$out'"
+    out=$(FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG= pf) && fail "an unreadable keyguard passed"
+    [[ $out == "SMOKE FAIL: device unavailable (dumpsys window gave no isKeyguardShowing"* ]] || fail "no keyguard answer: '$out'"
+    out=$(FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG=true pf) && fail "a keyguard that stays up passed"
+    [[ $out == "SMOKE FAIL: device locked (unlock the tablet)" ]] || fail "keyguard up: '$out'"
+    out=$(FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG=false pf) || fail "an asleep tablet with no keyguard: '$out'"
+    out=$(FAKE_WAKE=Awake FAKE_TOP=io.github.gta2recomp/.GTA2Activity FAKE_KG=false pf) || fail "our app in front: '$out'"
+    out=$(FAKE_WAKE= FAKE_TOP= FAKE_KG=false pf) && fail "no wakefulness passed"
+    print "preflight: unreadable front app or keyguard fail closed; asleep, our app in front and no keyguard pass"
+)
+
+# launch.sh ARGSFILE: files/args.txt on the tablet is ARGSFILE read back; without it a stale args.txt (and
+# env.txt) is deleted; ENVFILE alone leaves no args.txt.
+(
+    fake_adb_bin "$tmp/ln"
+    export FAKE_DEV=$tmp/ln/dev PATH=$tmp/ln/bin:$PATH GTA2_DEVICE_LOCK=$tmp/ln.lock
+    mkdir "$GTA2_DEVICE_LOCK"
+    print -r -- "recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
+    fail() { print -r -- "launch args: FAIL, $*" >&2; exit 1 }
+    print -l 'A=1' > "$tmp/ln.env"; print -l '--fps' '60' > "$tmp/ln.args"
+    launch() { zsh "$REPO/tools/android/launch.sh" "$@" > "$tmp/ln.out" 2>&1 || fail "launch.sh $* exited $?: $(<$tmp/ln.out)"; }
+    launch "$tmp/ln.env" "$tmp/ln.args"
+    cmp -s "$FAKE_DEV/args.txt" "$tmp/ln.args" || fail "args.txt is not the ARGSFILE"
+    cmp -s "$FAKE_DEV/env.txt" "$tmp/ln.env" || fail "env.txt is not the ENVFILE"
+    grep -q 'launched pid 4242' "$tmp/ln.out" || fail "no launched pid line"
+    launch "$tmp/ln.env"
+    [[ ! -e $FAKE_DEV/args.txt ]] || fail "a stale args.txt survived a launch with no ARGSFILE"
+    [[ -e $FAKE_DEV/env.txt ]] || fail "env.txt missing"
+    print x > "$FAKE_DEV/args.txt"
+    launch
+    [[ ! -e $FAKE_DEV/args.txt && ! -e $FAKE_DEV/env.txt ]] || fail "a launch with no files left env.txt or args.txt"
+    rc=0; zsh "$REPO/tools/android/launch.sh" "$tmp/ln.env" "$tmp/no-such" >/dev/null 2>&1 || rc=$?
+    (( rc == 1 )) || fail "a missing ARGSFILE gave exit $rc, not 1"
+    print "launch.sh ARGSFILE: pushed and read back, deleted when not given"
+)
+
 (cd "$REPO" && python3 -I tools/android/check_sources.py)
 
 # The smoke test's judge (tools/android/smoke_check.py) against built evidence folders.

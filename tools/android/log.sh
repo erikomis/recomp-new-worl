@@ -7,10 +7,10 @@ set -eu
 source "${0:A:h}/env.sh"
 
 if [[ ${1:-} == -f ]]; then
-    exec $ADB shell run-as $PKG tail -n +1 -F files/log/gta2-last.log
+    exec $ADB shell run-as $PKG tail -n +1 -F files/log/gta2-last.log </dev/null
 fi
-if ! $ADB shell run-as $PKG test -f files/log/gta2-last.log; then
+if ! $ADB shell run-as $PKG test -f files/log/gta2-last.log </dev/null; then
     print -u2 "log: no files/log/gta2-last.log on the tablet"
     exit 1
 fi
-$ADB exec-out run-as $PKG cat files/log/gta2-last.log
+$ADB exec-out run-as $PKG cat files/log/gta2-last.log </dev/null

@@ -8,8 +8,8 @@
 set -u
 source "${0:A:h}/env.sh"
 
-$ADB shell am force-stop $PKG || print -u2 "stop: force-stop of $PKG failed"
-if $ADB shell run-as $PKG rm -f files/env.txt files/pad.txt files/pad.tmp files/args.txt; then
+$ADB shell am force-stop $PKG </dev/null || print -u2 "stop: force-stop of $PKG failed"
+if $ADB shell run-as $PKG rm -f files/env.txt files/pad.txt files/pad.tmp files/args.txt </dev/null; then
     print "stopped $PKG; files/env.txt, files/pad.txt, files/pad.tmp and files/args.txt removed"
 else
     print -u2 "stop: files/env.txt, files/pad.txt, files/pad.tmp or files/args.txt not removed"

@@ -90,6 +90,6 @@ fi
 print "package: $APK ($(du -h "$APK" | cut -f1))"
 
 if [[ ${1:-} == --install ]]; then
-    $ADB install -r -g "$APK" || die "install on $GTA2_ANDROID_SERIAL failed"
+    $ADB install -r -g "$APK" </dev/null || die "install on $GTA2_ANDROID_SERIAL failed"
     print "package: installed $PKG on $GTA2_ANDROID_SERIAL"
 fi

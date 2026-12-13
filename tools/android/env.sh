@@ -149,7 +149,12 @@ tablet_preflight() {
             print -r -- "SMOKE FAIL: device unavailable (dumpsys power gave no wakefulness)"
             return 2
         fi
-        if [[ $wake != Awake || -z $top || ${top%%/*} == $PKG || ( -n $home && ${top%%/*} == $home ) ]]; then
+        # M23, fail closed: an awake tablet whose front app cannot be read is not known to be free.
+        if [[ $wake == Awake && -z $top ]]; then
+            print -r -- "SMOKE FAIL: device unavailable (the tablet is awake and dumpsys activity names no app in front)"
+            return 2
+        fi
+        if [[ $wake != Awake || ${top%%/*} == $PKG || ( -n $home && ${top%%/*} == $home ) ]]; then
             break
         fi
         if (( waited >= 540 )); then
@@ -159,6 +164,17 @@ tablet_preflight() {
         (( waited == 0 )) && _pf_say "the owner is using the tablet (${top%%/*} in front): waiting, up to 9 minutes"
         sleep 30
     done
+    tablet_wake
+}
+
+# tablet_wake: KEYCODE_WAKEUP, then a keyguard dismissed (wm dismiss-keyguard, then KEYCODE_MENU, which
+# dismisses one with no PIN on this tablet). Returns 0 once no keyguard shows. Else it prints the smoke's
+# exit-2 line on stdout and returns 2: "device locked" while one shows, "device unavailable" when what
+# dumpsys window says cannot be read (fail closed: an empty answer is never "no keyguard"). The wake and
+# keyguard steps of the preflight, and of session.sh's dismiss_keyguard (a test that wakes the tablet
+# mid-run).
+tablet_wake() {
+    local kg
     $ADB shell input keyevent KEYCODE_WAKEUP </dev/null
     sleep 1
     kg=$(_pf_keyguard)
@@ -174,6 +190,10 @@ tablet_preflight() {
         sleep 1
         kg=$(_pf_keyguard)
         _pf_say "keyguard showing after KEYCODE_MENU: ${kg:-unknown}"
+    fi
+    if [[ -z $kg ]]; then
+        print -r -- "SMOKE FAIL: device unavailable (dumpsys window gave no isKeyguardShowing: cannot tell if the tablet is locked)"
+        return 2
     fi
     if [[ $kg != false ]]; then
         print -r -- "SMOKE FAIL: device locked (unlock the tablet)"

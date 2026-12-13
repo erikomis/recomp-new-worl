@@ -9,6 +9,8 @@
 # locked, the tablet in use by its owner, the device lock held elsewhere, or
 # the app or its game files not on the tablet.
 #
+# The scaffolding (lock, traps, preflight, launch, pull, cleanup read-back) is tools/android/session.sh,
+# shared with stage1.sh.
 # 1. Preflight, holding env.sh's device_lock for the whole run (released by
 #    the exit trap): env.sh's tablet_preflight. The tablet must be asleep or
 #    dozing, or show this app or the launcher; another app in front of an
@@ -32,75 +34,22 @@
 #    still leaves its evidence.
 set -u
 setopt pipefail
-zmodload zsh/datetime
 source "${0:A:h}/env.sh"
-TOOLS=${0:A:h}
+source "${0:A:h}/session.sh"
 
-D=$REPO/work/android/smoke-$(date +%Y%m%d-%H%M%S)
-mkdir -p "$D" || { print -u2 "smoke: cannot make $D"; exit 2 }
-say() { print -r -- "$(date +%H:%M:%S) $*" | tee -a "$D/run.txt" >&2 }
-# The smoke could not run: the line is result.txt's last, and stdout's.
-cannot() { print -r -- "$1" > "$D/result.txt"; say "$1"; print -r -- "$1"; exit 2 }
-
-started=0 stopped=0 pid=
-stop_app() {
-    (( started && ! stopped )) || return 0
-    stopped=1
-    zsh "$TOOLS/stop.sh" >> "$D/run.txt" 2>&1 || say "stop.sh failed (see run.txt)"
-    $ADB shell run-as $PKG rm -f files/gta2/state.jsonl </dev/null >/dev/null 2>&1
-    say "files/ after the stop: $($ADB shell run-as $PKG ls files </dev/null 2>&1 | tr -s '\r\n' ' ')"
-}
-cleanup() { stop_app; device_unlock }
-
-say "smoke: evidence in $D"
-device_lock "android s0 smoke" || cannot "SMOKE FAIL: device busy (the device lock $GTA2_DEVICE_LOCK stayed held)"
-trap cleanup EXIT
-trap 'exit 130' INT TERM HUP
-
-# --- 1. Preflight ---
-pf=$(tablet_preflight 2> >(tee -a "$D/run.txt" >&2)) || cannot "$pf"
-[[ $($ADB shell pm path $PKG </dev/null 2>&1) == *package:* ]] \
-    || cannot "SMOKE FAIL: not set up ($PKG is not installed: tools/android/package_apk.sh)"
-tablet_test -f files/gta2/game/gta2.exe
-case $? in
-0) ;;
-1) cannot "SMOKE FAIL: not set up (no files/gta2/game/gta2.exe on the tablet: tools/android/push_data.sh)" ;;
-*) cannot "SMOKE FAIL: device unavailable (cannot tell whether files/gta2/game/gta2.exe is on the tablet)" ;;
-esac
+# --- 1. Preflight (session.sh: the lock, the traps, env.sh's tablet_preflight, the app and its files) ---
+session_open SMOKE smoke
 
 # --- 2. Start ---
 print -l 'GTA2_STATE_LOG=@FILES@/gta2/state.jsonl' 'GTA2_PAD_FILE=@FILES@/pad.txt' 'HLE_PRESENTTRACE=1' > "$D/env.txt"
-$ADB shell run-as $PKG rm -f files/gta2/state.jsonl </dev/null
-started=1
-out=$(zsh "$TOOLS/launch.sh" "$D/env.txt" 2>&1)
-print -r -- "$out" >> "$D/run.txt"
-[[ $out =~ 'launched pid ([0-9]+)' ]] && pid=$match[1]
-if [[ -n $pid ]]; then say "launch: pid $pid"; else say "launch: failed (see run.txt)"; fi
+session_launch "$D/env.txt"
 
-check() { python3 -I "$TOOLS/smoke_check.py" "$@" }
-pull_state() { $ADB exec-out run-as $PKG cat files/gta2/state.jsonl </dev/null > "$D/state.jsonl" 2>/dev/null || true }
-# wait_state SECS frontend|game|quit: the state log, pulled every 2 s, until an entry matches.
-wait_state() {
-    local i
-    for (( i = 0; i <= $1; i += 2 )); do
-        pull_state
-        check state "$D/state.jsonl" $2 && { say "state: $2 after ~${i} s"; return 0 }
-        sleep 2
-    done
-    say "state: no $2 in $1 s"
-    return 1
-}
-pad() { zsh "$TOOLS/pad.sh" "$@" 2>&1 | tee -a "$D/run.txt" >&2 }
-key() { zsh "$TOOLS/key.sh" "$@" 2>&1 | tee -a "$D/run.txt" >&2 }
-shot() { zsh "$TOOLS/shot.sh" "$D/$1" 2>&1 | tee -a "$D/run.txt" >&2 }
-# sleep_until T0 SECS: sleeps until SECS after $EPOCHREALTIME T0 (not at all when that is past).
-sleep_until() { local left=$(( $2 - (EPOCHREALTIME - $1) )); (( left > 0 )) && sleep $left; return 0 }
 log_lines() { $ADB shell run-as $PKG wc -l files/log/gta2-last.log </dev/null | tr -d '\r' | awk '{print $1}' }
 
 play() {
     [[ -n $pid ]] || return 1
     # --- 3. Frontend; the intro has no picture and waits for a press ---
-    wait_state 120 frontend || return 1
+    wait_state frontend 120 || return 1
     pad a 250 || return 1
     sleep 5
     shot frontend.png || return 1
@@ -146,27 +95,6 @@ play() {
 play || say "a step missed: straight to the pull and the verdict"
 
 # --- 7. Pull and judge ---
-pull_state
-# Still alive before our own stop: the pid from launch against pidof now.
-print -r -- "${pid} $($ADB shell pidof $PKG </dev/null 2>/dev/null | tr -d '\r' | awk '{print $1}')" > "$D/alive.txt"
-zsh "$TOOLS/log.sh" > "$D/gta2.log" 2>>"$D/run.txt" || say "log.sh failed"
-[[ -n $pid ]] && $ADB logcat -d --pid=$pid </dev/null > "$D/logcat.txt" 2>>"$D/run.txt"
-$ADB shell cmd package list packages -U $PKG </dev/null | tr -d '\r' > "$D/uid.txt"
+session_pull
 $ADB exec-out run-as $PKG cat files/gta2/gta2-android.ini </dev/null > "$D/ini.txt" 2>>"$D/run.txt"
-stop_app
-check verdict "$D" > "$D/result.txt"
-rc=$?
-# The cleanup must have worked: a test variable left on the tablet reaches the owner's next launch.
-if ! test_vars_gone 2>>"$D/run.txt"; then
-    print -r -- "check cleanup: FAIL (files/env.txt or files/pad.txt may still be on the tablet: run tools/android/stop.sh)" >> "$D/result.txt"
-    print -r -- "SMOKE FAIL: cleanup (test files may remain on the tablet)" >> "$D/result.txt"
-    rc=1
-fi
-if (( rc > 1 )); then
-    print -r -- "SMOKE FAIL: smoke_check.py verdict ended with exit $rc" >> "$D/result.txt"
-    rc=1
-fi
-cat "$D/result.txt" >> "$D/run.txt"
-grep -v '^SMOKE ' "$D/result.txt" >&2
-tail -1 "$D/result.txt"
-exit $rc
+session_finish verdict

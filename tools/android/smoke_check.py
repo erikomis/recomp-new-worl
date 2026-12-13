@@ -6,6 +6,18 @@
         frontend == 1, game means frontend == 0 and game_state == 1, quit means
         quit_prompt == 1; exit 1 otherwise (no such entry, or no file yet).
 
+    python3 -I tools/android/smoke_check.py state FILE page=N
+        exit 0 when an entry has frontend == 1 and frontend_page == N (page 8 is
+        the intro movie, page 0 the main menu); exit 1 otherwise.
+
+    python3 -I tools/android/smoke_check.py movie DIR
+        judges the evidence "stage1.sh movie" left in DIR: "check <name>: ok" or
+        "check <name>: FAIL (<why>)" per check (decoder, aaudio, sound, picture,
+        self_end, music_after, no_crash), then "MOVIE PASS" (exit 0) or
+        "MOVIE FAIL: <names>" (exit 1). DIR holds gta2.log, state.jsonl,
+        logcat.txt, uid.txt, movie-20.png, movie-60.png, audio-intro.txt and
+        audio-menu.txt (dumpsys audio during the movie and at the menu).
+
     python3 -I tools/android/smoke_check.py count FILE
         prints how many "state" entries the state log FILE holds (smoke.sh
         notes it at the start and end of the walk).
@@ -26,6 +38,7 @@ The walk check is tools/audit_gta2_macos.py's own movement check. Standard
 library only: the PNGs are read with zlib.
 """
 import configparser
+import functools
 import json
 from pathlib import Path
 import re
@@ -73,6 +86,17 @@ def is_game(e):
 
 def is_quit(e):
     return e.get("quit_prompt") == 1
+
+
+def state_test(what):
+    """The test of 'frontend', 'game', 'quit' or 'page=N'; None for anything else."""
+    if what in STATE_TESTS:
+        return STATE_TESTS[what]
+    m = re.fullmatch(r"page=(\d+)", what)
+    if m:
+        page = int(m.group(1))
+        return lambda e: is_frontend(e) and e.get("frontend_page") == page
+    return None
 
 
 STATE_TESTS = {"frontend": is_frontend, "game": is_game, "quit": is_quit}
@@ -163,19 +187,27 @@ def read_png(path):
     return width, height, rows
 
 
-def screen_sample(path):
-    """(distinct colours, brightness standard deviation) over a GRID x GRID sample of the PNG."""
+@functools.lru_cache(maxsize=8)
+def grid_rgb(path):
+    """The GRID x GRID sample of the PNG, row by row: a list of (r, g, b)."""
     width, height, rows = read_png(path)
     bpp = len(rows[0]) // width if height else 0
-    colours, lumas = set(), []
+    out = []   # a tuple at the end: the result is cached, so it must not be changed by a caller
     for j in range(GRID):
         row = rows[(2 * j + 1) * height // (2 * GRID)]
         for i in range(GRID):
             at = (2 * i + 1) * width // (2 * GRID) * bpp
             px = row[at:at + bpp]
-            rgb = (px[0], px[1], px[2]) if bpp >= 3 else (px[0],) * 3
-            colours.add(rgb)
-            lumas.append(0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2])
+            out.append((px[0], px[1], px[2]) if bpp >= 3 else (px[0],) * 3)
+    return tuple(out)
+
+
+def screen_sample(path):
+    """(distinct colours, brightness standard deviation) over a GRID x GRID sample of the PNG."""
+    colours, lumas = set(), []
+    for rgb in grid_rgb(path):
+        colours.add(rgb)
+        lumas.append(0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2])
     mean = sum(lumas) / len(lumas)
     spread = (sum((v - mean) ** 2 for v in lumas) / len(lumas)) ** 0.5
     return len(colours), spread
@@ -320,9 +352,131 @@ def verdict(folder):
     return out, 1 if failed else 0
 
 
+MOVIE_MS = (100000, 130000)   # the intro lasts 110.85 s: first page 0 minus first page 8, in the state log's ms
+MIN_DIFF = 0.05               # two movie shots must differ in this share of the grid's samples
+DIFF_STEP = 24                # a sample differs when its channels differ by more than this in all
+
+
+def started_players(audio, uid):
+    """The lines of a dumpsys audio dump that are a started player of the app's uid."""
+    return [line for line in (audio or "").splitlines()
+            if "u/pid:%s/" % uid in line and "state:started" in line]
+
+
+def shot_problems(folder, name):
+    """Why <name>.png is not a live picture by the screens rule; [] when it is."""
+    path = folder / (name + ".png")
+    if not path.is_file():
+        return ["no %s.png" % name]
+    try:
+        colours, spread = screen_sample(str(path))
+    except (ValueError, zlib.error, IndexError) as error:
+        return ["%s.png does not read: %s" % (name, error)]
+    if colours < MIN_COLOURS or spread < MIN_SPREAD:
+        return ["%s.png has %d colours and a brightness spread of %.1f on the %dx%d grid (at least %d and %.1f)"
+                % (name, colours, spread, GRID, GRID, MIN_COLOURS, MIN_SPREAD)]
+    return []
+
+
+def movie(folder):
+    """The check lines and the last line of stage1.sh's movie mode; the exit code."""
+    folder = Path(folder)
+    log = read_text(folder, "gta2.log") or ""
+    states = read_states(folder / "state.jsonl")
+    results = []
+
+    def check(name, why):
+        results.append((name, why))
+
+    def missing(*texts):
+        return ["no '%s' in gta2.log" % t for t in texts if t not in log]
+
+    def present(*texts):
+        return ["'%s' in gta2.log" % t for t in texts if t in log]
+
+    check("decoder", "; ".join(missing("[bink] 640x480, 1661 frames at 1873/125 fps, with sound",
+                                       "[android] Bink movies: win32hle's bink.c on ffmpeg")
+                               + present("no movie decoder")) or None)
+    check("aaudio", "; ".join(missing("[dsound] AAudio, ", "MIXER: SDL audio")
+                              + present("running silent", "[dsound] no audio")) or None)
+
+    why = []
+    peaks = [int(m.group(1)) for m in re.finditer(r"^\[bink\] sound: .*\bpeak (\d+)\b", log, re.M)]
+    if not peaks:
+        why.append("no '[bink] sound:' line with a peak in gta2.log")
+    elif max(peaks) <= 0:
+        why.append("the movie's sound has peak %d: silence was pushed" % max(peaks))
+    uid = re.search(r"\buid:(\d+)", read_text(folder, "uid.txt") or "")
+    intro = read_text(folder, "audio-intro.txt")
+    if not uid:
+        why.append("no uid in uid.txt")
+    elif intro is None:
+        why.append("no audio-intro.txt")
+    else:
+        n = len(started_players(intro, uid.group(1)))
+        if n < 2:
+            why.append("%d started player(s) of uid %s in audio-intro.txt (the mixer's and the movie's make 2)"
+                       % (n, uid.group(1)))
+    check("sound", "; ".join(why) or None)
+
+    why = []
+    for name in ("movie-20", "movie-60"):
+        why += shot_problems(folder, name)
+    if not why:
+        try:
+            a, b = grid_rgb(str(folder / "movie-20.png")), grid_rgb(str(folder / "movie-60.png"))
+            differ = sum(1 for p, q in zip(a, b) if all(abs(x - y) > DIFF_STEP for x, y in zip(p, q)))
+            if differ < MIN_DIFF * len(a):
+                why.append("movie-20.png and movie-60.png differ in %d of %d samples (at least %.0f%%): a frozen picture"
+                           % (differ, len(a), MIN_DIFF * 100))
+        except (ValueError, zlib.error, IndexError) as error:
+            why.append("the shots do not compare: %s" % error)
+    check("picture", "; ".join(why) or None)
+
+    why = []
+    first8 = next((i for i, e in enumerate(states) if is_frontend(e) and e.get("frontend_page") == 8), None)
+    if first8 is None:
+        why.append("no state entry on page 8 (the intro)")
+    else:
+        first0 = next((i for i in range(first8, len(states))
+                       if is_frontend(states[i]) and states[i].get("frontend_page") == 0), None)
+        if first0 is None:
+            why.append("page 8 never gave way to page 0: the movie did not end by itself")
+        else:
+            span = states[first0].get("time_ms", 0) - states[first8].get("time_ms", 0)
+            if not MOVIE_MS[0] <= span <= MOVIE_MS[1]:
+                why.append("page 8 lasted %.1f s, not %d-%d s" % (span / 1000, MOVIE_MS[0] // 1000, MOVIE_MS[1] // 1000))
+    if re.search(r"^\[android\] pad file: seq", log, re.M):
+        why.append("a pad press reached the game: the intro did not end by itself")
+    check("self_end", "; ".join(why) or None)
+
+    menu = read_text(folder, "audio-menu.txt")
+    if not uid:
+        check("music_after", "no uid in uid.txt")
+    elif menu is None:
+        check("music_after", "no audio-menu.txt")
+    elif not started_players(menu, uid.group(1)):
+        check("music_after", "no started player of uid %s in audio-menu.txt" % uid.group(1))
+    else:
+        check("music_after", None)
+
+    logcat = read_text(folder, "logcat.txt")
+    why = ["'%s' in gta2.log" % w for w in CRASH_LOG if w in log]
+    if logcat is None:
+        why.append("no logcat.txt")
+    else:
+        why += ["'%s' in logcat.txt" % w for w in CRASH_LOGCAT if w in logcat]
+    check("no_crash", "; ".join(why) or None)
+
+    out = ["check %s: ok" % name if why is None else "check %s: FAIL (%s)" % (name, why) for name, why in results]
+    failed = [name for name, why in results if why is not None]
+    out.append("MOVIE FAIL: " + ", ".join(failed) if failed else "MOVIE PASS")
+    return out, 1 if failed else 0
+
+
 def main(argv):
-    if len(argv) == 3 and argv[0] == "state" and argv[2] in STATE_TESTS:
-        return 0 if any(map(STATE_TESTS[argv[2]], read_states(argv[1]))) else 1
+    if len(argv) == 3 and argv[0] == "state" and state_test(argv[2]):
+        return 0 if any(map(state_test(argv[2]), read_states(argv[1]))) else 1
     if len(argv) == 2 and argv[0] == "count":
         print(len(read_states(argv[1])))
         return 0
@@ -330,7 +484,11 @@ def main(argv):
         lines, code = verdict(argv[1])
         print("\n".join(lines))
         return code
-    print("usage: smoke_check.py state FILE frontend|game|quit | count FILE | verdict DIR", file=sys.stderr)
+    if len(argv) == 2 and argv[0] == "movie":
+        lines, code = movie(argv[1])
+        print("\n".join(lines))
+        return code
+    print("usage: smoke_check.py state FILE frontend|game|quit|page=N | count FILE | verdict DIR | movie DIR", file=sys.stderr)
     return 2
 
 
