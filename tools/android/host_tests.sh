@@ -8,6 +8,8 @@
 #    through $ADB, which env.sh pins to the owner's tablet.
 # 3. $ADB (an array) runs as a command in a fresh zsh that sources env.sh.
 # 4. Parity: every C file of the Mac gta2 target is in the Android build.
+# 5. The test pad's line parser (tests/android/android_pad_test.c), and
+#    env.sh's tablet_test: only a clean yes or no from the tablet counts.
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -22,6 +24,10 @@ cc -std=c17 -Wall -Wextra -Werror -I "$REPO/src/android" \
     "$REPO/tests/android/android_log_test.c" "$REPO/src/android/gta2_android_log.c" \
     -o "$tmp/android_log_test"
 "$tmp/android_log_test"
+cc -std=c17 -Wall -Wextra -Werror -DGTA2_PAD_PARSE_ONLY -I "$REPO/src/android" \
+    "$REPO/tests/android/android_pad_test.c" "$REPO/src/android/gta2_android_pad.c" \
+    -o "$tmp/android_pad_test"
+"$tmp/android_pad_test"
 
 # env.sh after the compile test, which needs nothing from it.
 source "$REPO/tools/android/env.sh"
@@ -47,5 +53,29 @@ if ! out=$(zsh -f -c 'source "$1" && $ADB version' zsh "$REPO/tools/android/env.
     exit 1
 fi
 print "\$ADB check: ok (${${(f)out}[1]})"
+
+# env.sh's tablet_test with a stand-in for $ADB: only a clean "yes" or "no" from the tablet is an
+# answer; an empty reply, a failed adb, an error text or two lines return 2 (push_data.sh then stops).
+tablet_case() {
+    local reply=$1 rc=$2 want=$3 got=0
+    fake_reply=$reply fake_rc=$rc
+    tablet_test -d files/gta2/game/player 2>/dev/null || got=$?
+    if (( got != want )); then
+        print -r -- "tablet_test: FAIL, the reply ${(q)reply} (exit $rc) gave $got, not $want" >&2
+        return 1
+    fi
+}
+(
+    fake_adb() { print -rn -- "$fake_reply"; return $fake_rc }
+    ADB=(fake_adb)
+    n=0
+    for reply rc want in yes 0 0  no 0 1  $'yes\r\n' 0 0  $'no\r\n' 0 1  '' 1 2  '' 0 2 \
+            'run-as: package not debuggable: io.github.gta2recomp' 1 2  'error: device offline' 1 2 \
+            $'yes\nno' 0 2  'yes ' 0 2  'YES' 0 2; do
+        tablet_case "$reply" $rc $want
+        (( ++n ))
+    done
+    print "tablet_test: $n replies, only a clean yes or no taken"
+)
 
 (cd "$REPO" && python3 -I tools/android/check_sources.py)

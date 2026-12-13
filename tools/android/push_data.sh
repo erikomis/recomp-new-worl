@@ -12,8 +12,10 @@
 #   absent or with --reset-ini; --res and --fps change those defaults. An ini
 #   that is there already (F10's changes) is kept, and --res/--fps do nothing.
 # - Refuses (exit 2) when the APK is not installed or /data has under 1 GB
-#   free. After the copy, every file sent must be on the tablet with its byte
-#   count (gta2.exe first), else exit 1.
+#   free, and stops (exit 2) when the tablet gives no clear yes or no on
+#   whether player/ or the ini is there (env.sh's tablet_test), so a failed
+#   adb call is never taken for "absent". After the copy, every file sent
+#   must be on the tablet with its byte count (gta2.exe first), else exit 1.
 # The last lines are "ini: written (res=<WxH> fps=<n>)" or "ini: kept", then
 # "push: ok, <MB> MB in files/gta2/game". It takes no focus: no device lock.
 set -eu
@@ -24,6 +26,14 @@ here=${0:A:h}
 usage() { print -u2 "usage: push_data.sh [--reset-ini] [--res WxH] [--fps 30|60]"; exit 1 }
 die() { print -u2 "push: $*"; exit 1 }
 refuse() { print -u2 "push: $*"; exit 2 }
+# on_tablet <test words>: env.sh's tablet_test, 0 yes and 1 no; any other answer stops the push (exit 2),
+# never read as "absent".
+on_tablet() {
+    local st=0
+    tablet_test "$@" || st=$?
+    (( st < 2 )) || refuse "cannot tell whether [ $* ] holds on the tablet: stopped, nothing more sent or written"
+    return $st
+}
 
 reset_ini=0 res=1752x1095 fps=60 res_set=0
 while (( $# )); do
@@ -50,16 +60,16 @@ for p in $sent player; do
 done
 
 [[ $($ADB get-state 2>/dev/null) == device ]] || die "no tablet $GTA2_ANDROID_SERIAL attached (USB debugging on, this Mac allowed)"
-$ADB shell pm path $PKG 2>/dev/null | grep -q '^package:' \
+$ADB shell pm path $PKG 2>/dev/null </dev/null | grep -q '^package:' \
     || refuse "$PKG is not installed (zsh tools/android/package_apk.sh --install)"
-$ADB shell run-as $PKG true 2>/dev/null || refuse "$PKG is not debuggable: run-as refused it"
-free_kb=$($ADB shell df -k /data | awk 'NR==2 {print $4}')
+$ADB shell run-as $PKG true 2>/dev/null </dev/null || refuse "$PKG is not debuggable: run-as refused it"
+free_kb=$($ADB shell df -k /data </dev/null | awk 'NR==2 {print $4}')
 [[ $free_kb == <-> ]] || die "cannot read the free space of /data"
 (( free_kb >= 1024 * 1024 )) || refuse "/data has $(( free_kb / 1024 )) MB free, under 1 GB"
 print "push: $(( free_kb / 1024 / 1024 )) GB free in /data"
 
 # run-as's umask is 0: the folders are made private by hand (an earlier push may have left them 0777).
-$ADB shell run-as $PKG sh -c "'umask 077; mkdir -p files/gta2/game files/log && chmod 700 files/gta2 files/gta2/game'"
+$ADB shell run-as $PKG sh -c "'umask 077; mkdir -p files/gta2/game files/log && chmod 700 files/gta2 files/gta2/game'" </dev/null
 
 # tar_in <dest> <base> <path>...: tar_stream.py's tar of <base>/<path>... into <dest> on the tablet.
 # exec-in neither waits for the command there nor gives back its exit code (the first push found
@@ -90,22 +100,22 @@ local_mb=$(( $(print -r -- "$want" | awk '{s += $1} END {printf "%d", s / 104857
 print "push: $GTA2_GAME -> files/gta2/game ($sent, $(print -r -- "$want" | wc -l | tr -d ' ') files, $local_mb MB)"
 tar_in files/gta2/game "$GTA2_GAME" $sent || die "the copy into files/gta2/game failed"
 
-if $ADB shell run-as $PKG test -d files/gta2/game/player; then
+if on_tablet -d files/gta2/game/player; then
     print "push: player/ is on the tablet already: kept, not sent"
 else
     print "push: player/ sent (none on the tablet yet)"
     tar_in files/gta2/game "$GTA2_GAME" player || die "the copy of player/ failed"
-    $ADB shell run-as $PKG test -d files/gta2/game/player || die "player/ did not arrive in files/gta2/game"
+    on_tablet -d files/gta2/game/player || die "player/ did not arrive in files/gta2/game"
     sent+=(player)
 fi
 
 # The files are checked on the tablet too: gta2.exe first, by itself, then every file sent.
 exe_local=$(stat -f %z "$GTA2_GAME/gta2.exe")
-exe_dev=$($ADB shell run-as $PKG stat -c %s files/gta2/game/gta2.exe 2>/dev/null | tr -d '\r' || true)
+exe_dev=$($ADB shell run-as $PKG stat -c %s files/gta2/game/gta2.exe 2>/dev/null </dev/null | tr -d '\r' || true)
 [[ $exe_dev == $exe_local ]] || die "files/gta2/game/gta2.exe has ${exe_dev:-no} bytes, the Mac's has $exe_local"
 want=$(local_list $sent)
 # A path missing on the tablet makes find fail: what it did list is still compared.
-have=$( { $ADB shell run-as $PKG sh -c "'cd files/gta2/game && find ${sent[*]} -type f -exec stat -c \"%s %n\" {} +'" || true } \
+have=$( { $ADB shell run-as $PKG sh -c "'cd files/gta2/game && find ${sent[*]} -type f -exec stat -c \"%s %n\" {} +'" </dev/null || true } \
     | tr -d '\r' | LC_ALL=C sort)
 missing=$(LC_ALL=C comm -23 <(print -r -- "$want") <(print -r -- "$have"))
 if [[ -n $missing ]]; then
@@ -115,7 +125,7 @@ fi
 print "push: $(print -r -- "$want" | wc -l | tr -d ' ') files on the tablet, each with the Mac's byte count"
 
 ini=files/gta2/gta2-android.ini
-if (( reset_ini )) || ! $ADB shell run-as $PKG test -f $ini; then
+if (( reset_ini )) || ! on_tablet -f $ini; then
     body="[present]
 scale=integer
 fullscreen=1
@@ -134,13 +144,13 @@ mute=0"
     print -r -- "$body" > "$tmp/gta2-android.ini"
     tar_in files/gta2 "$tmp" gta2-android.ini || { rm -rf "$tmp"; die "$ini not written" }
     rm -rf "$tmp"
-    $ADB exec-out run-as $PKG cat $ini | cmp -s - <(print -r -- "$body") || die "$ini on the tablet is not the one written"
+    $ADB exec-out run-as $PKG cat $ini </dev/null | cmp -s - <(print -r -- "$body") || die "$ini on the tablet is not the one written"
     print "ini: written (res=$res fps=$fps)"
 else
     (( res_set )) && print -u2 "push: --res/--fps change only a new ini: add --reset-ini to replace the owner's"
     print "ini: kept"
 fi
 
-kb=$($ADB shell run-as $PKG du -sk files/gta2/game | awk '{print $1}')
+kb=$($ADB shell run-as $PKG du -sk files/gta2/game </dev/null | awk '{print $1}')
 [[ $kb == <-> ]] || die "cannot read the size of files/gta2/game"
 print "push: ok, $(( kb / 1024 )) MB in files/gta2/game"

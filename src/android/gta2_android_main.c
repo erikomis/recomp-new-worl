@@ -5,6 +5,8 @@
  *      ones Android forces;
  *   3. reserves the guest's 4 GB at RECOMP_MEM_BASE (hle_mem_init) and
  *      proves the checked reads work on this device (android_vm_read);
+ *   3b. only when env.txt sets GTA2_PAD_FILE (a test), attaches the test
+ *      pad, an SDL virtual gamepad driven by that file (gta2_android_pad.c);
  *   4. runs the Mac's main (gta2_host_main, src/macos/gta2_main.c) on a
  *      thread with a 64 MB stack, from the game folder (the cwd), as
  *        gta2 --run --fullscreen --game <files>/gta2/game [files/args.txt lines]
@@ -32,6 +34,7 @@
 #include "win32hle.h"
 #include "android_vm_read.h"
 #include "gta2_android_log.h"
+#include "gta2_android_pad.h"
 
 int gta2_host_main(int argc, char **argv);   /* src/macos/gta2_main.c's main, renamed by cmake/Gta2Android.cmake */
 extern const win32hle_shim gta2_android_bink[];   /* gta2_android_bink.c: GTA2's BinkBuffer calls, no decoder */
@@ -216,6 +219,16 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
     SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+
+    /* The test pad, only for a test's env.txt (stop.sh deletes it and pad.txt): a normal launch has no
+     * virtual pad. Attached before the game thread, so gta_pad.c finds it as it finds a plugged-in pad. */
+    const char *pad_file = getenv("GTA2_PAD_FILE");
+    if (pad_file && *pad_file) {
+        if (SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0)
+            printf("[android] pad file %s: no SDL joystick subsystem (%s): no virtual pad\n", pad_file, SDL_GetError());
+        else
+            gta2_android_pad_start(pad_file);   /* logs its own failure */
+    }
 
     /* Before the game binds its imports: the BinkBuffer calls that bink.c's no-decoder variant lacks. */
     win32hle_register(gta2_android_bink);

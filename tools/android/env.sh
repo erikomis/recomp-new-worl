@@ -67,3 +67,33 @@ device_unlock() {
     [[ $owner == "recomp-new-worl "*" pid $$" ]] && rm -rf "$GTA2_DEVICE_LOCK"
     return 0
 }
+
+# tablet_test <test words>: runs "[ <test words> ]" in the app's folder on the tablet (run-as), where
+# it prints "yes" or "no". Returns 0 for yes and 1 for no. Any other answer (adb or run-as failed, the
+# tablet went away) is never read as "no": it says so on stderr and returns 2, and the caller stops
+# (exit 2). So a failed call cannot send player/ over the owner's saves, nor a default ini over theirs.
+#   tablet_test -d files/gta2/game/player
+tablet_test() {
+    local out
+    out=$($ADB shell run-as $PKG sh -c "'[ $* ] && echo yes || echo no'" </dev/null | tr -d '\r' || true)
+    case $out in
+    yes) return 0 ;;
+    no) return 1 ;;
+    esac
+    print -u2 -r -- "tablet_test: [ $* ] on the tablet answered '$out', not yes or no"
+    return 2
+}
+
+# device_lock_held: 0 when env.sh's device lock is held by a live recomp-new-worl process (a device
+# sequence around this call), else 1 with a line on stderr. The input and screenshot scripts check it
+# instead of taking the lock themselves, which would wait on their own caller's lock.
+device_lock_held() {
+    local owner pid
+    owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null || true)
+    pid=${owner##* pid }
+    if [[ $owner == "recomp-new-worl "* && $pid == <-> ]] && kill -0 $pid 2>/dev/null; then
+        return 0
+    fi
+    print -u2 -r -- "the device lock $GTA2_DEVICE_LOCK is not held by this repo's device sequence (owner: ${owner:-none}): take it with device_lock first"
+    return 1
+}
