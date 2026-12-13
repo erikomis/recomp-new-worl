@@ -50,6 +50,16 @@ LOG = [
     "[screen] 60.0 frames shown/s (300 of them flips), longest gap 39 ms; flips held 1 of 60 Hz, 0 late",  # 12: walk
     "[screen] 60.0 frames shown/s (100 of them flips), longest gap 39 ms; flips held 1 of 60 Hz, 0 late",  # 13
 ]
+# The renderer's lines, after the walk's so that the line numbers above stay: stage 2's default, Direct3D
+# drawn by Vulkan, frames down to memory and shown by SDL's GLES renderer.
+SCREEN_GLES = ("[screen] Android, renderer opengles2, scaling integer (F12), fullscreen F11, mouse held in the picture "
+               "(Ctrl+Super lets go)")
+VK_LINES = ["[vk] drawing on Adreno (TM) 825 (Vulkan 1.3.284)", "[present] frames through memory"]
+SOFTWARE_LINES = ["[present] frames through memory"]
+LOG_MEMORY = LOG + [SCREEN_GLES] + VK_LINES
+LOG_SOFTWARE = LOG + [SCREEN_GLES] + SOFTWARE_LINES
+LOG_FALLBACK = LOG + ["[vk] device failed (no device with a graphics and compute queue): software rendering",
+                      SCREEN_GLES] + SOFTWARE_LINES
 WALK_STATES = "4 9\n"           # 4 state entries before the walk, 9 after: the game entries
 ALIVE = "%d %d\n" % (PID, PID)
 WALK_LINES = "10 12\n"          # the log had 10 lines when the walk began, 12 when it ended: lines 11 and 12
@@ -108,9 +118,11 @@ def write_png(path, rows, bpp=4):
                            + chunk(b"IEND", b""))
 
 
-def fixture(folder, log=None, states=None, logcat=None, ini=None, shots=None, alive=None):
+def fixture(folder, log=None, states=None, logcat=None, ini=None, shots=None, alive=None, expect="memory"):
     folder = Path(folder)
-    (folder / "gta2.log").write_text("\n".join(LOG if log is None else log) + "\n")
+    (folder / "gta2.log").write_text("\n".join(LOG_MEMORY if log is None else log) + "\n")
+    if expect is not None:
+        (folder / "expect.txt").write_text(expect + "\n")
     (folder / "state.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (STATES if states is None else states)))
     (folder / "logcat.txt").write_text(logcat if logcat is not None else
                                        "12-12 23:17:33.295  %d  %d I SDL     : SDL_Main started\n" % (PID, PID))
@@ -151,7 +163,7 @@ class SmokeCheckTest(unittest.TestCase):
     def test_pass(self):
         code, lines, err = self.verdict()
         self.assertEqual(code, 0, "\n".join(lines) + err)
-        names = ["boot", "reads", "settings", "frontend", "in_game", "pad", "walk", "keyboard", "audio", "screens",
+        names = ["boot", "reads", "renderer", "settings", "frontend", "in_game", "pad", "walk", "keyboard", "audio", "screens",
                  "no_crash", "alive"]
         self.assertEqual(lines[:len(names)], ["check %s: ok" % n for n in names])
         # The two [screen] lines inside the walk (11 and 12): (290 + 300) / 2 / 5.
@@ -175,7 +187,7 @@ class SmokeCheckTest(unittest.TestCase):
         self.assertTrue(any("walk.png" in line for line in lines if line.startswith("check screens:")), lines)
 
     def test_silent(self):
-        log = [line for line in LOG if not line.startswith("MIXER:")]
+        log = [line for line in LOG_MEMORY if not line.startswith("MIXER:")]
         self.assert_fails("audio", log=log + ["MIXER: SDL audio init failed: x -- running silent"])
 
     def test_crash(self):
@@ -229,6 +241,49 @@ class SmokeCheckTest(unittest.TestCase):
             self.assertEqual(run("state", frontend_only, "frontend")[0], 0)
             self.assertEqual(run("state", playing, "quit")[0], 0)
             self.assertEqual(run("state", frontend_only, "quit")[0], 1)
+
+    def test_renderer_memory(self):
+        log = LOG + [SCREEN_GLES, "[vk] drawing on Adreno (TM) 825", "[present] frames through memory"]
+        code, lines, err = self.verdict(log=log, expect="memory")
+        self.assertEqual(code, 0, "\n".join(lines) + err)
+        self.assertIn("check renderer: ok", lines)
+
+    def test_renderer_mismatch(self):
+        log = LOG + [SCREEN_GLES, "[vk] drawing on Adreno (TM) 825", "[present] frames through memory"]
+        lines = self.assert_fails("renderer", log=log, expect="software")
+        self.assertTrue(any("[vk] drawing on" in line for line in lines if line.startswith("check renderer:")), lines)
+
+    def test_renderer_software(self):
+        code, lines, err = self.verdict(log=LOG_SOFTWARE, expect="software")
+        self.assertEqual(code, 0, "\n".join(lines) + err)
+        self.assertIn("check renderer: ok", lines)
+        self.assert_fails("renderer", log=LOG_SOFTWARE, expect="memory")
+        self.assert_fails("renderer", log=LOG_MEMORY + ["[present] frames stay on the GPU"], expect="vulkan")
+
+    def test_renderer_vulkan(self):
+        log = LOG + [SCREEN_GLES, VK_LINES[0], "[present] frames stay on the GPU: Vulkan swapchain"]
+        code, lines, err = self.verdict(log=log, expect="vulkan")
+        self.assertEqual(code, 0, "\n".join(lines) + err)
+        self.assertIn("check renderer: ok", lines)
+
+    def test_renderer_fallback(self):
+        code, lines, err = self.verdict(log=LOG_FALLBACK, expect="fallback")
+        self.assertEqual(code, 0, "\n".join(lines) + err)
+        self.assertIn("check renderer: ok", lines)
+        # No failure line, or Vulkan drew after all: not the fallback.
+        self.assert_fails("renderer", log=LOG_SOFTWARE, expect="fallback")
+        self.assert_fails("renderer", log=LOG_FALLBACK + [VK_LINES[0]], expect="fallback")
+
+    def test_renderer_expect_missing_or_unknown(self):
+        lines = self.assert_fails("renderer", expect=None)
+        self.assertTrue(any("expect.txt" in line for line in lines if line.startswith("check renderer:")), lines)
+        self.assert_fails("renderer", expect="metal")
+
+    def test_smoke_modes(self):
+        # smoke.sh takes --env FILE and --expect MODE, writes expect.txt, and asks for Vulkan's stats.
+        text = SMOKE.read_text()
+        for word in ("--env", "--expect", "expect.txt", "HLE_VKSTATS=1", "software|memory|vulkan|fallback"):
+            self.assertIn(word, text)
 
     def test_locked_device_line(self):
         # The preflight, and its exit-2 lines, moved to env.sh's tablet_preflight (stage 2), which smoke.sh calls.

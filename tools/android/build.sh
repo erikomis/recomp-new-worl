@@ -3,6 +3,8 @@
 # it) with the NDK, from cmake/Gta2Android.cmake. Run through the machine slot:
 #   zsh /Users/erik-martins/Desktop/recomp-new-worl/work/scripts/slot.sh \
 #       "android NDK build (recomp-new-worl): ~25 min" zsh tools/android/build.sh
+# After the link, tools/android/check_gpu_symbols.py: the 51 Mac GPU symbols
+# defined once each (exit 1 otherwise).
 # Exit 2: refused (under 6 GB free, or a live build holds the lock).
 # The whole output goes to $GTA2_ANDROID_BUILD/build-last.log too.
 set -eu
@@ -51,5 +53,7 @@ LOG=$GTA2_ANDROID_BUILD/build-last.log
     lib=$GTA2_ANDROID_BUILD/libmain.so
     [[ -f $lib && -f $GTA2_ANDROID_BUILD/libSDL2.so ]] || { print -u2 "build: no libmain.so or libSDL2.so in $GTA2_ANDROID_BUILD"; exit 1 }
     print "build: $lib and $GTA2_ANDROID_BUILD/libSDL2.so"
+    # The 51 Mac GPU symbols, each defined once across gta2_android_nogpu.c, d3d_vulkan.c and gta2_present_vk.c.
+    (cd "$REPO" && NM=$NDK_BIN/llvm-nm python3 -I tools/android/check_gpu_symbols.py "$GTA2_ANDROID_BUILD")
     printf 'libmain.so: %.1f MB\n' $(( $(stat -f %z "$lib") / 1048576.0 ))
 } 2>&1 | tee "$LOG"

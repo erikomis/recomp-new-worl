@@ -1,8 +1,9 @@
 /* GTA2 on Android (docs/android.md): the app's entry. SDLActivity loads
  * libmain.so and calls SDL_main on its SDL thread. This file:
  *   1. starts the log (gta2_android_log.c) and says what this build is;
- *   2. sets the game's variables: the defaults, then files/env.txt, then the
- *      ones Android forces;
+ *   2. sets the game's variables: the defaults (the game's path, Vulkan's
+ *      pipeline cache GTA2_VK_CACHE), then files/env.txt (GTA2_SOFTWARE_D3D=1
+ *      there draws Direct3D in software instead of Vulkan);
  *   3. reserves the guest's 4 GB at RECOMP_MEM_BASE (hle_mem_init) and
  *      proves the checked reads work on this device (android_vm_read);
  *   3b. only when env.txt sets GTA2_PAD_FILE (a test), attaches the test
@@ -188,7 +189,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     snprintf(s_files, sizeof s_files, "%s", files ? files : "/data/local/tmp/gta2");
     mkdir(s_files, 0700);
     gta2_android_log_start(s_files);
-    printf("[android] GTA2 stage 1, files at %s\n", s_files);
+    printf("[android] GTA2 stage 2, files at %s\n", s_files);
     /* The movies are win32hle's bink.c on our ffmpeg (tools/android/build_ffmpeg.sh), staged by
      * cmake/Gta2Android.cmake with bink-gta2-layout.patch: GTA2's (older) Bink has StretchWidth and
      * StretchHeight before Frames, so its end test (FrameNum == Frames, at +0x14 and +0x10) reads the
@@ -198,10 +199,15 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
            av_version_info());
 
     set_var("HLE_EXE_PATH", "@FILES@/gta2/gta2");
+    /* Vulkan's pipeline cache (d3d_vulkan.c, vkh): built once, read back by each start after. */
+    char cache_dir[1100];
+    snprintf(cache_dir, sizeof cache_dir, "%s/cache", s_files);
+    if (mkdir(cache_dir, 0700) != 0 && errno != EEXIST)
+        printf("[android] cannot make %s: %s (the pipeline cache stays in memory)\n", cache_dir, strerror(errno));
+    set_var("GTA2_VK_CACHE", "@FILES@/cache/vk-pipelines.bin");
     read_env_txt();
-    const char *d3d = getenv("GTA2_SOFTWARE_D3D");
-    if (d3d && strcmp(d3d, "1")) printf("[android] env.txt's GTA2_SOFTWARE_D3D=%s overruled: 1 (no Direct3D on the GPU in stage 0)\n", d3d);
-    set_var("GTA2_SOFTWARE_D3D", "1");
+    /* gta2_main.c draws Direct3D on the GPU (Vulkan, d3d_vulkan.c) unless GTA2_SOFTWARE_D3D is set. */
+    printf("[android] Direct3D: Vulkan unless env.txt sets GTA2_SOFTWARE_D3D=1\n");
     const char *test_exit = getenv("GTA2_TEST_EXIT");
     if (test_exit && !strcmp(test_exit, "1")) {
         printf("[android] GTA2_TEST_EXIT: this line, then _exit(0)\n");

@@ -22,6 +22,9 @@
 #     src/android/hle-patches/bink-gta2-layout.patch, compiles with ffmpeg
 #     (Homebrew's 9.1 headers, the Android build's version) and its
 #     _Static_assert holds GTA2's Bink 1.x offsets.
+# 11. tools/android/check_gpu_symbols.py against llvm-nm-style listings
+#     (tests/android/check_gpu_symbols_test.py), then against the last build
+#     (build-android's objects, with the NDK's llvm-nm), when there is one.
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -360,3 +363,11 @@ C
         -I "$PCRECOMP/runtime/recomp32" "$tmp/bink/bink.c" || fail "the patched bink.c does not compile"
     print "bink layout: GTA2's Bink 1.x fields (Frames 0x10, FrameNum 0x14), the patch applies with no fuzz"
 )
+
+# The 51 Mac GPU symbols: the checker against listings made here, then the last build's objects.
+python3 -I "$REPO/tests/android/check_gpu_symbols_test.py"
+if [[ -f $GTA2_ANDROID_BUILD/CMakeFiles/gta2_android.dir/src/android/gta2_android_nogpu.c.o ]]; then
+    NM=$NDK_BIN/llvm-nm python3 -I "$REPO/tools/android/check_gpu_symbols.py" "$GTA2_ANDROID_BUILD"
+else
+    print "gpu symbols: no build in $GTA2_ANDROID_BUILD yet, the last build not checked (tools/android/build.sh checks each)"
+fi

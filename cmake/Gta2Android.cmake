@@ -19,7 +19,9 @@
 # SDL2_ttf (freetype vendored, no harfbuzz) is linked in statically.
 #
 # Stage 2 (Direct3D on Vulkan): the Vulkan helper src/android/vk (vkh), which
-# loads libvulkan.so with dlopen, so nothing links it; the shaders, GLSL 450,
+# loads libvulkan.so with dlopen, so nothing links it; Direct3D drawn on it
+# (src/android/d3d_vulkan.c, gta2_present_vk.c), which takes
+# hle_d3d_metal_enable from gta2_android_nogpu.c; the shaders, GLSL 450,
 # made SPIR-V headers on the Mac (gta2_android_spirv); and the helper's
 # on-device self-test, gta2-vkh-selftest (tools/android/vk_selftest.sh).
 # Stage 1: the Bink movies play through bink.c on our LGPL ffmpeg 9.1, four
@@ -229,6 +231,9 @@ gta2_android_spirv("${CMAKE_SOURCE_DIR}/tests/android/shaders/shaders.txt" "${GT
 set(GTA2_ANDROID_VKH_SOURCES src/android/vk/vkh_loader.c src/android/vk/vkh.c)
 set_source_files_properties(${GTA2_ANDROID_VKH_SOURCES} tests/android/vkh_selftest.c PROPERTIES
     COMPILE_OPTIONS "-Wall;-Wextra")
+# Direct3D on Vulkan (win32hle's d3d_metal.m on the Mac) and its host wiring (gta2_present_hle.m's), the same.
+set(GTA2_ANDROID_VK_SOURCES src/android/d3d_vulkan.c src/android/gta2_present_vk.c)
+set_source_files_properties(${GTA2_ANDROID_VK_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 
 # --- the lift: the same folders, globs and filters as the Mac ---
 file(GLOB DMAVIDEO_RECOMP_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/recomp/gen_dmavideo/*.c")
@@ -294,6 +299,7 @@ add_library(gta2_android SHARED
     src/android/gta2_android_main.c
     src/android/gta2_android_log.c
     src/android/gta2_android_pad.c
+    ${GTA2_ANDROID_VK_SOURCES}
     ${GTA2_ANDROID_VKH_SOURCES}
     ${GTA2_ANDROID_SPV}
     ${GTA2_ANDROID_HLE_SOURCES}

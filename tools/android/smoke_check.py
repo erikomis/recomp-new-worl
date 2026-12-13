@@ -36,7 +36,8 @@
         frames drawn a second while walking, then "SMOKE PASS" (exit 0) or
         "SMOKE FAIL: <name>, <name>" (exit 1).
 
-DIR holds gta2.log, state.jsonl, logcat.txt, audio.txt (dumpsys audio during
+DIR holds expect.txt (the renderer smoke.sh --expect asked for: software,
+memory, vulkan or fallback), gta2.log, state.jsonl, logcat.txt, audio.txt (dumpsys audio during
 the walk), uid.txt (cmd package list packages -U), ini.txt (the game's ini on
 the tablet), walk_lines.txt ("A B": the log's line counts when the walk began
 and ended), walk_states.txt ("A B": the same for the state log's entries),
@@ -65,6 +66,37 @@ SCREEN_LINE = re.compile(r"^\[screen\] .*\((\d+) of them flips\)")
 CRASH_LOG = ("fault: signal", "hle_fatal", "[watchdog]", "cannot reserve")
 CRASH_LOGCAT = ("Fatal signal",)
 CHANNELS = {0: 1, 2: 3, 4: 2, 6: 4}   # PNG colour type: bytes a pixel at bit depth 8
+VK_DRAWING = "[vk] drawing on"
+VK_FAILED = re.compile(r"^\[vk\] .* failed \(", re.M)
+SCREEN_GLES = re.compile(r"^\[screen\] .*renderer opengles2", re.M)
+PRESENT_MEMORY = "[present] frames through memory"
+PRESENT_VULKAN = "[present] frames stay on the GPU: Vulkan swapchain"
+RENDERERS = ("software", "memory", "vulkan", "fallback")
+
+
+def renderer_faults(expect, log):
+    """Why gta2.log does not show the renderer smoke.sh expected (expect.txt's word); [] when it does.
+    software: Direct3D in software (no Vulkan line) and SDL's GLES renderer showing the frames; memory:
+    Vulkan drawing, frames through memory; vulkan: Vulkan drawing, frames on the GPU through a Vulkan
+    swapchain; fallback: a Vulkan step failed, then the software lines."""
+    if expect not in RENDERERS:
+        return ["expect.txt says '%s', not one of %s" % (expect, ", ".join(RENDERERS))]
+    why = []
+    drawing = VK_DRAWING in log
+    if expect in ("memory", "vulkan") and not drawing:
+        why.append("no '%s' in gta2.log" % VK_DRAWING)
+    if expect in ("software", "fallback"):
+        if drawing:
+            why.append("'%s' in gta2.log: Direct3D was not in software" % VK_DRAWING)
+        if not SCREEN_GLES.search(log):
+            why.append("no '[screen] ... renderer opengles2' in gta2.log")
+    if expect == "fallback" and not VK_FAILED.search(log):
+        why.append("no '[vk] ... failed (' in gta2.log")
+    if expect == "memory" and PRESENT_MEMORY not in log:
+        why.append("no '%s' in gta2.log" % PRESENT_MEMORY)
+    if expect == "vulkan" and PRESENT_VULKAN not in log:
+        why.append("no '%s' in gta2.log" % PRESENT_VULKAN)
+    return why
 
 
 def read_states(path):
@@ -244,6 +276,12 @@ def verdict(folder):
 
     check("boot", need("[android] guest memory at 0x2000000000"))
     check("reads", need("[android] checked reads: a mapped page reads"))
+
+    expect = read_text(folder, "expect.txt")
+    if expect is None:
+        check("renderer", "no expect.txt (smoke.sh --expect writes it)")
+    else:
+        check("renderer", "; ".join(renderer_faults(expect.strip(), log)) or None)
 
     ini_text, fps_target, why = read_text(folder, "ini.txt"), None, []
     if ini_text is None:

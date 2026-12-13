@@ -1,24 +1,29 @@
 /*
  * gta2_android_nogpu.c - GTA2 on Android (docs/android.md), stage 0: the 51
  * symbols the Mac's .m files (Metal) give its C side, with what the Mac does
- * when there is no Metal device, or with the 3D view off.
+ * when there is no Metal device, or with the 3D view off - 50 of them since
+ * stage 2, whose gta2_present_vk.c starts Direct3D on Vulkan
+ * (hle_d3d_metal_enable; tools/android/check_gpu_symbols.py keeps each of
+ * the 51 defined once).
  *
  * The Mac target links gta2_metal_present.m, gta2_present_hle.m,
  * gta2_view3d*.m and win32hle's d3d_metal.m; the Android build leaves all of
- * them out (cmake/Gta2Android.cmake). Direct3D is win32hle's software
- * rasteriser, frames come down to memory and SDL shows them, as on a Mac
- * with GTA2_SOFTWARE_D3D. So:
- *   - Direct3D on the GPU is refused (hle_d3d_metal_enable, as with no Metal
- *     device), its hooks and switches keep the Mac's initial values, and the
- *     lazy-lock fault handler has no guarded pixels;
+ * them out (cmake/Gta2Android.cmake). Direct3D is drawn by Vulkan
+ * (d3d_vulkan.c) or win32hle's software rasteriser, frames come down to
+ * memory and SDL shows them. So:
+ *   - the GTA2 extensions of Direct3D on the GPU keep the Mac's initial
+ *     values: its hooks and switches are d3d_metal.m's, the per-pixel lights
+ *     are never turned on, and the lazy-lock fault handler has no guarded
+ *     pixels;
  *   - the presenter does not start; a picture effect asked for (anything but
  *     off or Classic) is refused with a line saying so, once per setting,
  *     and never reported as applied; names parse as on the Mac;
  *   - the 3D view stays off: F9 and a wanted 3D view say so once, and every
  *     hook the lift calls returns at once, as each does on the Mac with the
  *     view off.
- * Later stages replace parts of this file with Vulkan (Direct3D in stage 2,
- * the 3D view in stage 3, the presenter's effects in stage 4).
+ * Later stages replace parts of this file with Vulkan (Direct3D's extensions
+ * and the presenter in stage 2, the 3D view in stage 3, the presenter's
+ * effects in stage 4).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -43,21 +48,17 @@ int gta2_view3d_offscreen_kept(void);
 /* ---- Direct3D on the GPU: win32hle's d3d_metal.m, GTA2 build ---- */
 
 /* The hooks gta2_main.c sets and the switches it and gta2_lighting.c read, at
- * d3d_metal.m's initial values. With no GPU renderer nothing calls the hooks;
- * hle_metal_pixel_lights stays 0, so gta2_lighting.c keeps d3ddll's corner
- * lighting, as with software Direct3D on the Mac. */
+ * d3d_metal.m's initial values. d3d_vulkan.c calls the texture and free hooks
+ * as d3d_metal.m does; hle_metal_pixel_lights stays 0, so gta2_lighting.c
+ * keeps d3ddll's corner lighting, as with the per-pixel lights off on the Mac. */
 int (*hle_metal_texture_hook)(struct surf *s, int *w, int *h, const uint32_t **argb, const uint8_t **keyed);
 void (*hle_metal_free_hook)(struct surf *s);
 int hle_metal_lazy_locks;
 int hle_metal_pixel_lights;
 int hle_metal_wait_latest = 1;
 
-/* d3d.c keeps hle_d3d_gpu NULL: the software rasteriser (d3d_raster.c) draws. */
-int hle_d3d_metal_enable(void) {
-    fprintf(stderr, "[d3d] no GPU Direct3D in this build (Android stage 2): the software rasteriser draws\n");
-    return -1;
-}
-/* No pixels are ever guarded (no lazy locks without the GPU): the fault is not ours. */
+/* No pixels are ever guarded (d3d_vulkan.c sets no lock hook; its lazy locks come later in stage 2):
+ * the fault is not ours. */
 int hle_metal_fault(void *addr) {
     (void)addr;
     return 0;

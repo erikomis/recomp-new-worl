@@ -8,3 +8,14 @@
 # into build-android/gta2-android-spv/<name>.spv.h, which defines
 # gta2_spv_<name>[] and gta2_spv_<name>_size (bytes). Names are unique across this list
 # and tests/android/shaders/shaders.txt. Local arrays stay at 4 elements or fewer.
+# Direct3D (d3d_vulkan.c): d3d_metal.m's Metal shaders, entry point for entry point.
+d3d_vert         vert d3d.vert
+d3d_frag         frag d3d.frag
+d3d_dist_frag    frag d3d.frag -DDIST=1
+clear_frag       frag clear.frag
+clear_dist_frag  frag clear.frag -DDIST=1
+blit_frag        frag blit.frag
+blit_dist_frag   frag blit.frag -DDIST=1
+pack_comp        comp pack.comp
+unpack_comp      comp unpack.comp
+keycopy_comp     comp keycopy.comp
