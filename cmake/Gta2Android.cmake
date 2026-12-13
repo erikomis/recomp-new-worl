@@ -25,7 +25,8 @@
 # made SPIR-V headers on the Mac (gta2_android_spirv); and the helper's
 # on-device self-test, gta2-vkh-selftest (tools/android/vk_selftest.sh).
 # Stage 1: the Bink movies play through bink.c on our LGPL ffmpeg 9.1, four
-# shared libraries that tools/android/build_ffmpeg.sh makes and the APK carries.
+# shared libraries that tools/android/build_ffmpeg.sh makes and the APK carries. The touch overlay's pad,
+# src/android/gta2_android_touch.c, is an SDL virtual gamepad fed by the APK's TouchPad.java over JNI.
 
 if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "GTA2 on Android builds for arm64-v8a only (ANDROID_ABI is '${ANDROID_ABI}')")
@@ -300,6 +301,7 @@ add_library(gta2_android SHARED
     src/android/gta2_android_log.c
     src/android/gta2_android_pad.c
     ${GTA2_ANDROID_VK_SOURCES}
+    src/android/gta2_android_touch.c
     ${GTA2_ANDROID_VKH_SOURCES}
     ${GTA2_ANDROID_SPV}
     ${GTA2_ANDROID_HLE_SOURCES}

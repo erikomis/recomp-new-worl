@@ -497,5 +497,216 @@ class F10CheckTest(unittest.TestCase):
         self.assertTrue(any("no closed.png" in line for line in lines), lines)
 
 
+# The touch overlay at the tablet's 3504x2190 (TouchLayout's table).
+LAYOUT = ("[touch] layout 3504x2190 at 0,0: stick=482,1664,372 a=3022,1927,164 b=3285,1664,164 x=2759,1664,164 "
+          "y=3022,1402,164 lb=2759,1095,131 rb=3285,1095,131 start=1949,153,110 f10=1555,153,110")
+TOUCH_PAD = "[pad] GTA2 touch connected: stick/dpad steer, A/cross the vehicle"
+TEST_PAD = "[pad] GTA2 test gamepad connected: stick/dpad steer, A/cross the vehicle"
+TOUCH_LOG = [
+    "[android] GTA2 stage 1, files at /data/data/io.github.gta2recomp/files",
+    "[android] guest memory at 0x2000000000 (RECOMP_MEM_BASE), 4 GB reserved",
+    "[touch] shown: no gamepad connected",
+    LAYOUT,
+    "[touch] virtual pad attached (GTA2 touch)",
+    TOUCH_PAD,
+    "[touch] F10",
+    "[screen] menu at 4x for 360 dpi (16 px at 96 dpi, its size on a Windows desktop)",
+]
+
+
+def game_state(t, position, held=0, keys=0, quit_prompt=0):
+    e = state(0, 1, position, held, quit_prompt, t)
+    e["host_key_mask"] = keys
+    return e
+
+
+def touch_states(bits=(16, 32, 64, 128, 256, 512)):
+    """The intro skipped after 10 s, the menu, the game: a walk with the stick (bit 1), each button's key, Esc and back."""
+    out = [{"kind": "metadata", "schema": 1}, page_state(8, 1000), page_state(8, 11000), page_state(0, 12000)]
+    t = 20000
+    for i, y in enumerate((2285568, 2277376, 2269184, 2260992)):
+        out.append(game_state(t, [2613248, y, 32768], 1, 1))
+        t += 1000
+    for b in bits:
+        out.append(game_state(t, [2613248, 2260992, 32768], 0, b))
+        t += 1000
+    out.append(game_state(t, [2613248, 2260992, 32768], 0, 0, 1))
+    out.append(game_state(t + 1000, [2613248, 2260992, 32768], 0, 0, 0))
+    return out
+
+
+def touch_fixture(folder, log=None, states=None, shots=None, logcat=None):
+    folder = Path(folder)
+    (folder / "gta2.log").write_text("\n".join(TOUCH_LOG if log is None else log) + "\n")
+    (folder / "state.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (touch_states() if states is None else states)))
+    (folder / "logcat.txt").write_text(logcat if logcat is not None else "12-13 10:00:00.000  %d  %d I SDL     : x\n" % (PID, PID))
+    base, menu = noisy(96, 72, 3), noisy(96, 72, 5)
+    shots = {"overlay": base, "f10": menu, "closed": base, "game": noisy(96, 72, 7), "walk": noisy(96, 72, 9),
+             "quit": menu, **(shots or {})}
+    for name, rows in shots.items():
+        write_png(folder / (name + ".png"), rows)
+    return folder
+
+
+class TouchCheckTest(unittest.TestCase):
+    def touch(self, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            return run("touch", touch_fixture(tmp, **kw))
+
+    def assert_fails(self, name, **kw):
+        code, lines, err = self.touch(**kw)
+        self.assertEqual(code, 1, "\n".join(lines) + err)
+        self.assertEqual(lines[-1], "TOUCH FAIL: " + name, lines)
+        self.assertTrue(any(line.startswith("check %s: FAIL (" % name) for line in lines), lines)
+        return lines
+
+    def test_touch_pass(self):
+        code, lines, err = self.touch()
+        self.assertEqual(code, 0, "\n".join(lines) + err)
+        names = ["layout", "pad", "intro_skip", "f10", "menu_tap", "in_game", "walk", "buttons", "esc", "screens",
+                 "no_crash"]
+        self.assertEqual(lines, ["check %s: ok" % n for n in names] + ["TOUCH PASS"])
+
+    def test_touch_missing_bit(self):
+        lines = self.assert_fails("buttons", states=touch_states(bits=(16, 32, 64, 128, 512)))
+        self.assertTrue(any("rb" in line for line in lines if line.startswith("check buttons:")), lines)
+
+    def test_touch_small_layout(self):
+        self.assert_fails("layout", log=[l.replace("start=1949,153,110", "start=1949,153,40") for l in TOUCH_LOG])
+
+    def test_touch_layout_missing_name(self):
+        self.assert_fails("layout", log=[l.replace(" f10=1555,153,110", "") for l in TOUCH_LOG])
+
+    def test_touch_file_pad(self):
+        log = [l for l in TOUCH_LOG if l != TOUCH_PAD] + [
+            "[android] pad file /data/data/io.github.gta2recomp/files/pad.txt: virtual pad attached",
+            "[pad] GTA2 pad file connected: stick/dpad steer, A/cross the vehicle"]
+        self.assert_fails("pad", log=log)
+
+    def test_touch_intro_not_skipped(self):
+        # The intro ending by itself after 111 s is not the A tap.
+        states = [e for e in touch_states() if e.get("frontend_page") != 0] + [page_state(0, 112000)]
+        self.assert_fails("intro_skip", states=states)
+
+    def test_touch_menu_before_f10(self):
+        # A menu line before the overlay's F10 is not its answer.
+        self.assert_fails("f10", log=TOUCH_LOG[:-2] + [TOUCH_LOG[-1], TOUCH_LOG[-2]])
+
+    def test_touch_menu_not_closed(self):
+        self.assert_fails("menu_tap", shots={"closed": noisy(96, 72, 5)})
+
+    def test_touch_no_walk(self):
+        states = [e for e in touch_states() if not e.get("host_key_mask") == 1]
+        self.assert_fails("walk", states=states)
+
+    def test_touch_esc_not_closed(self):
+        self.assert_fails("esc", states=touch_states()[:-1])
+
+
+PADS_LOG = [
+    "[android] GTA2 stage 1, files at /data/data/io.github.gta2recomp/files",
+    "[touch] hidden: a gamepad is connected (GTA2 test gamepad)",
+    LAYOUT,
+    "[touch] waiting: the overlay is hidden or not made yet",
+    TEST_PAD,
+    "[touch] shown: no gamepad connected",
+    "[touch] virtual pad attached (GTA2 touch)",
+    "[pad] disconnected",
+    TOUCH_PAD,
+    "[touch] hidden: a gamepad is connected (GTA2 test gamepad)",
+    "[touch] virtual pad detached (GTA2 touch)",
+    "[pad] disconnected",
+    TEST_PAD,
+    "[touch] shown: no gamepad connected",
+    "[touch] virtual pad attached (GTA2 touch)",
+    "[pad] disconnected",
+    TOUCH_PAD,
+]
+PADS_STATES = [{"kind": "metadata", "schema": 1}, page_state(8, 1000), page_state(8, 5000), page_state(0, 7000),
+               page_state(0, 30000), state(0, 1, [1, 2, 3], 0, 0, 60000)]
+
+
+def pads_fixture(folder, log=None, states=None, shots=None, logcat=None, alive=None):
+    folder = Path(folder)
+    (folder / "alive.txt").write_text(ALIVE if alive is None else alive)
+    (folder / "gta2.log").write_text("\n".join(PADS_LOG if log is None else log) + "\n")
+    (folder / "state.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (PADS_STATES if states is None else states)))
+    (folder / "logcat.txt").write_text(logcat if logcat is not None else "12-13 10:00:00.000  %d  %d I SDL     : x\n" % (PID, PID))
+    shots = {"hidden": noisy(96, 72, 3), "shown": noisy(96, 72, 5), **(shots or {})}
+    for name, rows in shots.items():
+        write_png(folder / (name + ".png"), rows)
+    return folder
+
+
+class PadsCheckTest(unittest.TestCase):
+    def pads(self, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            return run("pads", pads_fixture(tmp, **kw))
+
+    def assert_fails(self, name, **kw):
+        code, lines, err = self.pads(**kw)
+        self.assertEqual(code, 1, "\n".join(lines) + err)
+        self.assertIn(name, lines[-1][len("PADS FAIL: "):].split(", "), lines)
+        self.assertTrue(lines[-1].startswith("PADS FAIL: "), lines)
+        self.assertTrue(any(line.startswith("check %s: FAIL (" % name) for line in lines), lines)
+        return lines
+
+    def test_pads_pass(self):
+        code, lines, err = self.pads()
+        self.assertEqual(code, 0, "\n".join(lines) + err)
+        names = ["hidden_at_start", "drive", "shown", "again", "screens", "no_crash", "alive"]
+        self.assertEqual(lines, ["check %s: ok" % n for n in names] + ["PADS PASS"])
+
+    def test_pads_sdl_name(self):
+        # SDL's database names the test pad (vid 0x045e, pid 0x02ea) "Xbox One S Controller": still the test pad.
+        code, lines, err = self.pads(log=[l.replace("GTA2 test gamepad connected", "Xbox One S Controller connected")
+                                          for l in PADS_LOG])
+        self.assertEqual((code, lines[-1]), (0, "PADS PASS"), "\n".join(lines) + err)
+
+    def test_pads_touch_is_not_test_pad(self):
+        # The touch pad opened while the overlay said it hid is not the test pad.
+        log = [l if l != TEST_PAD else TOUCH_PAD for l in PADS_LOG]
+        self.assert_fails("hidden_at_start", log=log)
+
+    def test_pads_not_hidden(self):
+        # The overlay attached first: gta_pad.c opened the touch pad before the real one.
+        log = PADS_LOG[:1] + ["[touch] shown: no gamepad connected", "[touch] virtual pad attached (GTA2 touch)",
+                              TOUCH_PAD] + PADS_LOG[1:]
+        self.assert_fails("hidden_at_start", log=log)
+
+    def test_pads_not_back(self):
+        # The pad went, but the touch pad was never opened again.
+        self.assert_fails("shown", log=[l for l in PADS_LOG if l != TOUCH_PAD])
+
+    def test_pads_no_second_cycle(self):
+        self.assert_fails("again", log=PADS_LOG[:9])
+
+    def test_pads_touch_not_driving(self):
+        # The touch pad came back but never took the game in.
+        self.assert_fails("shown", states=[e for e in PADS_STATES if e.get("frontend") != 0])
+
+    def test_pads_app_exited(self):
+        # The game ended before the stop (GTA2's attract replay on an idle menu did, on the tablet).
+        self.assert_fails("alive", alive="%d \n" % PID)
+
+    def test_pads_not_driven(self):
+        states = [e for e in PADS_STATES if e.get("frontend_page") != 0] + [page_state(0, 112000)]
+        self.assert_fails("drive", states=states)
+
+    def test_pads_other_input(self):
+        self.assert_fails("drive", log=PADS_LOG + ["[touch] F10"])
+
+
+class SmokePadTest(unittest.TestCase):
+    def test_smoke_touch_pad_not_file(self):
+        # The smoke's pad is the file pad, by name: a touch pad alone is not it.
+        log = [l if not l.startswith("[pad] ") else TOUCH_PAD for l in LOG]
+        with tempfile.TemporaryDirectory() as tmp:
+            code, lines, _ = run("verdict", fixture(tmp, log=log))
+        self.assertEqual(code, 1, lines)
+        self.assertIn("pad", lines[-1][len("SMOKE FAIL: "):].split(", "), lines)
+        self.assertTrue(any(line.startswith("check pad: FAIL (") for line in lines), lines)
+
+
 if __name__ == "__main__":
     unittest.main()

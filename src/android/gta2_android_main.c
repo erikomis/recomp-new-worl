@@ -6,8 +6,10 @@
  *      there draws Direct3D in software instead of Vulkan);
  *   3. reserves the guest's 4 GB at RECOMP_MEM_BASE (hle_mem_init) and
  *      proves the checked reads work on this device (android_vm_read);
- *   3b. only when env.txt sets GTA2_PAD_FILE (a test), attaches the test
- *      pad, an SDL virtual gamepad driven by that file (gta2_android_pad.c);
+ *   3b. brings up SDL's pads; only when env.txt sets GTA2_PAD_FILE (a test),
+ *      attaches the test pad, an SDL virtual gamepad driven by that file
+ *      (gta2_android_pad.c); then the touch overlay's pad, "GTA2 touch"
+ *      (gta2_android_touch.c), when the overlay is shown;
  *   4. runs the Mac's main (gta2_host_main, src/macos/gta2_main.c) on a
  *      thread with a 64 MB stack, from the game folder (the cwd), as
  *        gta2 --run --fullscreen --game <files>/gta2/game [files/args.txt lines]
@@ -37,6 +39,7 @@
 #include "android_vm_read.h"
 #include "gta2_android_log.h"
 #include "gta2_android_pad.h"
+#include "gta2_android_touch.h"
 
 int gta2_host_main(int argc, char **argv);   /* src/macos/gta2_main.c's main, renamed by cmake/Gta2Android.cmake */
 
@@ -233,14 +236,16 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     SDL_SetHint(SDL_HINT_AUDIODRIVER, "aaudio");
     printf("[android] audio: SDL's AAudio driver (two devices play at once during a movie)\n");
 
-    /* The test pad, only for a test's env.txt (stop.sh deletes it and pad.txt): a normal launch has no
-     * virtual pad. Attached before the game thread, so gta_pad.c finds it as it finds a plugged-in pad. */
-    const char *pad_file = getenv("GTA2_PAD_FILE");
-    if (pad_file && *pad_file) {
-        if (SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0)
-            printf("[android] pad file %s: no SDL joystick subsystem (%s): no virtual pad\n", pad_file, SDL_GetError());
-        else
-            gta2_android_pad_start(pad_file);   /* logs its own failure */
+    /* SDL's pads, always: the touch overlay's pad needs them, and a physical pad is found through them. Then the
+     * test pad, only for a test's env.txt (stop.sh deletes it and pad.txt), then the touch pad: in that order the
+     * test pad is device index 0, the one gta_pad.c opens first, so a test drives the game with its own file.
+     * Both before the game thread, so gta_pad.c finds them as it finds a plugged-in pad. */
+    if (SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
+        printf("[android] no SDL joystick subsystem (%s): no test pad, no touch pad, no physical pad\n", SDL_GetError());
+    } else {
+        const char *pad_file = getenv("GTA2_PAD_FILE");
+        if (pad_file && *pad_file) gta2_android_pad_start(pad_file);   /* logs its own failure */
+        gta2_android_touch_start();                                    /* logs its own state and failure */
     }
 
     static char *args[MAX_ARGS + 1];

@@ -26,6 +26,21 @@
         alive.txt and the shots menu0.png (the menu page before F10), f10.png
         (after F10), closed.png (after Back) and quit.png (after Back in game).
 
+    python3 -I tools/android/smoke_check.py touch DIR
+        judges the evidence "stage1.sh touch" left in DIR: "check <name>: ok"
+        or "check <name>: FAIL (<why>)" per check (layout, pad, intro_skip, f10,
+        menu_tap, in_game, walk, buttons, esc, screens, no_crash), then "TOUCH
+        PASS" (exit 0) or "TOUCH FAIL: <names>" (exit 1). DIR holds gta2.log,
+        state.jsonl, logcat.txt and the shots overlay.png (the menu with the
+        overlay), f10.png (after the overlay's F10), closed.png (after a tap at
+        the screen's centre), game.png, walk.png and quit.png.
+
+    python3 -I tools/android/smoke_check.py pads DIR
+        judges the evidence "stage1.sh pads" left in DIR: per check
+        (hidden_at_start, drive, shown, again, screens, no_crash, alive), then
+        "PADS PASS" (exit 0) or "PADS FAIL: <names>" (exit 1). DIR holds
+        gta2.log, state.jsonl, logcat.txt, alive.txt, hidden.png and shown.png.
+
     python3 -I tools/android/smoke_check.py count FILE
         prints how many "state" entries the state log FILE holds (smoke.sh
         notes it at the start and end of the walk).
@@ -314,9 +329,8 @@ def verdict(folder):
     check("frontend", None if any(map(is_frontend, states)) else "no state entry with frontend == 1")
     check("in_game", None if any(map(is_game, states)) else "no state entry with frontend == 0 and game_state == 1")
 
-    why = [w for w in (need("[android] pad file"),) if w]
-    if not re.search(r"^\[pad\] .* connected", log, re.M):
-        why.append("no '[pad] ... connected' line in gta2.log")
+    # The pad gta_pad.c opened must be the file pad, by name: the touch pad (attached after it) is not the smoke's.
+    why = [w for w in (need("[android] pad file"), need("[pad] GTA2 pad file connected")) if w]
     check("pad", "; ".join(why) or None)
 
     # The walk: the state entries inside the walk window (walk_states.txt) with a move held; at least
@@ -619,6 +633,249 @@ def f10(folder):
     return out, 1 if failed else 0
 
 
+LAYOUT_LINE = re.compile(r"^\[touch\] layout (\d+)x(\d+) at (-?\d+),(-?\d+):(.*)$")
+LAYOUT_ITEM = re.compile(r"(\w+)=(-?\d+),(-?\d+),(\d+)")
+TOUCH_NAMES = ("stick", "a", "b", "x", "y", "lb", "rb", "start", "f10")
+TABLET = (3504, 2190)
+MIN_R = 54                    # 48 dp at the tablet's 360 dpi, as a radius: the smallest control Android advises
+SKIP_MS = MOVIE_MS[0]         # page 8 giving way to page 0 sooner than the intro's own end is a press that skipped it
+KEY_BITS = ((16, "b"), (32, "a"), (64, "x"), (128, "lb"), (256, "rb"), (512, "y"))   # host_key_mask bit, control
+TOUCH_PAD = "[pad] GTA2 touch connected"
+# gta_pad.c names the pad SDL_GameControllerName gives: for uinput_pad.sh's pad (vid 0x045e, pid 0x02ea) SDL 2.32's
+# controller database has an Android mapping, "Xbox One S Controller", whose name wins over the device's own
+# (seen on the tablet). Either is the test pad; the touch pad and the file pad are neither.
+TEST_PAD = ("[pad] GTA2 test gamepad connected", "[pad] Xbox One S Controller connected")
+HIDDEN_TEST = "[touch] hidden: a gamepad is connected (GTA2 test gamepad)"
+SHOWN = "[touch] shown: no gamepad connected"
+
+
+def crash_problems(folder, log):
+    logcat = read_text(folder, "logcat.txt")
+    why = ["'%s' in gta2.log" % w for w in CRASH_LOG if w in log]
+    if logcat is None:
+        why.append("no logcat.txt")
+    else:
+        why += ["'%s' in logcat.txt" % w for w in CRASH_LOGCAT if w in logcat]
+    return why
+
+
+def load_grids(folder, *names):
+    """The grids of the named shots, and why any is missing or unreadable."""
+    out, why = [], []
+    for name in names:
+        path = folder / (name + ".png")
+        if not path.is_file():
+            why.append("no %s.png" % name)
+            continue
+        try:
+            out.append(grid_rgb(str(path)))
+        except (ValueError, zlib.error, IndexError) as error:
+            why.append("%s.png does not read: %s" % (name, error))
+    return out, why
+
+
+def intro_skipped(states):
+    """Why the state log does not show the intro (page 8) cut short by a press (page 0 sooner than SKIP_MS); None when it does."""
+    first8 = next((i for i, e in enumerate(states) if is_frontend(e) and e.get("frontend_page") == 8), None)
+    if first8 is None:
+        return "no state entry on page 8 (the intro)"
+    first0 = next((i for i in range(first8, len(states))
+                   if is_frontend(states[i]) and states[i].get("frontend_page") == 0), None)
+    if first0 is None:
+        return "page 8 never gave way to page 0: the press did not skip the intro"
+    span = states[first0].get("time_ms", 0) - states[first8].get("time_ms", 0)
+    if span >= SKIP_MS:
+        return "page 8 lasted %.1f s: the intro ended by itself, the press did not skip it" % (span / 1000)
+    return None
+
+
+def alive_problem(folder):
+    """Why alive.txt ("LAUNCH NOW") says the app did not live to its stop, as launched; None when it did."""
+    text = read_text(folder, "alive.txt")
+    if text is None:
+        return "no alive.txt"
+    launched, _, now = text.partition(" ")
+    now = now.strip()
+    if not now.isdigit():
+        return "the app was gone before its stop (pidof gave '%s')" % now
+    if launched.isdigit() and launched != now:
+        return "pid %s at launch, %s at the end: the app restarted" % (launched, now)
+    return None
+
+
+def index_of(lines, prefix, start=0):
+    """The first line at or after start that begins with prefix, or None."""
+    return next((i for i in range(start, len(lines)) if lines[i].startswith(prefix)), None)
+
+
+def touch(folder):
+    """The check lines and the last line of stage1.sh's touch mode; the exit code."""
+    folder = Path(folder)
+    log = read_text(folder, "gta2.log") or ""
+    lines = log.splitlines()
+    states = read_states(folder / "state.jsonl")
+    results = []
+
+    def check(name, why):
+        results.append((name, why))
+
+    layouts = [m for m in map(LAYOUT_LINE.match, lines) if m and (int(m.group(1)), int(m.group(2))) == TABLET]
+    if not layouts:
+        check("layout", "no '[touch] layout %dx%d' line in gta2.log" % TABLET)
+    else:
+        items = {name: (int(x), int(y), int(r)) for name, x, y, r in LAYOUT_ITEM.findall(layouts[-1].group(5))}
+        why = ["no %s in the layout line" % n for n in TOUCH_NAMES if n not in items]
+        why += ["%s has r %d, under %d (48 dp at 360 dpi)" % (n, items[n][2], MIN_R)
+                for n in TOUCH_NAMES if n in items and items[n][2] < MIN_R]
+        check("layout", "; ".join(why) or None)
+
+    why = []
+    if TOUCH_PAD not in log:
+        why.append("no '%s' in gta2.log" % TOUCH_PAD)
+    if "[android] pad file" in log:
+        why.append("'[android] pad file' in gta2.log: the file pad was there, not the touch pad alone")
+    check("pad", "; ".join(why) or None)
+
+    check("intro_skip", intro_skipped(states))
+
+    why = []
+    at = index_of(lines, "[touch] F10")
+    if at is None:
+        why.append("no '[touch] F10' in gta2.log")
+    elif not any(MENU_LINE.match(line) for line in lines[at + 1:]):
+        why.append("no '[screen] menu at' line after '[touch] F10'")
+    shots, problems = load_grids(folder, "overlay", "f10")
+    why += problems
+    if not problems:
+        n = differing(*shots)
+        if n < MIN_DIFF * len(shots[0]):
+            why.append("f10.png and overlay.png differ in %d of %d samples (at least %.0f%%): F10 opened nothing"
+                       % (n, len(shots[0]), MIN_DIFF * 100))
+    check("f10", "; ".join(why) or None)
+
+    shots, why = load_grids(folder, "closed", "overlay")
+    if not why:
+        n = differing(*shots)
+        if n > (1 - SAME_SHARE) * len(shots[0]):
+            why.append("closed.png and overlay.png differ in %d of %d samples (at most %.0f%%): the tap did not close the menu"
+                       % (n, len(shots[0]), (1 - SAME_SHARE) * 100))
+    check("menu_tap", "; ".join(why) or None)
+
+    playing = [e for e in states if is_game(e)]
+    check("in_game", None if playing else "no state entry with frontend == 0 and game_state == 1")
+
+    # The walk: tools/audit_gta2_macos.py's movement (the ped at more than one place, a move held), held to the
+    # smoke's rule (MIN_STEPS places among the entries with a move held), and the stick's key (up, bit 1) seen.
+    why = []
+    walking = [e for e in playing if (e.get("held_actions") or 0) & 3 and e.get("ped_position_q14")]
+    positions = {tuple(e["ped_position_q14"]) for e in walking}
+    if len(positions) < MIN_STEPS:
+        why.append("%d distinct positions among %d in-game entries with a move held (at least %d)"
+                   % (len(positions), len(walking), MIN_STEPS))
+    if not any((e.get("host_key_mask") or 0) & 1 for e in playing):
+        why.append("no in-game entry with host_key_mask & 1 (the stick's up)")
+    check("walk", "; ".join(why) or None)
+
+    seen = 0
+    for e in playing:
+        seen |= e.get("host_key_mask") or 0
+    missing = [(bit, name) for bit, name in KEY_BITS if not seen & bit]
+    check("buttons", "; ".join("no in-game entry with host_key_mask bit %d (%s)" % m for m in missing) or None)
+
+    first = next((i for i, e in enumerate(states) if is_quit(e)), None)
+    if first is None:
+        check("esc", "no state entry with quit_prompt == 1: Start did not open the quit prompt")
+    elif not any(is_game(e) and e.get("quit_prompt") == 0 for e in states[first + 1:]):
+        check("esc", "no in-game entry with quit_prompt == 0 after the prompt: the second Start did not close it")
+    else:
+        check("esc", None)
+
+    why = []
+    for name in ("overlay", "game", "walk", "quit"):
+        why += shot_problems(folder, name)
+    check("screens", "; ".join(why) or None)
+
+    check("no_crash", "; ".join(crash_problems(folder, log)) or None)
+
+    out = ["check %s: ok" % name if why is None else "check %s: FAIL (%s)" % (name, why) for name, why in results]
+    failed = [name for name, why in results if why is not None]
+    out.append("TOUCH FAIL: " + ", ".join(failed) if failed else "TOUCH PASS")
+    return out, 1 if failed else 0
+
+
+def pads(folder):
+    """The check lines and the last line of stage1.sh's pads mode; the exit code."""
+    folder = Path(folder)
+    log = read_text(folder, "gta2.log") or ""
+    lines = log.splitlines()
+    states = read_states(folder / "state.jsonl")
+    results = []
+
+    def check(name, why):
+        results.append((name, why))
+
+    hidden, pad = index_of(lines, HIDDEN_TEST), index_of(lines, TEST_PAD)
+    touch_first = index_of(lines, TOUCH_PAD)
+    why = []
+    if hidden is None:
+        why.append("no '%s' in gta2.log" % HIDDEN_TEST)
+    if pad is None:
+        why.append("no '%s' in gta2.log" % "' or '".join(TEST_PAD))
+    if not why and touch_first is not None and touch_first < max(hidden, pad):
+        why.append("'%s' (line %d) came before the overlay hid and the test pad was opened: gta_pad.c took the touch pad"
+                   % (TOUCH_PAD, touch_first + 1))
+    check("hidden_at_start", "; ".join(why) or None)
+    start = None if why else max(hidden, pad) + 1
+
+    why = [w for w in (intro_skipped(states),) if w]
+    why += ["'%s' in gta2.log: an input other than the test pad's button" % w
+            for w in ("[android] pad file", "[touch] F10") if w in log]
+    check("drive", "; ".join(why) or None)
+
+    # The pad's end: the overlay back, gta_pad.c's pad gone, then the touch pad opened after both.
+    back = None
+    if start is None:
+        check("shown", "the start was not the test pad's (hidden_at_start)")
+    else:
+        shown, gone = index_of(lines, SHOWN, start), index_of(lines, "[pad] disconnected", start)
+        why = ["no '%s' after the test pad was opened" % w for w, i in ((SHOWN, shown), ("[pad] disconnected", gone))
+               if i is None]
+        if not why:
+            back = index_of(lines, TOUCH_PAD, max(shown, gone) + 1)
+            if back is None:
+                why.append("no '%s' after the overlay came back and the test pad went" % TOUCH_PAD)
+        # The touch pad opened again drives the game: stage1.sh taps the overlay's A into it.
+        if not any(map(is_game, states)):
+            why.append("no in-game state entry: the overlay's A did not take the game in after the pad went")
+        check("shown", "; ".join(why) or None)
+
+    if back is None:
+        check("again", "the first cycle did not end with the touch pad opened (shown)")
+    else:
+        why, at = [], back + 1
+        for what in (HIDDEN_TEST, TEST_PAD, SHOWN, TOUCH_PAD):
+            i = index_of(lines, what, at)
+            if i is None:
+                why.append("no '%s' in the second cycle, after line %d"
+                           % ("' or '".join(what) if isinstance(what, tuple) else what, at))
+                break
+            at = i + 1
+        check("again", "; ".join(why) or None)
+
+    why = []
+    for name in ("hidden", "shown"):
+        why += shot_problems(folder, name)
+    check("screens", "; ".join(why) or None)
+
+    check("no_crash", "; ".join(crash_problems(folder, log)) or None)
+    check("alive", alive_problem(folder))
+
+    out = ["check %s: ok" % name if why is None else "check %s: FAIL (%s)" % (name, why) for name, why in results]
+    failed = [name for name, why in results if why is not None]
+    out.append("PADS FAIL: " + ", ".join(failed) if failed else "PADS PASS")
+    return out, 1 if failed else 0
+
+
 def main(argv):
     if len(argv) == 3 and argv[0] == "state" and state_test(argv[2]):
         return 0 if any(map(state_test(argv[2]), read_states(argv[1]))) else 1
@@ -633,11 +890,15 @@ def main(argv):
         lines, code = f10(argv[1])
         print("\n".join(lines))
         return code
+    if len(argv) == 2 and argv[0] in ("touch", "pads"):
+        lines, code = (touch if argv[0] == "touch" else pads)(argv[1])
+        print("\n".join(lines))
+        return code
     if len(argv) == 2 and argv[0] == "movie":
         lines, code = movie(argv[1])
         print("\n".join(lines))
         return code
-    print("usage: smoke_check.py state FILE frontend|game|quit|page=N | count FILE | verdict DIR | movie DIR | f10 DIR", file=sys.stderr)
+    print("usage: smoke_check.py state FILE frontend|game|quit|page=N | count FILE | verdict DIR | movie DIR | f10 DIR | touch DIR | pads DIR", file=sys.stderr)
     return 2
 
 

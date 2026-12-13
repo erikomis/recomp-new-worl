@@ -4,7 +4,7 @@
 # A script (word SMOKE, mode smoke) is:
 #   session_open SMOKE smoke      lock, traps, preflight, app and data on the tablet
 #   session_launch ENVFILE [ARGSFILE]
-#   wait_state page=8 60 ...      the steps; shot, key, pad, check, pull_state
+#   wait_state page=8 60 ...      the steps; shot, key, pad, finger, uinput_bg, check, pull_state
 #   session_pull                  the evidence that every verdict needs
 #   stop_app; session_finish verdict|movie     the judge, the cleanup read-back, the exit
 # Exit codes: 0 PASS, 1 FAIL, 2 the run could not happen (cannot).
@@ -22,6 +22,7 @@ session_open() {
     D=$REPO/work/android/$2-$(date +%Y%m%d-%H%M%S)
     mkdir -p "$D" || { print -u2 "$2: cannot make $D"; exit 2 }
     started=0 stopped=0 pid=
+    session_bg=()
     say "$2: evidence in $D"
     device_lock "android s1 $2" || cannot "$1 FAIL: device busy (the device lock $GTA2_DEVICE_LOCK stayed held)"
     zshexit_functions+=(session_cleanup)
@@ -64,7 +65,9 @@ stop_app() {
 # unwinding as each function the hook calls returns, so a second command after one such call never ran
 # (the lock stayed held). Only builtins and programs here; device_unlock's test is written out.
 session_cleanup() {
-    local owner
+    local owner p
+    # Background helpers (uinput_pad.sh) first: TERM makes each end its device and check it is gone.
+    for p in $session_bg; do kill -TERM $p 2>/dev/null && wait $p 2>/dev/null; done
     if (( started && ! stopped )); then
         stopped=1
         zsh "$TOOLS/stop.sh" >> "$D/run.txt" 2>&1
@@ -91,6 +94,26 @@ wait_state() {
 pad() { zsh "$TOOLS/pad.sh" "$@" 2>&1 | tee -a "$D/run.txt" >&2 }
 key() { zsh "$TOOLS/key.sh" "$@" 2>&1 | tee -a "$D/run.txt" >&2 }
 shot() { zsh "$TOOLS/shot.sh" "$D/$1" 2>&1 | tee -a "$D/run.txt" >&2 }
+# finger ARGS: tools/android/touch.sh on the overlay's controls (touch is a command's name, hence finger).
+finger() { zsh "$TOOLS/touch.sh" "$@" 2>&1 | tee -a "$D/run.txt" >&2 }
+# uinput_bg OUT SECONDS [A_AT_S]: tools/android/uinput_pad.sh in the background, its output in D/OUT; its pid in
+# upid and in session_bg, which the exit hook ends (TERM: the device removed and checked gone) if the run ends early.
+uinput_bg() {
+    uout=$1; shift
+    zsh "$TOOLS/uinput_pad.sh" "$@" > "$D/$uout" 2>&1 &
+    upid=$!
+    session_bg+=($upid)
+    say "uinput_pad.sh $* started (pid $upid, output in $uout)"
+}
+# uinput_wait: waits for the last uinput_bg's script; its output goes into run.txt. Returns its exit code.
+uinput_wait() {
+    local rc=0
+    wait $upid || rc=$?
+    session_bg=(${session_bg:#$upid})
+    cat "$D/$uout" >> "$D/run.txt"
+    say "uinput_pad.sh (pid $upid) ended with exit $rc: $(tail -1 "$D/$uout")"
+    return $rc
+}
 # sleep_until T0 SECS: sleeps until SECS after $EPOCHREALTIME T0 (not at all when that is past).
 sleep_until() { local left=$(( $2 - (EPOCHREALTIME - $1) )); (( left > 0 )) && sleep $left; return 0 }
 

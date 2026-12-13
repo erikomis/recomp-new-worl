@@ -25,6 +25,8 @@
 # 11. tools/android/check_gpu_symbols.py against llvm-nm-style listings
 #     (tests/android/check_gpu_symbols_test.py), then against the last build
 #     (build-android's objects, with the NDK's llvm-nm), when there is one.
+# 12. The touch overlay's layout (tests/android/TouchLayoutTest.java, beside
+#     android/app/java/io/github/gta2recomp/TouchLayout.java, javac --release 11).
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -43,6 +45,15 @@ cc -std=c17 -Wall -Wextra -Werror -DGTA2_PAD_PARSE_ONLY -I "$REPO/src/android" \
     "$REPO/tests/android/android_pad_test.c" "$REPO/src/android/gta2_android_pad.c" \
     -o "$tmp/android_pad_test"
 "$tmp/android_pad_test"
+
+# The touch overlay's layout: plain Java, compiled with the JDK the APK's javac uses (tools/android/package_apk.sh).
+(
+    JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}
+    mkdir "$tmp/touch"
+    "$JAVA_HOME/bin/javac" -nowarn --release 11 -encoding UTF-8 -d "$tmp/touch" "$REPO/tests/android/TouchLayoutTest.java" \
+        "$REPO/android/app/java/io/github/gta2recomp/TouchLayout.java"
+    "$JAVA_HOME/bin/java" -cp "$tmp/touch" io.github.gta2recomp.TouchLayoutTest
+)
 
 # env.sh after the compile test, which needs nothing from it.
 source "$REPO/tools/android/env.sh"
@@ -150,6 +161,74 @@ echo "$@" >> "$FAKE_ADB_LOG"' > "$tmp/fakebin/adb"
     print "launch.sh without the lock: exit 2, no device call"
 )
 
+# touch.sh and uinput_pad.sh: without the device lock, exit 2 before any device call; with it, touch.sh taps,
+# holds and pushes at the newest "[touch] layout" line of the game's log (a fake adb serves two, records calls).
+(
+    mkdir "$tmp/tfake"
+    cat > "$tmp/tfake/adb" <<'FAKE'
+#!/bin/sh
+shift 2
+echo "$@" >> "$FAKE_ADB_LOG"
+case "$*" in
+"exec-out run-as io.github.gta2recomp cat files/log/gta2-last.log")
+    echo "[touch] layout 1280x800 at 0,0: stick=176,608,136 a=1104,704,60 b=1200,608,60 x=1008,608,60 y=1104,512,60 lb=1008,400,48 rb=1200,400,48 start=712,56,40 f10=568,56,40"
+    echo "[pad] GTA2 touch connected"
+    echo "[touch] layout 3504x2190 at 0,0: stick=482,1664,372 a=3022,1927,164 b=3285,1664,164 x=2759,1664,164 y=3022,1402,164 lb=2759,1095,131 rb=3285,1095,131 start=1949,153,110 f10=1555,153,110" ;;
+*"exec uinput -"*)    # the device is listed from its registration to the end of uinput's input
+    echo "remote pid 4242"; cat > "$FAKE_UI_SCRIPT.part"; mv "$FAKE_UI_SCRIPT.part" "$FAKE_UI_SCRIPT" ;;
+"shell dumpsys input") [ -f "$FAKE_UI_SCRIPT.part" ] && [ -z "$FAKE_UI_UNLISTED" ] && echo "  2: GTA2 test gamepad" ;;
+esac
+exit 0
+FAKE
+    chmod +x "$tmp/tfake/adb"
+    export FAKE_ADB_LOG=$tmp/tfake.log PATH=$tmp/tfake:$PATH
+    fail() { print -r -- "touch.sh: FAIL, $*" >&2; exit 1 }
+    for cmd in "touch.sh tap a" "uinput_pad.sh 5"; do
+        : > "$FAKE_ADB_LOG"
+        rc=0; GTA2_DEVICE_LOCK=$tmp/no-such.lock zsh "$REPO/tools/android/${=cmd}" >/dev/null 2>&1 || rc=$?
+        (( rc == 2 )) && [[ ! -s $FAKE_ADB_LOG ]] || fail "$cmd without the lock: exit $rc, device calls: $(<$FAKE_ADB_LOG)"
+    done
+    export GTA2_DEVICE_LOCK=$tmp/touch.lock
+    mkdir "$GTA2_DEVICE_LOCK"
+    print -r -- "recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
+    calls() { : > "$FAKE_ADB_LOG"; zsh "$REPO/tools/android/touch.sh" "$@" > "$tmp/touch.out" 2>&1 || fail "touch.sh $* exited $?: $(<$tmp/touch.out)"
+              grep '^shell' "$FAKE_ADB_LOG" | tr '\n' ';' }
+    [[ $(calls tap rb) == "shell input tap 3285 1095;" ]] || fail "tap rb: $(<$FAKE_ADB_LOG)"
+    [[ $(<$tmp/touch.out) == "touch: tap rb at 3285,1095 for 0 ms" ]] || fail "tap rb said '$(<$tmp/touch.out)'"
+    [[ $(calls b 1500) == "shell input swipe 3285 1664 3285 1664 1500;" ]] || fail "b 1500: $(<$FAKE_ADB_LOG)"
+    # 0.9r of 372 is 335 (rounded): up to 1664 - 335, left to 482 - 335.
+    [[ $(calls stick up 1) == "shell input motionevent DOWN 482 1664;shell input motionevent MOVE 482 1329;shell input motionevent UP 482 1329;" ]] \
+        || fail "stick up: $(<$FAKE_ADB_LOG)"
+    [[ $(calls stick-down left) == "shell input motionevent DOWN 482 1664;shell input motionevent MOVE 147 1664;" ]] \
+        || fail "stick-down left: $(<$FAKE_ADB_LOG)"
+    [[ $(calls at 1752 1095) == "shell input tap 1752 1095;" ]] || fail "at: $(<$FAKE_ADB_LOG)"
+    rc=0; zsh "$REPO/tools/android/touch.sh" tap z >/dev/null 2>&1 || rc=$?
+    (( rc == 1 )) || fail "an unknown control gave exit $rc, not 1"
+    print "touch.sh: no lock, no call (uinput_pad.sh too); tap, hold, stick and at go to the newest layout's coordinates"
+
+    # uinput_pad.sh: the script registers the pad and presses A at A_AT_S; the device is gone at the end, and
+    # after a TERM; a pad dumpsys input never lists is exit 2.
+    export FAKE_UI_SCRIPT=$tmp/ui.json FAKE_UI_UNLISTED=
+    ufail() { print -r -- "uinput_pad.sh: FAIL, $*" >&2; exit 1 }
+    out=$(zsh "$REPO/tools/android/uinput_pad.sh" 3 1 2>&1) || ufail "a 3 s pad exited $?: $out"
+    [[ $out == *"registered (remote pid 4242) for 3 s, BTN_SOUTH at 1 s"*"GTA2 test gamepad gone" ]] || ufail "said: $out"
+    [[ ! -e $FAKE_UI_SCRIPT.part ]] || ufail "the device is still listed after the end"
+    for want in '"name": "GTA2 test gamepad", "vid": 0x045e, "pid": 0x02ea' '"BTN_SOUTH", 1' '"BTN_SOUTH", 0' \
+            '"ABS_HAT0Y"' '"BTN_THUMBR"' '"command": "delay", "duration": 1000}'; do
+        grep -qF -- "$want" "$FAKE_UI_SCRIPT" || ufail "the script has no $want"
+    done
+    rm -f "$FAKE_UI_SCRIPT"
+    zsh "$REPO/tools/android/uinput_pad.sh" 60 > "$tmp/ui.out" 2>&1 &
+    upid=$!
+    for (( i = 0; i < 40; i++ )); do [[ -e $FAKE_UI_SCRIPT.part ]] && break; sleep 0.25; done
+    sleep 1
+    kill -TERM $upid; rc=0; wait $upid || rc=$?
+    (( rc == 130 )) && [[ ! -e $FAKE_UI_SCRIPT.part ]] || ufail "TERM: exit $rc, device listed: $([[ -e $FAKE_UI_SCRIPT.part ]] && echo yes || echo no): $(<$tmp/ui.out)"
+    rc=0; FAKE_UI_UNLISTED=1 zsh "$REPO/tools/android/uinput_pad.sh" 3 >/dev/null 2>&1 || rc=$?
+    (( rc == 2 )) || ufail "an unlisted pad gave exit $rc, not 2"
+    print "uinput_pad.sh: registered, A pressed and gone at the end; gone after a TERM; an unlisted pad is exit 2"
+)
+
 # A fake adb on PATH for the next three blocks: it keeps the tablet's files/ in $FAKE_DEV, answers what
 # tablet_preflight and launch.sh ask from FAKE_* variables, and logs every call.
 fake_adb_bin() {
@@ -178,6 +257,8 @@ case "$*" in
 "shell dumpsys activity activities") [ -n "$FAKE_TOP" ] && echo "  topResumedActivity=ActivityRecord{1 u0 $FAKE_TOP t1}" ;;
 "shell dumpsys window") [ -n "$FAKE_KG" ] && echo "  isKeyguardShowing=$FAKE_KG" ;;
 "shell cmd package resolve-activity"*) echo "com.launcher/.Home" ;;
+*"exec uinput -"*) echo "remote pid 4242"; touch "$FAKE_DEV/../ui.on"; cat > /dev/null; rm -f "$FAKE_DEV/../ui.on" ;;
+"shell dumpsys input") [ -f "$FAKE_DEV/../ui.on" ] && echo "  2: GTA2 test gamepad" ;;
 esac
 exit 0
 FAKE
@@ -276,7 +357,10 @@ FAKE
     # No launch, no stop: the hook only stops an app this run started.
     rc=0; out=$(run_session 'session_open TST tst; cannot "TST FAIL: early"' 2>/dev/null) || rc=$?
     ! stopped && [[ ! -d $GTA2_DEVICE_LOCK ]] || fail "(c) a run that never launched stopped the app or kept the lock"
-    print "session.sh: cleanup failure is FAIL: cleanup; a silent preflight is exit 2; cannot and TERM stop the app and free the lock"
+    # (d) A uinput pad still running when the run ends early is ended by the exit hook: the device is gone.
+    rc=0; out=$(run_session 'session_open TST tst; uinput_bg u.txt 60; for i in {1..40}; do [[ -e $FAKE_DEV/../ui.on ]] && break; sleep 0.25; done; cannot "TST FAIL: early"' 2>/dev/null) || rc=$?
+    (( rc == 2 )) && [[ ! -e $FAKE_DEV/../ui.on && ! -d $GTA2_DEVICE_LOCK ]] || fail "(d) uinput pad: exit $rc, device left: $([[ -e $FAKE_DEV/../ui.on ]] && echo yes || echo no)"
+    print "session.sh: cleanup failure is FAIL: cleanup; a silent preflight is exit 2; cannot and TERM stop the app and free the lock; a running uinput pad is ended"
 )
 
 (cd "$REPO" && python3 -I tools/android/check_sources.py)
