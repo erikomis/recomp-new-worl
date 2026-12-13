@@ -1,0 +1,224 @@
+/* GTA2 on Android (docs/android.md): the app's entry. SDLActivity loads
+ * libmain.so and calls SDL_main on its SDL thread. This file:
+ *   1. starts the log (gta2_android_log.c) and says what this build is;
+ *   2. sets the game's variables: the defaults, then files/env.txt, then the
+ *      ones Android forces;
+ *   3. reserves the guest's 4 GB at RECOMP_MEM_BASE (hle_mem_init) and
+ *      proves the checked reads work on this device (android_vm_read);
+ *   4. runs the Mac's main (gta2_host_main, src/macos/gta2_main.c) on a
+ *      thread with a 64 MB stack, as
+ *        gta2 --run --fullscreen --game <files>/gta2/game [files/args.txt lines]
+ *   5. ends the process with the game's code, so a relaunch is a fresh process.
+ *
+ * files/env.txt: "VAR=value" lines, set with overwrite after the defaults; a
+ * line whose first non-blank character is '#' is a comment; a value that
+ * starts with @FILES@ has it replaced by the files folder.
+ * files/args.txt: one extra argument per line (empty lines skipped). */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <inttypes.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define SDL_MAIN_HANDLED
+#include <SDL2/SDL.h>
+#include "win32hle.h"
+#include "android_vm_read.h"
+#include "gta2_android_log.h"
+
+int gta2_host_main(int argc, char **argv);   /* src/macos/gta2_main.c's main, renamed by cmake/Gta2Android.cmake */
+
+#define GAME_STACK (64u << 20)
+#define MAX_ARGS 64
+
+static char s_files[1024];
+
+/* value with a leading @FILES@ replaced by the files folder, into out */
+static void expand(const char *value, char *out, size_t n) {
+    static const char tok[] = "@FILES@";
+    if (!strncmp(value, tok, sizeof tok - 1)) snprintf(out, n, "%s%s", s_files, value + sizeof tok - 1);
+    else snprintf(out, n, "%s", value);
+}
+
+static void set_var(const char *name, const char *value) {
+    char v[2048];
+    expand(value, v, sizeof v);
+    setenv(name, v, 1);
+}
+
+static int valid_name(const char *s, size_t n) {
+    if (!n || !(s[0] == '_' || (s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))) return 0;
+    for (size_t i = 1; i < n; i++)
+        if (!(s[i] == '_' || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9')))
+            return 0;
+    return 1;
+}
+
+static void chomp(char *s) {
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == '\n' || s[n - 1] == '\r')) s[--n] = 0;
+}
+
+static void read_env_txt(void) {
+    char path[1100], line[2048];
+    snprintf(path, sizeof path, "%s/env.txt", s_files);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    for (int no = 1; fgets(line, sizeof line, f); no++) {
+        chomp(line);
+        const char *p = line + strspn(line, " \t");
+        if (!*p || *p == '#') continue;
+        const char *eq = strchr(p, '=');
+        if (!eq || !valid_name(p, (size_t)(eq - p))) {
+            printf("[android] env.txt line %d is not VAR=value: ignored\n", no);
+            continue;
+        }
+        char name[256];
+        snprintf(name, sizeof name, "%.*s", (int)(eq - p), p);
+        set_var(name, eq + 1);
+        printf("[android] env.txt: %s=%s\n", name, getenv(name));
+    }
+    fclose(f);
+}
+
+/* argv: gta2 --run --fullscreen --game <files>/gta2/game, then files/args.txt's lines */
+static int build_args(char **argv) {
+    static char game[1100], extra[MAX_ARGS][1024];
+    snprintf(game, sizeof game, "%s/gta2/game", s_files);
+    int argc = 0;
+    argv[argc++] = "gta2";
+    argv[argc++] = "--run";
+    argv[argc++] = "--fullscreen";
+    argv[argc++] = "--game";
+    argv[argc++] = game;
+    char path[1100];
+    snprintf(path, sizeof path, "%s/args.txt", s_files);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        char line[1024];
+        for (int k = 0; fgets(line, sizeof line, f);) {
+            chomp(line);
+            if (!line[0]) continue;
+            if (argc == MAX_ARGS) {
+                printf("[android] args.txt: more than %d arguments, the rest ignored\n", MAX_ARGS - 5);
+                break;
+            }
+            snprintf(extra[k], sizeof extra[k], "%s", line);
+            printf("[android] args.txt: %s\n", extra[k]);
+            argv[argc++] = extra[k++];
+        }
+        fclose(f);
+    }
+    argv[argc] = NULL;
+    return argc;
+}
+
+/* The /proc/self/maps line whose range holds addr. */
+static void log_maps_line(uintptr_t addr) {
+    FILE *f = fopen("/proc/self/maps", "r");
+    char line[512];
+    int found = 0;
+    if (f) {
+        while (!found && fgets(line, sizeof line, f)) {
+            uintptr_t lo, hi;
+            if (sscanf(line, "%" SCNxPTR "-%" SCNxPTR, &lo, &hi) == 2 && lo <= addr && addr < hi) {
+                chomp(line);
+                printf("[android] maps: %s\n", line);
+                found = 1;
+            }
+        }
+        fclose(f);
+    }
+    if (!found) printf("[android] maps: no line holds %#" PRIxPTR "%s\n", addr, f ? "" : " (/proc/self/maps unreadable)");
+}
+
+/* The checked reads (android_vm_read, process_vm_readv) on this device: a
+ * local variable reads, the guest block's reserved (PROT_NONE) page 0x10000
+ * fails with EFAULT and no signal. */
+static void check_reads(void) {
+    volatile uint64_t local = 0x4754413200000000ull | (uint64_t)getpid();
+    uint64_t got = 0;
+    errno = 0;
+    if (!android_vm_read((const void *)&local, &got, sizeof got)) {
+        printf("[android] checked reads broken: a mapped page did not read (errno %d, %s)\n", errno, strerror(errno));
+        return;
+    }
+    if (got != local) {
+        printf("[android] checked reads broken: a mapped page read %#" PRIx64 ", not %#" PRIx64 "\n", got, (uint64_t)local);
+        return;
+    }
+    const void *reserved = (const void *)((uintptr_t)g_mem_base + 0x10000u);
+    uint8_t buf[16];
+    errno = 0;
+    if (android_vm_read(reserved, buf, sizeof buf)) {
+        printf("[android] checked reads broken: the reserved page at %p read\n", reserved);
+        return;
+    }
+    if (errno != EFAULT) {
+        printf("[android] checked reads broken: the reserved page at %p failed with errno %d (%s), not EFAULT\n", reserved,
+               errno, strerror(errno));
+        return;
+    }
+    printf("[android] checked reads: a mapped page reads, a reserved page does not\n");
+}
+
+struct game { int argc; char **argv; int rc; };
+
+static void *game_thread(void *arg) {
+    struct game *g = arg;
+    g->rc = gta2_host_main(g->argc, g->argv);
+    return NULL;
+}
+
+__attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
+    (void)argc, (void)argv;                  /* SDLActivity's own; the game's are built below */
+    const char *files = SDL_AndroidGetInternalStoragePath();
+    snprintf(s_files, sizeof s_files, "%s", files ? files : "/data/local/tmp/gta2");
+    mkdir(s_files, 0700);
+    gta2_android_log_start(s_files);
+    printf("[android] GTA2 stage 0, files at %s\n", s_files);
+    printf("[android] Bink movies: no decoder in this build (stage 1): each movie ends at once\n");
+
+    set_var("HLE_EXE_PATH", "@FILES@/gta2/gta2");
+    read_env_txt();
+    const char *d3d = getenv("GTA2_SOFTWARE_D3D");
+    if (d3d && strcmp(d3d, "1")) printf("[android] env.txt's GTA2_SOFTWARE_D3D=%s overruled: 1 (no Direct3D on the GPU in stage 0)\n", d3d);
+    set_var("GTA2_SOFTWARE_D3D", "1");
+
+    hle_mem_init();                          /* the guest's 4 GB, or hle_fatal */
+#ifdef RECOMP_MEM_BASE
+    printf("[android] guest memory at %#" PRIxPTR " (RECOMP_MEM_BASE), 4 GB reserved\n", (uintptr_t)g_mem_base);
+#else
+    printf("[android] guest memory at %#" PRIxPTR " (chosen at run time), 4 GB reserved\n", (uintptr_t)g_mem_base);
+#endif
+    log_maps_line((uintptr_t)g_mem_base);
+    check_reads();
+
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+
+    static char *args[MAX_ARGS + 1];
+    struct game g = { build_args(args), args, 1 };   /* rc 1 unless the game runs and says otherwise */
+    pthread_attr_t attr;
+    pthread_t th;
+    pthread_attr_init(&attr);
+    int err = pthread_attr_setstacksize(&attr, GAME_STACK);
+    if (!err) {
+        printf("[android] game thread: 64 MB stack\n");
+        err = pthread_create(&th, &attr, game_thread, &g);
+    }
+    pthread_attr_destroy(&attr);
+    if (err) {
+        printf("[android] no game thread: %s\n", strerror(err));
+    } else {
+        pthread_join(th, NULL);
+        printf("[android] game returned %d\n", g.rc);
+    }
+    gta2_android_log_stop();
+    exit(g.rc);
+}

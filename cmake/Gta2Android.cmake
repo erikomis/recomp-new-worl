@@ -165,6 +165,8 @@ add_library(gta2_android SHARED
     src/android/gta2_android_nogpu.c
     src/android/android_vm_read.c
     src/android/android_sha256.c
+    src/android/gta2_android_main.c
+    src/android/gta2_android_log.c
     ${GTA2_ANDROID_HLE_SOURCES}
     ${GTA2_RECOMP_SOURCES}
     ${DMAVIDEO_RECOMP_SOURCES}
