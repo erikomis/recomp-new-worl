@@ -8,7 +8,7 @@
 #   it goes into the APK or into git.
 # - Sends player/ (the saves) only when the tablet has no
 #   files/gta2/game/player, so a second push keeps what the owner has played.
-# - Writes files/gta2/gta2-android.ini with the stage-0 defaults when it is
+# - Writes files/gta2/gta2-android.ini with the stage-0 defaults (1168x730, 30 frames a second: the frame-rate rule's result, docs/android.md) when it is
 #   absent or with --reset-ini; --res and --fps change those defaults. An ini
 #   that is there already (F10's changes) is kept, and --res/--fps do nothing.
 # - Refuses (exit 2) when the APK is not installed or /data has under 1 GB
@@ -35,7 +35,7 @@ on_tablet() {
     return $st
 }
 
-reset_ini=0 res=1752x1095 fps=60 res_set=0
+reset_ini=0 res=1168x730 fps=30 res_set=0
 while (( $# )); do
     case $1 in
     --reset-ini) reset_ini=1 ;;

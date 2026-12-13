@@ -5021,3 +5021,34 @@ modelo desenhado tem escala diferente de 1 (`g3c_entry_scale(en, alt)`): o model
 
 **Instalação:** não feita por esta tarefa (a pasta `build-macos/bin/gta3-cars` é usada por outras execuções);
 fica com o controlador, após a revisão final.
+
+## GTA 2 no Android, etapa 0 (12 de dezembro de 2026)
+
+**O que foi entregue:** o jogo 2D do GTA 2 roda no tablet do dono (Lenovo TB390FU, serial `HND2UPL6`) com o Direct3D por software do win32hle sobre o SDL2. A tradução é a mesma do Mac, recompilada com `RECOMP_MEM_BASE=0x2000000000`. Os detalhes, os comandos e os formatos estão em `docs/android.md`.
+
+**A prova:** `tools/android/smoke.sh` termina em `SMOKE PASS` em todas as seis execuções da tarefa final, com as 12 verificações `ok` (boot, reads, settings, frontend, in_game, pad, walk, keyboard, audio, screens, no_crash, alive). O menu foi alcançado, o jogo começou, o boneco andou com o gamepad virtual (pelo menos 3 posições distintas entre as amostras com movimento segurado), o Esc do teclado abriu a pergunta de sair, o mixer abriu e um player ficou ativo no `dumpsys audio`, as capturas não eram pretas nem uniformes e o aplicativo seguia vivo antes da parada.
+
+**Números medidos** (quadros desenhados por segundo andando, duas execuções cada):
+
+| Ajuste | Execução 1 | Execução 2 |
+|---|---|---|
+| 1752x1095, 60 fps | 18,8 | 18,7 |
+| 1168x730, 60 fps | 21,6 | 22,7 |
+| 1168x730, 30 fps | 23,0 | 22,8 |
+
+**A regra de desempenho:** abaixo de 50, a resolução cai para 1168x730; ainda abaixo, `fps=30`. As duas etapas foram aplicadas e a taxa continua abaixo da meta (cerca de 23 contra 30). O padrão de `push_data.sh` passou a ser **1168x730, fps=30**, o melhor ajuste que passa. Nada mais foi ajustado. O limite é o rasterizador por software na CPU; **a correção real é a etapa 2 (Direct3D sobre Vulkan, na GPU)**.
+
+**Evidências** (git-ignoradas, em `work/android/t6/`): `smoke-20261212-234233`, `-234330` (padrão), `-234449`, `-234542` (1168x730), `-234659`, `-234752` (1168x730, 30 fps); mais `build.txt`, `package-push.txt`, `mac-gate.txt` e `host-tests.txt`. Última linha de cada `result.txt`: `SMOKE PASS`.
+
+**Olhadas nas capturas finais** (`-234752`): menu principal do GTA 2 com PLAY em vermelho, OPTIONS e QUIT; no jogo, a praça avermelhada sob o letreiro "JESUS SAVES" com as barras de respeito, a pontuação e os corações; depois da caminhada, o telhado escuro com a seta do jogador e a legenda do ponto de salvamento; e a pergunta "Is that it?" com ENTER e ESC.
+
+**Tamanhos e tempos:** `libmain.so` com 37.675.560 bytes; APK com 40.100.961 bytes; envio dos dados (384 MB, 333 arquivos) em cerca de 16,5 s; do início ao menu, cerca de 4 s.
+
+**Decisões e desvios que valem:**
+- AN1: os itens 3D e de imagem do F10 ficam escondidos no Android; F9 registra que o 3D precisa do Vulkan (etapa 3).
+- AN4 e AN5: trava compartilhada do aparelho; nenhuma execução interrompe outro aplicativo (espera até 9 minutos, sem fechar nada).
+- AN6: o log vai para um arquivo (`files/log/gta2-last.log`), para sobreviver ao `_exit`.
+- AN7: a abertura (Bink) não termina sozinha; o primeiro início pede uma tecla até a etapa 1.
+- O Mac não mudou: arquivos compartilhados só mudam dentro de `#ifdef __ANDROID__`.
+
+**Não verificado de propósito:** um gamepad físico (só à mão; o DualSense do dono usa o mesmo caminho do SDL), segundo plano e retomada (etapa 1) e os filmes (etapa 1).

@@ -26,7 +26,7 @@
 # 5. Walk: the stick up for 10 s; walk.png and dumpsys audio at 5 s; the log's
 #    line counts at its start and end in walk_lines.txt.
 # 6. Esc by key.sh, the quit prompt (<= 8 s), quit.png.
-# 7. Pull the log, the state, logcat of the app's pid, its uid and the ini;
+# 7. Pull the log, the app's pid (alive.txt), the state, logcat of the app's pid, its uid and the ini;
 #    stop.sh; the verdict. A missed wait goes straight to 7, so a failure
 #    still leaves its evidence.
 set -u
@@ -156,8 +156,10 @@ play() {
     sleep 3
     shot game.png || return 1
     # --- 5. Walk ---
-    local first t0
+    local first t0 states_first
     first=$(log_lines)
+    pull_state
+    states_first=$(check count "$D/state.jsonl")
     [[ $first == <-> ]] || { say "the log's line count: '$first'"; return 1 }
     t0=$EPOCHREALTIME
     pad up 10000 || return 1
@@ -166,6 +168,8 @@ play() {
     $ADB shell dumpsys audio </dev/null > "$D/audio.txt" 2>&1
     sleep_until $t0 10.5
     print -r -- "$first $(log_lines)" > "$D/walk_lines.txt"
+    pull_state
+    print -r -- "$states_first $(check count "$D/state.jsonl")" > "$D/walk_states.txt"
     say "walk: log lines $(<"$D/walk_lines.txt")"
     # --- 6. Keyboard ---
     key esc || return 1
@@ -182,6 +186,8 @@ play || say "a step missed: straight to the pull and the verdict"
 
 # --- 7. Pull and judge ---
 pull_state
+# Still alive before our own stop: the pid from launch against pidof now.
+print -r -- "${pid} $($ADB shell pidof $PKG </dev/null 2>/dev/null | tr -d '\r' | awk '{print $1}')" > "$D/alive.txt"
 zsh "$TOOLS/log.sh" > "$D/gta2.log" 2>>"$D/run.txt" || say "log.sh failed"
 [[ -n $pid ]] && $ADB logcat -d --pid=$pid </dev/null > "$D/logcat.txt" 2>>"$D/run.txt"
 $ADB shell cmd package list packages -U $PKG </dev/null | tr -d '\r' > "$D/uid.txt"

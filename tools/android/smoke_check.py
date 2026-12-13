@@ -6,6 +6,10 @@
         frontend == 1, game means frontend == 0 and game_state == 1, quit means
         quit_prompt == 1; exit 1 otherwise (no such entry, or no file yet).
 
+    python3 -I tools/android/smoke_check.py count FILE
+        prints how many "state" entries the state log FILE holds (smoke.sh
+        notes it at the start and end of the walk).
+
     python3 -I tools/android/smoke_check.py verdict DIR
         judges the evidence tools/android/smoke.sh left in DIR: one line per
         check, "check <name>: ok" or "check <name>: FAIL (<why>)", then the
@@ -15,7 +19,9 @@
 DIR holds gta2.log, state.jsonl, logcat.txt, audio.txt (dumpsys audio during
 the walk), uid.txt (cmd package list packages -U), ini.txt (the game's ini on
 the tablet), walk_lines.txt ("A B": the log's line counts when the walk began
-and ended) and the screenshots frontend.png, game.png, walk.png and quit.png.
+and ended), walk_states.txt ("A B": the same for the state log's entries),
+alive.txt ("LAUNCH NOW": the app's pid at launch and from pidof just before
+its stop; NOW empty when it was gone) and the screenshots frontend.png, game.png, walk.png and quit.png.
 The walk check is tools/audit_gta2_macos.py's own movement check. Standard
 library only: the PNGs are read with zlib.
 """
@@ -27,12 +33,11 @@ import struct
 import sys
 import zlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from audit_gta2_macos import observations  # noqa: E402  (tools/, the Mac audit's movement check)
 
 SHOTS = ("frontend", "game", "walk", "quit")
 GRID = 64                 # a GRID x GRID sample of each screenshot
 MIN_COLOURS = 16          # distinct colours on the grid: fewer is a black or a blank screen
+MIN_STEPS = 3             # distinct positions among the held-move entries of the walk
 MIN_SPREAD = 8.0          # the grid's brightness standard deviation (0-255): less is one flat colour
 WINDOW = 5                # HLE_PRESENTTRACE's [screen] lines each count about 5 s of frames
 SCREEN_LINE = re.compile(r"^\[screen\] .*\((\d+) of them flips\)")
@@ -231,11 +236,18 @@ def verdict(folder):
         why.append("no '[pad] ... connected' line in gta2.log")
     check("pad", "; ".join(why) or None)
 
-    playing, _episodes, checks = observations(states, {}, {})
-    positions = {tuple(e["ped_position_q14"]) for e in playing}
-    check("walk", None if checks["movement"] else
-          "%d distinct positions in game, a held move %s" % (
-              len(positions), "seen" if any((e.get("held_actions") or 0) & 3 for e in playing) else "never seen"))
+    # The walk: the state entries inside the walk window (walk_states.txt) with a move held; at least
+    # MIN_STEPS distinct positions among them. Spawn drift plus an unrelated held press is not a walk.
+    window = (read_text(folder, "walk_states.txt") or "").split()
+    if len(window) == 2 and all(w.isdigit() for w in window):
+        walking = [e for e in states[int(window[0]):int(window[1])]
+                   if is_game(e) and (e.get("held_actions") or 0) & 3 and e.get("ped_position_q14")]
+        positions = {tuple(e["ped_position_q14"]) for e in walking}
+        check("walk", None if len(positions) >= MIN_STEPS else
+              "%d distinct positions among %d state entries with a held move in the walk window (at least %d)"
+              % (len(positions), len(walking), MIN_STEPS))
+    else:
+        check("walk", "walk_states.txt is not 'A B'")
 
     check("keyboard", None if any(map(is_quit, states)) else "no state entry with quit_prompt == 1")
 
@@ -278,6 +290,16 @@ def verdict(folder):
         why += ["'%s' in logcat.txt" % w for w in CRASH_LOGCAT if w in logcat]
     check("no_crash", "; ".join(why) or None)
 
+    launched, _, now = (read_text(folder, "alive.txt") or "").partition(" ")
+    now = now.strip()
+    if not now.isdigit():
+        check("alive", "the app was gone before its stop (pidof gave '%s')" % now if (read_text(folder, "alive.txt")
+              is not None) else "no alive.txt")
+    elif launched.isdigit() and launched != now:
+        check("alive", "pid %s at launch, %s at the end: the app restarted" % (launched, now))
+    else:
+        check("alive", None)
+
     out = ["check %s: ok" % name if why is None else "check %s: FAIL (%s)" % (name, why) for name, why in results]
 
     target = fps_target if fps_target is not None else "unknown"
@@ -301,11 +323,14 @@ def verdict(folder):
 def main(argv):
     if len(argv) == 3 and argv[0] == "state" and argv[2] in STATE_TESTS:
         return 0 if any(map(STATE_TESTS[argv[2]], read_states(argv[1]))) else 1
+    if len(argv) == 2 and argv[0] == "count":
+        print(len(read_states(argv[1])))
+        return 0
     if len(argv) == 2 and argv[0] == "verdict":
         lines, code = verdict(argv[1])
         print("\n".join(lines))
         return code
-    print("usage: smoke_check.py state FILE frontend|game|quit | smoke_check.py verdict DIR", file=sys.stderr)
+    print("usage: smoke_check.py state FILE frontend|game|quit | count FILE | verdict DIR", file=sys.stderr)
     return 2
 
 

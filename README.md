@@ -16,6 +16,9 @@ code.
   GTA2 there has an optional **3D view**; if you own GTA III for the Xbox,
   its cars, people, fire and street objects can be drawn with GTA III's
   models, converted from your own disc on your own machine.
+- **Android** (tablet, arm64): GTA2's 2D game, natively, with software
+  Direct3D on SDL2, a gamepad and sound; stage 0 of a path to the 3D view
+  ([docs/android.md](docs/android.md)).
 
 Built on the [pcrecomp](https://github.com/sp00nznet/pcrecomp) toolchain, with
 no commercial tools: pcrecomp's own disassembler finds the functions and its

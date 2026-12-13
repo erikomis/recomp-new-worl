@@ -50,6 +50,8 @@ LOG = [
     "[screen] 60.0 frames shown/s (300 of them flips), longest gap 39 ms; flips held 1 of 60 Hz, 0 late",  # 12: walk
     "[screen] 60.0 frames shown/s (100 of them flips), longest gap 39 ms; flips held 1 of 60 Hz, 0 late",  # 13
 ]
+WALK_STATES = "4 9\n"           # 4 state entries before the walk, 9 after: the game entries
+ALIVE = "%d %d\n" % (PID, PID)
 WALK_LINES = "10 12\n"          # the log had 10 lines when the walk began, 12 when it ended: lines 11 and 12
 
 
@@ -106,7 +108,7 @@ def write_png(path, rows, bpp=4):
                            + chunk(b"IEND", b""))
 
 
-def fixture(folder, log=None, states=None, logcat=None, ini=None, shots=None):
+def fixture(folder, log=None, states=None, logcat=None, ini=None, shots=None, alive=None):
     folder = Path(folder)
     (folder / "gta2.log").write_text("\n".join(LOG if log is None else log) + "\n")
     (folder / "state.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (STATES if states is None else states)))
@@ -120,6 +122,8 @@ def fixture(folder, log=None, states=None, logcat=None, ini=None, shots=None):
     (folder / "uid.txt").write_text("package:io.github.gta2recomp uid:%d\n" % UID)
     (folder / "ini.txt").write_text(INI if ini is None else ini)
     (folder / "walk_lines.txt").write_text(WALK_LINES)
+    (folder / "walk_states.txt").write_text(WALK_STATES)
+    (folder / "alive.txt").write_text(ALIVE if alive is None else alive)
     shots = shots or {}
     for name in ("frontend", "game", "walk", "quit"):
         write_png(folder / (name + ".png"), shots.get(name) or gradient(96, 72))
@@ -148,7 +152,7 @@ class SmokeCheckTest(unittest.TestCase):
         code, lines, err = self.verdict()
         self.assertEqual(code, 0, "\n".join(lines) + err)
         names = ["boot", "reads", "settings", "frontend", "in_game", "pad", "walk", "keyboard", "audio", "screens",
-                 "no_crash"]
+                 "no_crash", "alive"]
         self.assertEqual(lines[:len(names)], ["check %s: ok" % n for n in names])
         # The two [screen] lines inside the walk (11 and 12): (290 + 300) / 2 / 5.
         self.assertEqual(lines[len(names)], "fps: 59.0 drawn a second while walking (target 60)")
@@ -180,6 +184,39 @@ class SmokeCheckTest(unittest.TestCase):
 
     def test_wrong_res(self):
         self.assert_fails("settings", ini=INI.replace("res=1752x1095", "res=1168x730"))
+
+    def test_walk_needs_held_positions(self):
+        # Spawn drift (three positions, nothing held) plus one unrelated held press elsewhere.
+        drift = [{"kind": "metadata", "schema": 1}] + [state(1, t=1000 * i) for i in range(4)] + [
+            state(0, 1, [2613248, 2285568, 32768], 0, 0, 5000),
+            state(0, 1, [2613248, 2277376, 32768], 0, 0, 6000),
+            state(0, 1, [2612736, 2247680, 32768], 0, 0, 7000),
+            state(0, 1, [2608640, 2247680, 32768], 1, 0, 8000),
+            state(0, 1, [2608640, 2247680, 32768], 0, 1, 9000),
+        ]
+        lines = self.assert_fails("walk", states=drift)
+        self.assertTrue(any("1 distinct positions" in line for line in lines), lines)
+
+    def test_walk_outside_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = fixture(tmp)
+            (folder / "walk_states.txt").write_text("8 9\n")   # the walk window holds one entry only
+            code, lines, _err = run("verdict", folder)
+            self.assertEqual(code, 1, lines)
+            self.assertIn("walk", lines[-1])
+
+    def test_app_gone(self):
+        lines = self.assert_fails("alive", alive="%d \n" % PID)
+        self.assertTrue(any("gone before its stop" in line for line in lines), lines)
+
+    def test_app_restarted(self):
+        self.assert_fails("alive", alive="%d %d\n" % (PID, PID + 1))
+
+    def test_count_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "s.jsonl"
+            path.write_text("".join(json.dumps(e) + "\n" for e in STATES) + "{torn")
+            self.assertEqual(run("count", path)[1], ["9"])
 
     def test_state_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
