@@ -360,5 +360,79 @@ class MovieCheckTest(unittest.TestCase):
         self.assert_fails("no_crash", logcat="12-13 10:00:00.000  1  1 F libc    : Fatal signal 11 (SIGSEGV)\n")
 
 
+F10_LOG = ["[screen] menu at 4x for 360 dpi (16 px at 96 dpi, its size on a Windows desktop)"]
+F10_STATES = [{"kind": "metadata", "schema": 1}, page_state(0, 1000), state(0, 1, [1, 2, 3], 0, 0, 9000),
+              state(0, 1, [1, 2, 3], 0, 1, 12000)]
+
+
+def f10_fixture(folder, log=None, states=None, shots=None, alive=None, logcat=None):
+    folder = Path(folder)
+    (folder / "gta2.log").write_text("\n".join(F10_LOG if log is None else log) + "\n")
+    (folder / "state.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (F10_STATES if states is None else states)))
+    (folder / "logcat.txt").write_text(logcat if logcat is not None else "12-13 10:00:00.000  %d  %d I SDL     : x\n" % (PID, PID))
+    (folder / "alive.txt").write_text(ALIVE if alive is None else alive)
+    base, menu = noisy(96, 72, 3), noisy(96, 72, 5)
+    shots = {"menu0": base, "f10": menu, "closed": base, "quit": menu, **(shots or {})}
+    for name, rows in shots.items():
+        write_png(folder / (name + ".png"), rows)
+    return folder
+
+
+class F10CheckTest(unittest.TestCase):
+    def f10(self, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            return run("f10", f10_fixture(tmp, **kw))
+
+    def assert_fails(self, name, **kw):
+        code, lines, err = self.f10(**kw)
+        self.assertEqual(code, 1, "\n".join(lines) + err)
+        self.assertEqual(lines[-1], "F10 FAIL: " + name, lines)
+        self.assertTrue(any(line.startswith("check %s: FAIL (" % name) for line in lines), lines)
+
+    def test_f10_pass(self):
+        code, lines, err = self.f10()
+        self.assertEqual(code, 0, "\n".join(lines) + err)
+        names = ["scale", "opened", "back_menu", "back_quit", "alive", "no_crash"]
+        self.assertEqual(lines, ["check %s: ok" % n for n in names] + ["F10 PASS"])
+
+    def test_f10_small(self):
+        self.assert_fails("scale", log=["[screen] menu at 1x for 360 dpi (16 px at 96 dpi, its size on a Windows desktop)"])
+
+    def test_f10_wrong_scale(self):
+        # 3x is not clamp(lroundf(360 / 96), 1, 8) = 4.
+        self.assert_fails("scale", log=["[screen] menu at 3x for 360 dpi (16 px at 96 dpi, its size on a Windows desktop)"])
+
+    def test_f10_no_line(self):
+        self.assert_fails("scale", log=["[screen] 60.1 frames shown/s (310 of them flips)"])
+
+    def test_f10_scale_rounds_and_clamps(self):
+        for dpi, scale in (("144", 2), ("143", 1), ("1000", 8)):
+            code, lines, _ = self.f10(log=["[screen] menu at %dx for %s dpi (x)" % (scale, dpi)])
+            self.assertEqual(lines[0] == "check scale: ok", scale >= 2, (dpi, lines))
+
+    def test_f10_not_opened(self):
+        self.assert_fails("opened", shots={"f10": noisy(96, 72, 3)})
+
+    def test_f10_not_closed(self):
+        self.assert_fails("back_menu", shots={"closed": noisy(96, 72, 5)})
+
+    def test_f10_back_no_quit(self):
+        self.assert_fails("back_quit", states=F10_STATES[:3])
+
+    def test_f10_app_left(self):
+        self.assert_fails("alive", alive="%d \n" % PID)
+
+    def test_f10_crash(self):
+        self.assert_fails("no_crash", logcat="12-13 10:00:00.000  1  1 F libc    : Fatal signal 11 (SIGSEGV)\n")
+
+    def test_f10_missing_shot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = f10_fixture(tmp)
+            (folder / "closed.png").unlink()
+            code, lines, _ = run("f10", folder)
+        self.assertEqual(code, 1, lines)
+        self.assertTrue(any("no closed.png" in line for line in lines), lines)
+
+
 if __name__ == "__main__":
     unittest.main()

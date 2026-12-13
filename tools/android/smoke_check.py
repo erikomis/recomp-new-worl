@@ -18,6 +18,14 @@
         logcat.txt, uid.txt, movie-20.png, movie-60.png, audio-intro.txt and
         audio-menu.txt (dumpsys audio during the movie and at the menu).
 
+    python3 -I tools/android/smoke_check.py f10 DIR
+        judges the evidence "stage1.sh f10" left in DIR: "check <name>: ok" or
+        "check <name>: FAIL (<why>)" per check (scale, opened, back_menu,
+        back_quit, alive, no_crash), then "F10 PASS" (exit 0) or "F10 FAIL:
+        <names>" (exit 1). DIR holds gta2.log, state.jsonl, logcat.txt,
+        alive.txt and the shots menu0.png (the menu page before F10), f10.png
+        (after F10), closed.png (after Back) and quit.png (after Back in game).
+
     python3 -I tools/android/smoke_check.py count FILE
         prints how many "state" entries the state log FILE holds (smoke.sh
         notes it at the start and end of the walk).
@@ -474,6 +482,100 @@ def movie(folder):
     return out, 1 if failed else 0
 
 
+SAME_SHARE = 0.99             # a shot that is the same picture as another agrees in this share of the grid's samples
+MENU_LINE = re.compile(r"^\[screen\] menu at (\d+)x for (\d+(?:\.\d+)?) dpi", re.M)
+
+
+def differing(a, b):
+    """How many samples of two grids differ: any channel by more than DIFF_STEP."""
+    return sum(1 for p, q in zip(a, b) if any(abs(x - y) > DIFF_STEP for x, y in zip(p, q)))
+
+
+def round_half_up(x):
+    """lroundf for x >= 0: halves away from zero."""
+    return int(x + 0.5)
+
+
+def f10(folder):
+    """The check lines and the last line of stage1.sh's f10 mode; the exit code."""
+    folder = Path(folder)
+    log = read_text(folder, "gta2.log") or ""
+    states = read_states(folder / "state.jsonl")
+    results = []
+
+    def check(name, why):
+        results.append((name, why))
+
+    lines = MENU_LINE.findall(log)
+    if not lines:
+        check("scale", "no '[screen] menu at <N>x for <D> dpi' line in gta2.log")
+    else:
+        why = []
+        for got, dpi in lines:
+            want = min(8, max(1, round_half_up(float(dpi) / 96)))
+            if int(got) != want:
+                why.append("menu at %sx for %s dpi, want %dx (clamp(lroundf(dpi/96), 1, 8))" % (got, dpi, want))
+            elif want < 2:
+                why.append("menu at %sx for %s dpi: the menu is not scaled up (at least 2x)" % (got, dpi))
+        check("scale", "; ".join(why) or None)
+
+    def grids(*names):
+        out, why = [], []
+        for name in names:
+            path = folder / (name + ".png")
+            if not path.is_file():
+                why.append("no %s.png" % name)
+                continue
+            try:
+                out.append(grid_rgb(str(path)))
+            except (ValueError, zlib.error, IndexError) as error:
+                why.append("%s.png does not read: %s" % (name, error))
+        return out, why
+
+    shots, why = grids("menu0", "f10")
+    if not why:
+        n = differing(*shots)
+        if n < MIN_DIFF * len(shots[0]):
+            why.append("f10.png and menu0.png differ in %d of %d samples (at least %.0f%%): F10 opened nothing"
+                       % (n, len(shots[0]), MIN_DIFF * 100))
+    check("opened", "; ".join(why) or None)
+
+    shots, why = grids("closed", "menu0")
+    if not why:
+        n = differing(*shots)
+        if n > (1 - SAME_SHARE) * len(shots[0]):
+            why.append("closed.png and menu0.png differ in %d of %d samples (at most %.0f%%): Back did not close the menu"
+                       % (n, len(shots[0]), (1 - SAME_SHARE) * 100))
+    check("back_menu", "; ".join(why) or None)
+
+    check("back_quit", None if any(map(is_quit, states)) else
+          "no state entry with quit_prompt == 1: Back in game did not open the quit prompt")
+
+    launched, _, now = (read_text(folder, "alive.txt") or "").partition(" ")
+    now = now.strip()
+    if read_text(folder, "alive.txt") is None:
+        check("alive", "no alive.txt")
+    elif not now.isdigit():
+        check("alive", "the app was gone before its stop (pidof gave '%s'): Back left the app" % now)
+    elif launched.isdigit() and launched != now:
+        check("alive", "pid %s at launch, %s at the end: the app restarted" % (launched, now))
+    else:
+        check("alive", None)
+
+    logcat = read_text(folder, "logcat.txt")
+    why = ["'%s' in gta2.log" % w for w in CRASH_LOG if w in log]
+    if logcat is None:
+        why.append("no logcat.txt")
+    else:
+        why += ["'%s' in logcat.txt" % w for w in CRASH_LOGCAT if w in logcat]
+    check("no_crash", "; ".join(why) or None)
+
+    out = ["check %s: ok" % name if why is None else "check %s: FAIL (%s)" % (name, why) for name, why in results]
+    failed = [name for name, why in results if why is not None]
+    out.append("F10 FAIL: " + ", ".join(failed) if failed else "F10 PASS")
+    return out, 1 if failed else 0
+
+
 def main(argv):
     if len(argv) == 3 and argv[0] == "state" and state_test(argv[2]):
         return 0 if any(map(state_test(argv[2]), read_states(argv[1]))) else 1
@@ -484,11 +586,15 @@ def main(argv):
         lines, code = verdict(argv[1])
         print("\n".join(lines))
         return code
+    if len(argv) == 2 and argv[0] == "f10":
+        lines, code = f10(argv[1])
+        print("\n".join(lines))
+        return code
     if len(argv) == 2 and argv[0] == "movie":
         lines, code = movie(argv[1])
         print("\n".join(lines))
         return code
-    print("usage: smoke_check.py state FILE frontend|game|quit|page=N | count FILE | verdict DIR | movie DIR", file=sys.stderr)
+    print("usage: smoke_check.py state FILE frontend|game|quit|page=N | count FILE | verdict DIR | movie DIR | f10 DIR", file=sys.stderr)
     return 2
 
 

@@ -134,9 +134,31 @@ gta2_android_stage_hle(gdidc.c b72716040fea00f4a15e0b637310a0e5d045dd42e9a142679
 gta2_android_stage_hle(bink.c 6318c61bce48b97140322165c6ba157dbb05e930ed8404965bf1c8885e36625c
     GTA2_ANDROID_HLE_BINK bink-gta2-layout.patch)
 set_source_files_properties("${GTA2_ANDROID_HLE_BINK}" PROPERTIES COMPILE_DEFINITIONS HLE_WITH_FFMPEG)
+
+# gta2_android_restage(<name> <in> <patch> <out var>): a file the Mac's staging already made (<in>, the audited
+# pcrecomp file with src/macos/hle-patches applied), copied into the Android stage and patched once more with
+# src/android/hle-patches/<patch>, with no fuzz. Stage 2's screen-vulkan.patch applies on this file's output.
+function(gta2_android_restage name in patch out)
+    set(diff "${CMAKE_SOURCE_DIR}/src/android/hle-patches/${patch}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${in}" "${diff}")
+    configure_file("${in}" "${_gta2_android_stage}/${name}" COPYONLY)
+    execute_process(COMMAND "${GTA2_PATCH_EXECUTABLE}" -s -F 0 -p1 -i "${diff}"
+        WORKING_DIRECTORY "${_gta2_android_stage}" RESULT_VARIABLE result
+        OUTPUT_VARIABLE out_text ERROR_VARIABLE err_text)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR
+            "${patch} no longer applies to GTA2's staged ${name} (src/macos/hle-patches/screen-present.patch changed): "
+            "rebase it. ${out_text}${err_text}")
+    endif()
+    set(${out} "${_gta2_android_stage}/${name}" PARENT_SCOPE)
+endfunction()
+# screen.c: GTA2's staged copy (cmake/Gta2Hle.cmake), then the F10 menu at the tablet's density and Back as Esc.
+gta2_android_restage(screen.c "${GTA2_HLE_SCREEN}" screen-android.patch GTA2_ANDROID_HLE_SCREEN)
+
 set(GTA2_ANDROID_HLE_SOURCES ${GTA2_HLE_SOURCES})
-list(REMOVE_ITEM GTA2_ANDROID_HLE_SOURCES "${HLE}/kernel32.c" "${HLE}/gdidc.c" "${HLE}/bink.c")
-list(APPEND GTA2_ANDROID_HLE_SOURCES "${GTA2_ANDROID_HLE_KERNEL32}" "${GTA2_ANDROID_HLE_GDIDC}" "${GTA2_ANDROID_HLE_BINK}")
+list(REMOVE_ITEM GTA2_ANDROID_HLE_SOURCES "${HLE}/kernel32.c" "${HLE}/gdidc.c" "${HLE}/bink.c" "${GTA2_HLE_SCREEN}")
+list(APPEND GTA2_ANDROID_HLE_SOURCES "${GTA2_ANDROID_HLE_KERNEL32}" "${GTA2_ANDROID_HLE_GDIDC}" "${GTA2_ANDROID_HLE_BINK}"
+    "${GTA2_ANDROID_HLE_SCREEN}")
 
 # --- the shaders: GLSL 450 to SPIR-V on the Mac, embedded as C headers; the tablet compiles none ---
 # The tools are Homebrew's (glslang, spirv-tools), host programs outside the NDK's sysroot.
