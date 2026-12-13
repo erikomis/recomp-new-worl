@@ -27,6 +27,8 @@
 #     (build-android's objects, with the NDK's llvm-nm), when there is one.
 # 12. The touch overlay's layout (tests/android/TouchLayoutTest.java, beside
 #     android/app/java/io/github/gta2recomp/TouchLayout.java, javac --release 11).
+# 13. The parity judge, tools/android/parity_check.py
+#     (tests/android/parity_check_test.py).
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -237,14 +239,16 @@ fake_adb_bin() {
 #!/bin/sh
 shift 2   # -s SERIAL
 echo "$@" >> "$FAKE_DEV/../calls.log"
-last=$(printf '%s' "$*" | grep -o 'files/[a-z./-]*$' | sed 's|files/||')
+last=$(printf '%s' "$*" | grep -o 'files/[a-z0-9./-]*$' | sed 's|files/||')
 case "$1 $2" in
 "get-state ") echo device ;;
 "exec-in run-as") cat > "$FAKE_DEV/$last" ;;
 "exec-out run-as") cat "$FAKE_DEV/$last" ;;
-"logcat -d") echo "01-01 00:00:00.000 I/ActivityManager(1): Start proc 4242:io.github.gta2recomp/u0a1 for activity" ;;
+"logcat -d") [ -n "$FAKE_NOPROC" ] || echo "01-01 00:00:00.000 I/ActivityManager(1): Start proc 4242:io.github.gta2recomp/u0a1 for activity" ;;
 esac
 case "$*" in
+*"&& mv "*) cat > "$FAKE_DEV/$(printf '%s' "$*" | sed -n "s/.* mv [^ ]* files\/\([^ ']*\)'.*/\1/p")" ;;
+*"mkdir files/gta2/shots"*) [ -n "$FAKE_NO_SHOTS" ] || mkdir -p "$FAKE_DEV/gta2/shots" ;;
 "shell run-as io.github.gta2recomp rm -f"*) [ -n "$FAKE_KEEP" ] || for f in ${*#*rm -f }; do rm -f "$FAKE_DEV/${f#files/}"; done ;;
 "shell run-as io.github.gta2recomp sh -c '[ "*) t=$(printf '%s' "$*" | sed -n "s/.*\[ \(-[a-z]\) files\/\([^ ]*\) \].*/\1 \2/p")
     if test ${t%% *} "$FAKE_DEV/${t#* }"; then echo yes; else echo no; fi ;;
@@ -363,6 +367,55 @@ FAKE
     print "session.sh: cleanup failure is FAIL: cleanup; a silent preflight is exit 2; cannot and TERM stop the app and free the lock; a running uinput pad is ended"
 )
 
+# scenario.sh against the fake adb: the owner's ini (res=1168x730 fps=60) is saved, a test copy with
+# res=1752x1095 fps=30 goes on, and the owner's comes back byte for byte however the run ends: (a) `cannot`
+# after the test ini went on (no shots folder), exit 2; (b) a TERM to the script during its launch, exit
+# 130, the app stopped; (c) the whole normal path with a launch that starts no process, exit 1 naming the
+# launch, the renderer and the missing ticks. Each time the lock is given back.
+(
+    fake_adb_bin "$tmp/sc"
+    mkdir -p "$tmp/sc/dev/gta2/game"
+    : > "$tmp/sc/dev/gta2/game/gta2.exe"
+    print -l '[present]' 'scale=integer' '[game]' 'res=1168x730' 'widescreen=1' 'fps=60' '[sound]' 'mute=0' > "$tmp/sc/owner.ini"
+    export FAKE_DEV=$tmp/sc/dev PATH=$tmp/sc/bin:$PATH GTA2_DEVICE_LOCK=$tmp/sc.lock FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG=false
+    fail() { print -r -- "scenario: FAIL, $*" >&2; exit 1 }
+    prepare() { cp "$tmp/sc/owner.ini" "$FAKE_DEV/gta2/gta2-android.ini"; : > "$tmp/sc/calls.log"; rm -rf "$tmp/sc/out" }
+    SCEN=("$REPO/tools/android/scenario.sh" replay-walk --mode vulkan "$tmp/sc/out" --fps 30)
+    back() {   # the owner's ini back on the fake tablet, after a test ini was pushed; the lock free
+        grep -q 'cat > files/gta2/gta2-android.ini.tmp' "$tmp/sc/calls.log" || fail "($1) no test ini was pushed"
+        cmp -s "$FAKE_DEV/gta2/gta2-android.ini" "$tmp/sc/owner.ini" || fail "($1) the owner's ini is not back: $(<$FAKE_DEV/gta2/gta2-android.ini)"
+        [[ ! -d $GTA2_DEVICE_LOCK ]] || fail "($1) the lock is still held"
+    }
+
+    prepare
+    rc=0; out=$(FAKE_NO_SHOTS=1 zsh $SCEN 2>/dev/null) || rc=$?
+    (( rc == 2 )) && [[ $out == "SCENARIO FAIL: device unavailable (files/gta2/shots could not be emptied)" ]] || fail "(a) exit $rc, '$out'"
+    back a
+    cmp -s "$tmp/sc/out/ini-saved.ini" "$tmp/sc/owner.ini" || fail "(a) ini-saved.ini is not the owner's ini"
+    diff "$tmp/sc/owner.ini" "$tmp/sc/out/ini-test.ini" | grep -c '^>' | grep -qx 2 && grep -qx 'res=1752x1095' "$tmp/sc/out/ini-test.ini" \
+        && grep -qx 'fps=30' "$tmp/sc/out/ini-test.ini" || fail "(a) ini-test.ini is not the owner's with res=1752x1095 fps=30"
+
+    prepare
+    FAKE_NOPROC=1 zsh $SCEN > "$tmp/sc/b.out" 2>/dev/null &
+    spid=$!
+    for i in {1..100}; do [[ -f $FAKE_DEV/env.txt ]] && break; sleep 0.1; done
+    [[ -f $FAKE_DEV/env.txt ]] || fail "(b) the launch never pushed env.txt"
+    kill -TERM $spid
+    rc=0; wait $spid || rc=$?
+    (( rc == 130 )) || fail "(b) TERM: exit $rc"
+    back b
+    grep -q 'files/pad.tmp' "$tmp/sc/calls.log" && [[ ! -f $FAKE_DEV/env.txt ]] || fail "(b) TERM did not stop the app (stop.sh)"
+
+    prepare
+    rc=0; out=$(FAKE_NOPROC=1 zsh $SCEN 2>/dev/null) || rc=$?
+    (( rc == 1 )) && [[ $out == "scenario replay-walk vulkan: 0 ticks, 0 shots" ]] || fail "(c) exit $rc, '$out'"
+    back c
+    grep -q '^SCENARIO FAIL: launch, renderer FAIL (.*), no tick logged$' "$tmp/sc/out/result.txt" || fail "(c) result.txt: $(<$tmp/sc/out/result.txt)"
+    grep -qx 'GTA_KEYS=15:enter,20:enter' "$tmp/sc/out/env.txt" && grep -qx 'GTA2_TICK_SHOTS=30,100,160,230,280' "$tmp/sc/out/env.txt" \
+        && ! grep -q 'GTA2_SOFTWARE_D3D' "$tmp/sc/out/env.txt" || fail "(c) env.txt: $(<$tmp/sc/out/env.txt)"
+    print "scenario.sh: the owner's ini back byte for byte after cannot, TERM and a failed run; the lock given back"
+)
+
 (cd "$REPO" && python3 -I tools/android/check_sources.py)
 
 # The smoke test's judge (tools/android/smoke_check.py) against built evidence folders.
@@ -447,6 +500,9 @@ C
         -I "$PCRECOMP/runtime/recomp32" "$tmp/bink/bink.c" || fail "the patched bink.c does not compile"
     print "bink layout: GTA2's Bink 1.x fields (Frames 0x10, FrameNum 0x14), the patch applies with no fuzz"
 )
+
+# The parity judge (tools/android/parity_check.py) against session folders made here.
+python3 -I "$REPO/tests/android/parity_check_test.py"
 
 # The 51 Mac GPU symbols: the checker against listings made here, then the last build's objects.
 python3 -I "$REPO/tests/android/check_gpu_symbols_test.py"

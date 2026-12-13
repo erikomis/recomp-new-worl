@@ -13,13 +13,13 @@
 TOOLS=${${(%):-%x}:A:h}
 zmodload zsh/datetime
 
-# session_open WORD MODE: D=$REPO/work/android/<MODE>-<ts>, say, cannot, then the device lock (held to
+# session_open WORD MODE [DIR]: D=DIR (default $REPO/work/android/<MODE>-<ts>), say, cannot, then the device lock (held to
 # the end, given back by the exit hook), the hooks that stop the app and give the lock back on any exit
 # (zshexit, not an EXIT trap: zsh runs an EXIT trap set inside a function when that function returns),
 # the preflight, and the checks that the app and the game files are on the tablet.
 session_open() {
     SESSION_WORD=$1 SESSION_MODE=$2
-    D=$REPO/work/android/$2-$(date +%Y%m%d-%H%M%S)
+    D=${3:-$REPO/work/android/$2-$(date +%Y%m%d-%H%M%S)}
     mkdir -p "$D" || { print -u2 "$2: cannot make $D"; exit 2 }
     started=0 stopped=0 pid=
     session_bg=()
