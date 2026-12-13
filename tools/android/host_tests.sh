@@ -18,6 +18,10 @@
 #    glslangValidator, spirv-opt -O, spirv-val, tools/android/spv_embed.py.
 # 9. spv_embed.py: a known file's words read back from its header; a file
 #    that is not whole words, or not SPIR-V, refused.
+# 10. The bink layout: the audited win32hle bink.c, patched with no fuzz by
+#     src/android/hle-patches/bink-gta2-layout.patch, compiles with ffmpeg
+#     (Homebrew's 9.1 headers, the Android build's version) and its
+#     _Static_assert holds GTA2's Bink 1.x offsets.
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -207,4 +211,22 @@ C
     (( rc == 1 )) || fail "a wrong magic gave exit $rc, not 1"
     [[ ! -e $tmp/magic.spv.h ]] || fail "a wrong magic left a header"
     print "spv_embed: ok"
+)
+
+# The bink layout: cmake/Gta2Android.cmake's staging of bink.c, by hand, then a syntax-only compile
+# with HLE_WITH_FFMPEG, where the patch's _Static_assert checks GTA2's Bink 1.x offsets.
+(
+    sha=6318c61bce48b97140322165c6ba157dbb05e930ed8404965bf1c8885e36625c
+    fail() { print -r -- "bink layout: FAIL, $*" >&2; exit 1 }
+    mkdir "$tmp/bink"
+    cp "$PCRECOMP/runtime/win32hle/bink.c" "$tmp/bink/bink.c"
+    got=$(shasum -a 256 "$tmp/bink/bink.c" | awk '{print $1}')
+    [[ $got == $sha ]] || fail "$PCRECOMP/runtime/win32hle/bink.c has SHA-256 $got, not the audited $sha"
+    diff=$REPO/src/android/hle-patches/bink-gta2-layout.patch
+    [[ -f $diff ]] || fail "no $diff"
+    (cd "$tmp/bink" && patch -s -F 0 -p1 -i "$diff") || fail "the patch does not apply with no fuzz"
+    cflags=$(pkg-config --cflags libavformat libavcodec libswresample) || fail "pkg-config has no ffmpeg"
+    cc -std=c17 -fsyntax-only -DHLE_WITH_FFMPEG ${=cflags} -I "$PCRECOMP/runtime/win32hle" \
+        -I "$PCRECOMP/runtime/recomp32" "$tmp/bink/bink.c" || fail "the patched bink.c does not compile"
+    print "bink layout: GTA2's Bink 1.x fields (Frames 0x10, FrameNum 0x14), the patch applies with no fuzz"
 )

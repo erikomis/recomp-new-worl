@@ -10,8 +10,8 @@
 #     .m files are Metal: src/android/gta2_android_nogpu.c gives their 51
 #     symbols the Mac's own no-GPU behaviour;
 #   - win32hle's C, with the GTA2 copies of screen.c and ddraw.c
-#     (cmake/Gta2Hle.cmake) and two Android copies of kernel32.c and gdidc.c
-#     (src/android/hle-patches); no d3d_metal.m;
+#     (cmake/Gta2Hle.cmake) and three Android copies of kernel32.c, gdidc.c
+#     and bink.c (src/android/hle-patches); no d3d_metal.m;
 #   - the lift, recompiled with the guest's 4 GB at GTA2_ANDROID_MEM_BASE,
 #     inside the tablet's 39-bit address space (the Mac's 0x100000000000 is
 #     above it).
@@ -22,6 +22,8 @@
 # loads libvulkan.so with dlopen, so nothing links it; the shaders, GLSL 450,
 # made SPIR-V headers on the Mac (gta2_android_spirv); and the helper's
 # on-device self-test, gta2-vkh-selftest (tools/android/vk_selftest.sh).
+# Stage 1: the Bink movies play through bink.c on our LGPL ffmpeg 9.1, four
+# shared libraries that tools/android/build_ffmpeg.sh makes and the APK carries.
 
 if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "GTA2 on Android builds for arm64-v8a only (ANDROID_ABI is '${ANDROID_ABI}')")
@@ -29,6 +31,8 @@ endif()
 
 set(GTA2_ANDROID_SRC "$ENV{HOME}/Android/src" CACHE PATH
     "Folder holding SDL2-2.32.10/ and SDL2_ttf-2.24.0/ (tools/android/fetch_deps.sh)")
+set(GTA2_ANDROID_FFMPEG "${CMAKE_BINARY_DIR}/ffmpeg-install" CACHE PATH
+    "ffmpeg 9.1's install folder (tools/android/build_ffmpeg.sh)")
 set(GTA2_ANDROID_MEM_BASE "0x2000000000ull" CACHE STRING
     "The guest's 4 GB as a constant host address (empty: chosen at run time, g_mem_base)")
 
@@ -44,7 +48,19 @@ foreach(dep SDL2-2.32.10 SDL2_ttf-2.24.0)
     endif()
 endforeach()
 
+if(NOT EXISTS "${GTA2_ANDROID_FFMPEG}/lib/libavformat.so")
+    message(FATAL_ERROR "No ffmpeg in ${GTA2_ANDROID_FFMPEG} (lib/libavformat.so): run zsh tools/android/build_ffmpeg.sh")
+endif()
+
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# --- ffmpeg 9.1, LGPL 2.1 or later, shared: the APK carries the four libraries beside libmain.so ---
+foreach(lib avformat avcodec swresample avutil)
+    add_library(ffmpeg::${lib} SHARED IMPORTED)
+    set_target_properties(ffmpeg::${lib} PROPERTIES
+        IMPORTED_LOCATION "${GTA2_ANDROID_FFMPEG}/lib/lib${lib}.so"
+        INTERFACE_INCLUDE_DIRECTORIES "${GTA2_ANDROID_FFMPEG}/include")
+endforeach()
 
 # --- SDL2, shared: SDLActivity loads libSDL2.so and calls it by JNI name ---
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
@@ -71,43 +87,56 @@ set(BUILD_SHARED_LIBS "${_gta2_shared}")
 set(_gta2_ttf_include "${CMAKE_BINARY_DIR}/gta2-android-include")
 configure_file("${GTA2_ANDROID_SRC}/SDL2_ttf-2.24.0/SDL_ttf.h" "${_gta2_ttf_include}/SDL2/SDL_ttf.h" COPYONLY)
 
-# --- win32hle: the GTA2 copies of screen.c and ddraw.c, the Android copies of kernel32.c and gdidc.c ---
+# --- win32hle: the GTA2 copies of screen.c and ddraw.c, the Android copies of kernel32.c, gdidc.c and bink.c ---
 set(HLE "${PCRECOMP_HOME}/runtime/win32hle")
 file(GLOB HLE_SOURCES CONFIGURE_DEPENDS "${HLE}/*.c")
 list(FILTER HLE_SOURCES EXCLUDE REGEX "_selftest\\.c$|/[.]_[^/]*$")
 include(cmake/Gta2Hle.cmake)
 
 # gta2_stage_hle (cmake/Gta2Hle.cmake) for the Android patches: the audited
-# pcrecomp file, by SHA-256, patched with no fuzz into the build folder.
+# pcrecomp file, by SHA-256, patched into the build folder by each patch in
+# turn, with no fuzz.
+#   gta2_android_stage_hle(<file> <sha256> <out var> <patch>...)
 set(_gta2_android_stage "${CMAKE_BINARY_DIR}/gta2-android-hle")
 file(MAKE_DIRECTORY "${_gta2_android_stage}")
-function(gta2_android_stage_hle name sha patch out)
+function(gta2_android_stage_hle name sha out)
     set(src "${HLE}/${name}")
-    set(diff "${CMAKE_SOURCE_DIR}/src/android/hle-patches/${patch}")
+    if(NOT ARGN)
+        message(FATAL_ERROR "gta2_android_stage_hle(${name}): no patch named")
+    endif()
     file(SHA256 "${src}" found)
     if(NOT found STREQUAL "${sha}")
         message(FATAL_ERROR
             "GTA2 on Android needs the audited pcrecomp ${name} "
             "(commit 1f2ec771184a0efee103cdc60a69d6eed1f970c1). "
-            "Found SHA256 ${found}. Review the runtime before updating ${patch}.")
+            "Found SHA256 ${found}. Review the runtime before updating ${ARGN}.")
     endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}" "${diff}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}")
     configure_file("${src}" "${_gta2_android_stage}/${name}" COPYONLY)
-    execute_process(COMMAND "${GTA2_PATCH_EXECUTABLE}" -s -F 0 -p1 -i "${diff}"
-        WORKING_DIRECTORY "${_gta2_android_stage}" RESULT_VARIABLE result
-        OUTPUT_VARIABLE out_text ERROR_VARIABLE err_text)
-    if(NOT result EQUAL 0)
-        message(FATAL_ERROR "GTA2 on Android: ${name} patch failed: ${out_text}${err_text}")
-    endif()
+    foreach(patch IN LISTS ARGN)
+        set(diff "${CMAKE_SOURCE_DIR}/src/android/hle-patches/${patch}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${diff}")
+        execute_process(COMMAND "${GTA2_PATCH_EXECUTABLE}" -s -F 0 -p1 -i "${diff}"
+            WORKING_DIRECTORY "${_gta2_android_stage}" RESULT_VARIABLE result
+            OUTPUT_VARIABLE out_text ERROR_VARIABLE err_text)
+        if(NOT result EQUAL 0)
+            message(FATAL_ERROR "GTA2 on Android: ${name} patch ${patch} failed: ${out_text}${err_text}")
+        endif()
+    endforeach()
     set(${out} "${_gta2_android_stage}/${name}" PARENT_SCOPE)
 endfunction()
 gta2_android_stage_hle(kernel32.c bb5c48036880568dfa5689b2db4bc06bdf5c0b9b753acec4d8b0b9f835fbfff1
-    kernel32-exe-path.patch GTA2_ANDROID_HLE_KERNEL32)
+    GTA2_ANDROID_HLE_KERNEL32 kernel32-exe-path.patch)
 gta2_android_stage_hle(gdidc.c b72716040fea00f4a15e0b637310a0e5d045dd42e9a142679a82f6098bd3e605
-    gdidc-fonts.patch GTA2_ANDROID_HLE_GDIDC)
+    GTA2_ANDROID_HLE_GDIDC gdidc-fonts.patch)
+# bink.c on ffmpeg, in GTA2's Bink 1.x layout: HLE_WITH_FFMPEG on this file only (mss.c stays without its MP3
+# provider, which needs decoders this ffmpeg does not have).
+gta2_android_stage_hle(bink.c 6318c61bce48b97140322165c6ba157dbb05e930ed8404965bf1c8885e36625c
+    GTA2_ANDROID_HLE_BINK bink-gta2-layout.patch)
+set_source_files_properties("${GTA2_ANDROID_HLE_BINK}" PROPERTIES COMPILE_DEFINITIONS HLE_WITH_FFMPEG)
 set(GTA2_ANDROID_HLE_SOURCES ${GTA2_HLE_SOURCES})
-list(REMOVE_ITEM GTA2_ANDROID_HLE_SOURCES "${HLE}/kernel32.c" "${HLE}/gdidc.c")
-list(APPEND GTA2_ANDROID_HLE_SOURCES "${GTA2_ANDROID_HLE_KERNEL32}" "${GTA2_ANDROID_HLE_GDIDC}")
+list(REMOVE_ITEM GTA2_ANDROID_HLE_SOURCES "${HLE}/kernel32.c" "${HLE}/gdidc.c" "${HLE}/bink.c")
+list(APPEND GTA2_ANDROID_HLE_SOURCES "${GTA2_ANDROID_HLE_KERNEL32}" "${GTA2_ANDROID_HLE_GDIDC}" "${GTA2_ANDROID_HLE_BINK}")
 
 # --- the shaders: GLSL 450 to SPIR-V on the Mac, embedded as C headers; the tablet compiles none ---
 # The tools are Homebrew's (glslang, spirv-tools), host programs outside the NDK's sysroot.
@@ -242,7 +271,6 @@ add_library(gta2_android SHARED
     src/android/android_sha256.c
     src/android/gta2_android_main.c
     src/android/gta2_android_log.c
-    src/android/gta2_android_bink.c
     src/android/gta2_android_pad.c
     ${GTA2_ANDROID_VKH_SOURCES}
     ${GTA2_ANDROID_SPV}
@@ -270,7 +298,8 @@ set_source_files_properties(src/macos/gta2_gamma.c src/macos/gta2_view3d_map.c P
 # gta2_main.c unchanged: its main() is gta2_host_main, which the app's SDL entry calls (Task 2).
 set_source_files_properties(src/macos/gta2_main.c PROPERTIES
     COMPILE_DEFINITIONS "main=gta2_host_main;SDL_MAIN_HANDLED")
-target_link_libraries(gta2_android PRIVATE SDL2::SDL2 SDL2_ttf log android m dl)
+target_link_libraries(gta2_android PRIVATE SDL2::SDL2 SDL2_ttf
+    ffmpeg::avformat ffmpeg::avcodec ffmpeg::swresample ffmpeg::avutil log android m dl)
 target_link_options(gta2_android PRIVATE "-Wl,--no-undefined" "-Wl,-z,max-page-size=16384")
 
 # --- the Vulkan helper's self-test: a plain executable, run from /data/local/tmp by tools/android/vk_selftest.sh ---

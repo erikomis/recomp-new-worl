@@ -31,13 +31,13 @@
 #include <unistd.h>
 #define SDL_MAIN_HANDLED
 #include <SDL2/SDL.h>
+#include <libavutil/avutil.h>
 #include "win32hle.h"
 #include "android_vm_read.h"
 #include "gta2_android_log.h"
 #include "gta2_android_pad.h"
 
 int gta2_host_main(int argc, char **argv);   /* src/macos/gta2_main.c's main, renamed by cmake/Gta2Android.cmake */
-extern const win32hle_shim gta2_android_bink[];   /* gta2_android_bink.c: GTA2's BinkBuffer calls, no decoder */
 
 #define GAME_STACK (64u << 20)
 #define MAX_ARGS 64
@@ -188,13 +188,14 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     snprintf(s_files, sizeof s_files, "%s", files ? files : "/data/local/tmp/gta2");
     mkdir(s_files, 0700);
     gta2_android_log_start(s_files);
-    printf("[android] GTA2 stage 0, files at %s\n", s_files);
-    /* win32hle's bink.c without ffmpeg draws nothing, and GTA2 does not see a movie end by itself: its
-     * (older) Bink has two more fields before Frames, so the game's end test (FrameNum == Frames, at
-     * +0x14 and +0x10) reads bink.c's FrameRate and LastFrameNum, which meet only by chance (for the
-     * intro, data/Movie/intro.bik, never: 1873 against at most 1661 frames). So the screen stays as
-     * it was until a key ends the movie (checked on the tablet: Enter ends the intro). */
-    printf("[android] Bink movies: no decoder in this build (stage 1): no picture, a key ends each\n");
+    printf("[android] GTA2 stage 1, files at %s\n", s_files);
+    /* The movies are win32hle's bink.c on our ffmpeg (tools/android/build_ffmpeg.sh), staged by
+     * cmake/Gta2Android.cmake with bink-gta2-layout.patch: GTA2's (older) Bink has StretchWidth and
+     * StretchHeight before Frames, so its end test (FrameNum == Frames, at +0x14 and +0x10) reads the
+     * real fields and a movie ends by itself. bink.c answers every Bink call GTA2 imports, the BinkBuffer
+     * family included; BinkOpenMiles and BinkGetSummary are gta2_main.c's. */
+    printf("[android] Bink movies: win32hle's bink.c on ffmpeg %s (LGPL 2.1+), GTA2's Bink 1.x layout\n",
+           av_version_info());
 
     set_var("HLE_EXE_PATH", "@FILES@/gta2/gta2");
     read_env_txt();
@@ -219,6 +220,12 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
     SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+    /* AAudio, with no fallback: during a movie two SDL audio devices play at once (gta_mixer.c's and
+     * dsound.c's, the movie's sound), and SDL 2.32's OpenSL ES backend keeps one player in file-scope
+     * globals; AAudio gives each device its own stream. Set before the game thread, so before gta_mixer.c
+     * brings up SDL audio. */
+    SDL_SetHint(SDL_HINT_AUDIODRIVER, "aaudio");
+    printf("[android] audio: SDL's AAudio driver (two devices play at once during a movie)\n");
 
     /* The test pad, only for a test's env.txt (stop.sh deletes it and pad.txt): a normal launch has no
      * virtual pad. Attached before the game thread, so gta_pad.c finds it as it finds a plugged-in pad. */
@@ -229,9 +236,6 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
         else
             gta2_android_pad_start(pad_file);   /* logs its own failure */
     }
-
-    /* Before the game binds its imports: the BinkBuffer calls that bink.c's no-decoder variant lacks. */
-    win32hle_register(gta2_android_bink);
 
     static char *args[MAX_ARGS + 1];
     struct game g = { build_args(args), args, 1 };   /* rc 1 unless the game runs and says otherwise */

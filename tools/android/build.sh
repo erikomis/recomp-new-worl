@@ -36,6 +36,10 @@ LOG=$GTA2_ANDROID_BUILD/build-last.log
 {
     print "build: $(date), $free_gb GB free"
     (cd "$REPO" && python3 -I tools/android/check_sources.py)
+    # Stage 1: ffmpeg for the Bink movies, built once (cmake/Gta2Android.cmake needs its libavformat.so).
+    if [[ ! -f $GTA2_ANDROID_BUILD/ffmpeg-install/lib/libavformat.so ]]; then
+        zsh "$REPO/tools/android/build_ffmpeg.sh"
+    fi
     if [[ ! -f $GTA2_ANDROID_BUILD/build.ninja ]]; then
         cmake -S "$REPO" -B "$GTA2_ANDROID_BUILD" -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \

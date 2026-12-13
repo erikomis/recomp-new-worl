@@ -3,6 +3,9 @@
 # resistance-recomp pipeline). javac (SDL's Java and GTA2Activity) -> d8 ->
 # aapt2 compile and link -> the native libraries stripped and stored
 # uncompressed -> zipalign (16 KB pages) -> apksigner with the debug key.
+# The native libraries: libmain.so, libSDL2.so, libc++_shared.so and ffmpeg's
+# four (tools/android/build_ffmpeg.sh). ffmpeg's licence (COPYING.LGPLv2.1,
+# from its tarball) and configure line go in assets/licenses/.
 #   zsh tools/android/package_apk.sh            writes build-android/gta2-recomp.apk
 #   zsh tools/android/package_apk.sh --install  and installs it on the tablet ($ADB install -r -g)
 # Run after tools/android/build.sh, through the machine slot. The APK holds no
@@ -16,6 +19,9 @@ JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents
 export JAVA_HOME PATH=$JAVA_HOME/bin:$PATH
 JAR=$ANDROID_HOME/platforms/android-35/android.jar
 SDL2=$GTA2_ANDROID_SRC/SDL2-2.32.10
+FFMPEG=$GTA2_ANDROID_BUILD/ffmpeg-install
+FFMPEG_SRC=$GTA2_ANDROID_SRC/ffmpeg-9.1
+FFMPEG_LIBS=(libavformat.so libavcodec.so libavutil.so libswresample.so)
 APP=$REPO/android/app
 OUT=$GTA2_ANDROID_BUILD/apk
 APK=$GTA2_ANDROID_BUILD/gta2-recomp.apk
@@ -28,9 +34,14 @@ for lib in libmain.so libSDL2.so; do
     [[ -f $GTA2_ANDROID_BUILD/$lib ]] || die "no $GTA2_ANDROID_BUILD/$lib (zsh tools/android/build.sh)"
 done
 [[ -f $LIBC ]] || die "no $LIBC"
+for lib in $FFMPEG_LIBS; do
+    [[ -f $FFMPEG/lib/$lib ]] || die "no $FFMPEG/lib/$lib (zsh tools/android/build_ffmpeg.sh)"
+done
+[[ -f $FFMPEG/CONFIGURATION.txt ]] || die "no $FFMPEG/CONFIGURATION.txt (zsh tools/android/build_ffmpeg.sh)"
+[[ -f $FFMPEG_SRC/COPYING.LGPLv2.1 ]] || die "no $FFMPEG_SRC/COPYING.LGPLv2.1 (zsh tools/android/fetch_deps.sh)"
 
 rm -rf "$OUT"
-mkdir -p "$OUT/classes" "$OUT/stage/lib/arm64-v8a" "$OUT/res"
+mkdir -p "$OUT/classes" "$OUT/stage/lib/arm64-v8a" "$OUT/stage/assets/licenses" "$OUT/res"
 
 print "package: java"
 javac -nowarn --release 11 -encoding UTF-8 -cp "$JAR" -d "$OUT/classes" \
@@ -52,11 +63,18 @@ S=$OUT/stage/lib/arm64-v8a
 for lib in libmain.so libSDL2.so; do
     "$NDK_BIN/llvm-strip" --strip-unneeded -o "$S/$lib" "$GTA2_ANDROID_BUILD/$lib" || die "strip $lib failed"
 done
+for lib in $FFMPEG_LIBS; do
+    "$NDK_BIN/llvm-strip" --strip-unneeded -o "$S/$lib" "$FFMPEG/lib/$lib" || die "strip $lib failed"
+done
 cp "$LIBC" "$S/"
 
+print "package: ffmpeg's licence and configure line (assets/licenses)"
+cp "$FFMPEG_SRC/COPYING.LGPLv2.1" "$OUT/stage/assets/licenses/ffmpeg-COPYING.LGPLv2.1"
+cp "$FFMPEG/CONFIGURATION.txt" "$OUT/stage/assets/licenses/ffmpeg-configuration.txt"
+
 cp "$OUT/base.apk" "$OUT/unaligned.apk"
-(cd "$OUT/stage" && zip -q "$OUT/unaligned.apk" classes.dex && zip -q -0 -r "$OUT/unaligned.apk" lib) \
-    || die "zip failed"
+(cd "$OUT/stage" && zip -q "$OUT/unaligned.apk" classes.dex && zip -q -r "$OUT/unaligned.apk" assets \
+    && zip -q -0 -r "$OUT/unaligned.apk" lib) || die "zip failed"
 "$BT/zipalign" -P 16 -f 4 "$OUT/unaligned.apk" "$OUT/aligned.apk" || die "zipalign failed"
 
 ks=$HOME/.android/debug.keystore

@@ -13,8 +13,9 @@ import org.libsdl.app.SDLActivity;
 public class GTA2Activity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
-        // The NDK's shared C++ runtime first: libSDL2.so needs it.
-        return new String[] { "c++_shared", "SDL2", "main" };
+        // The NDK's shared C++ runtime first: libSDL2.so needs it. Then ffmpeg (stage 1's Bink movies),
+        // each library after the ones it needs, so libmain.so finds all four loaded.
+        return new String[] { "c++_shared", "SDL2", "avutil", "swresample", "avcodec", "avformat", "main" };
     }
 
     @Override
