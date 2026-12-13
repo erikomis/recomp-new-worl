@@ -403,10 +403,11 @@ static vkh_pipe_t *make_pipe(const uint32_t *fs, size_t fs_n, const vkh_layout_d
                     blend, src, dst, write, alpha, (int)topology);
     return p;
 }
-static vkh_pipe_t *pipe_for(const rstate_t *st, int kind) {
-    int depth = st->target->zbuf != NULL, alpha = has_alpha(st->target);
-    int blend = st->blend, src = blend ? st->srcblend : 0, dst = blend ? st->dstblend : 0;
-    int key = depth | alpha << 1 | blend << 2 | src << 3 | dst << 8 | kind << 16;   /* Metal's key, and the topology */
+/* The draw pipeline of a state's key (Metal's key, and the topology), made the first time it is asked
+ * for and kept, as d3d_metal.m's pipe_for keeps its dictionary's; NULL, logged, when it cannot be made.
+ * hle_d3d_vulkan_enable makes the commonest one first (make_pipes), so d3d.frag is proven at enable. */
+static vkh_pipe_t *draw_pipe(int depth, int alpha, int blend, int src, int dst, int kind) {
+    int key = depth | alpha << 1 | blend << 2 | src << 3 | dst << 8 | kind << 16;
     for (int i = 0; i < g_npipes; i++) if (g_pipes[i].key == key) return g_pipes[i].p;
     static const VkPrimitiveTopology topo[3] = { VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
                                                  VK_PRIMITIVE_TOPOLOGY_POINT_LIST };
@@ -421,6 +422,11 @@ static vkh_pipe_t *pipe_for(const rstate_t *st, int kind) {
     g_pipes[g_npipes++] = (pipe_ent_t){ key, p };
     g_cache_new++, g_cache_ms = hle_ticks_ms();
     return p;
+}
+static vkh_pipe_t *pipe_for(const rstate_t *st, int kind) {
+    int depth = st->target->zbuf != NULL, alpha = has_alpha(st->target);
+    int blend = st->blend, src = blend ? st->srcblend : 0, dst = blend ? st->dstblend : 0;
+    return draw_pipe(depth, alpha, blend, src, dst, kind);
 }
 /* Direct3D's compare functions (d3d_metal.m's make_ds): 1..8, the rest always. */
 static VkCompareOp compare(int func) {
@@ -847,6 +853,14 @@ static int make_pipes(char *why, size_t why_n) {
                 return -1;
             }
         }
+    /* d3d.frag, the main shader: Metal compiles it with the library at enable, Vulkan's driver when a
+     * pipeline is made, so one is made here (opaque triangles, no depth, no alpha: the commonest key,
+     * kept in the table). The other states' pipelines are made when first drawn, as Metal's. */
+    if (!draw_pipe(0, 0, 0, 0, 0, 0)) {
+        snprintf(why, why_n, "the draw pipeline");
+        return -1;
+    }
+    fprintf(stderr, "[vk] shaders ready: pack, unpack and keycopy kernels; clear, blit and draw pipelines\n");
     return 0;
 }
 /* The textures bound when a draw has none: one white texel, not keyed. 0, or -1 with why. */
@@ -875,6 +889,7 @@ static int give_up(const char *step, const char *why) {
     vkh_shutdown();                                      /* waits for the GPU; every pipeline, texture and buffer gone */
     g_cb = g_last = NULL;
     g_pack = g_unpack = g_keycopy = NULL;
+    g_npipes = 0, g_cache_new = 0;                       /* the table's pipelines went with vkh_shutdown */
     memset(g_clear_pipe, 0, sizeof g_clear_pipe), memset(g_blit_pipe, 0, sizeof g_blit_pipe);
     g_blank = g_blank_key = NULL, g_nearest = VK_NULL_HANDLE;
     g_vb = NULL, g_ls_ok = 0, g_enc = 0;

@@ -54,7 +54,8 @@ LOG = [
 # drawn by Vulkan, frames down to memory and shown by SDL's GLES renderer.
 SCREEN_GLES = ("[screen] Android, renderer opengles2, scaling integer (F12), fullscreen F11, mouse held in the picture "
                "(Ctrl+Super lets go)")
-VK_LINES = ["[vk] drawing on Adreno (TM) 825 (Vulkan 1.3.284)", "[present] frames through memory"]
+VK_SHADERS = "[vk] shaders ready: pack, unpack and keycopy kernels; clear, blit and draw pipelines"
+VK_LINES = [VK_SHADERS, "[vk] drawing on Adreno (TM) 825 (Vulkan 1.3.284)", "[present] frames through memory"]
 SOFTWARE_LINES = ["[present] frames through memory"]
 LOG_MEMORY = LOG + [SCREEN_GLES] + VK_LINES
 LOG_SOFTWARE = LOG + [SCREEN_GLES] + SOFTWARE_LINES
@@ -243,13 +244,13 @@ class SmokeCheckTest(unittest.TestCase):
             self.assertEqual(run("state", frontend_only, "quit")[0], 1)
 
     def test_renderer_memory(self):
-        log = LOG + [SCREEN_GLES, "[vk] drawing on Adreno (TM) 825", "[present] frames through memory"]
+        log = LOG + [SCREEN_GLES, VK_SHADERS, "[vk] drawing on Adreno (TM) 825", "[present] frames through memory"]
         code, lines, err = self.verdict(log=log, expect="memory")
         self.assertEqual(code, 0, "\n".join(lines) + err)
         self.assertIn("check renderer: ok", lines)
 
     def test_renderer_mismatch(self):
-        log = LOG + [SCREEN_GLES, "[vk] drawing on Adreno (TM) 825", "[present] frames through memory"]
+        log = LOG + [SCREEN_GLES, VK_SHADERS, "[vk] drawing on Adreno (TM) 825", "[present] frames through memory"]
         lines = self.assert_fails("renderer", log=log, expect="software")
         self.assertTrue(any("[vk] drawing on" in line for line in lines if line.startswith("check renderer:")), lines)
 
@@ -261,7 +262,7 @@ class SmokeCheckTest(unittest.TestCase):
         self.assert_fails("renderer", log=LOG_MEMORY + ["[present] frames stay on the GPU"], expect="vulkan")
 
     def test_renderer_vulkan(self):
-        log = LOG + [SCREEN_GLES, VK_LINES[0], "[present] frames stay on the GPU: Vulkan swapchain"]
+        log = LOG + [SCREEN_GLES, VK_SHADERS, VK_LINES[1], "[present] frames stay on the GPU: Vulkan swapchain"]
         code, lines, err = self.verdict(log=log, expect="vulkan")
         self.assertEqual(code, 0, "\n".join(lines) + err)
         self.assertIn("check renderer: ok", lines)
@@ -272,7 +273,14 @@ class SmokeCheckTest(unittest.TestCase):
         self.assertIn("check renderer: ok", lines)
         # No failure line, or Vulkan drew after all: not the fallback.
         self.assert_fails("renderer", log=LOG_SOFTWARE, expect="fallback")
-        self.assert_fails("renderer", log=LOG_FALLBACK + [VK_LINES[0]], expect="fallback")
+        self.assert_fails("renderer", log=LOG_FALLBACK + [VK_LINES[1]], expect="fallback")
+
+    def test_renderer_needs_the_draw_pipeline_at_enable(self):
+        # Vulkan drawing without the enable's shaders line, or with it only after (the main shader first
+        # compiled lazily, at the first batch), is not stage 2's enable.
+        lines = self.assert_fails("renderer", log=LOG + [SCREEN_GLES] + VK_LINES[1:], expect="memory")
+        self.assertTrue(any("shaders ready" in line for line in lines if line.startswith("check renderer:")), lines)
+        self.assert_fails("renderer", log=LOG + [SCREEN_GLES, VK_LINES[1], VK_SHADERS, VK_LINES[2]], expect="memory")
 
     def test_renderer_expect_missing_or_unknown(self):
         lines = self.assert_fails("renderer", expect=None)

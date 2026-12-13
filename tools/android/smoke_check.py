@@ -67,6 +67,8 @@ CRASH_LOG = ("fault: signal", "hle_fatal", "[watchdog]", "cannot reserve")
 CRASH_LOGCAT = ("Fatal signal",)
 CHANNELS = {0: 1, 2: 3, 4: 2, 6: 4}   # PNG colour type: bytes a pixel at bit depth 8
 VK_DRAWING = "[vk] drawing on"
+# d3d_vulkan.c's enable, before it draws: every shader proven, the main one (d3d.frag) by a draw pipeline.
+VK_SHADERS = "[vk] shaders ready: pack, unpack and keycopy kernels; clear, blit and draw pipelines"
 VK_FAILED = re.compile(r"^\[vk\] .* failed \(", re.M)
 SCREEN_GLES = re.compile(r"^\[screen\] .*renderer opengles2", re.M)
 PRESENT_MEMORY = "[present] frames through memory"
@@ -77,7 +79,7 @@ RENDERERS = ("software", "memory", "vulkan", "fallback")
 def renderer_faults(expect, log):
     """Why gta2.log does not show the renderer smoke.sh expected (expect.txt's word); [] when it does.
     software: Direct3D in software (no Vulkan line) and SDL's GLES renderer showing the frames; memory:
-    Vulkan drawing, frames through memory; vulkan: Vulkan drawing, frames on the GPU through a Vulkan
+    Vulkan drawing (its shaders, the draw pipeline included, ready before), frames through memory; vulkan: Vulkan drawing, frames on the GPU through a Vulkan
     swapchain; fallback: a Vulkan step failed, then the software lines."""
     if expect not in RENDERERS:
         return ["expect.txt says '%s', not one of %s" % (expect, ", ".join(RENDERERS))]
@@ -85,6 +87,9 @@ def renderer_faults(expect, log):
     drawing = VK_DRAWING in log
     if expect in ("memory", "vulkan") and not drawing:
         why.append("no '%s' in gta2.log" % VK_DRAWING)
+    shaders_first = VK_SHADERS in log and log.index(VK_SHADERS) < log.index(VK_DRAWING) if drawing else False
+    if expect in ("memory", "vulkan") and drawing and not shaders_first:
+        why.append("no '%s' before '%s' in gta2.log" % (VK_SHADERS, VK_DRAWING))
     if expect in ("software", "fallback"):
         if drawing:
             why.append("'%s' in gta2.log: Direct3D was not in software" % VK_DRAWING)
