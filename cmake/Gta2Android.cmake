@@ -167,6 +167,7 @@ add_library(gta2_android SHARED
     src/android/android_sha256.c
     src/android/gta2_android_main.c
     src/android/gta2_android_log.c
+    src/android/gta2_android_bink.c
     ${GTA2_ANDROID_HLE_SOURCES}
     ${GTA2_RECOMP_SOURCES}
     ${DMAVIDEO_RECOMP_SOURCES}

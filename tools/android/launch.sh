@@ -18,10 +18,16 @@ $ADB shell input keyevent KEYCODE_WAKEUP
 $ADB shell input keyevent KEYCODE_HOME
 $ADB shell am force-stop $PKG
 if [[ -n $envfile ]]; then
-    # files/ exists only once the app has run: made here. exec-in gives back no exit code, so the copy is read back.
+    # files/ exists only once the app has run: made here. exec-in gives back no exit code, and it can
+    # return before cat on the tablet has written the file (which then ends with EIO): the copy is read
+    # back until it matches, for up to 5 s.
     $ADB exec-in run-as $PKG sh -c 'mkdir -p files && cat > files/env.txt' < "$envfile"
-    $ADB exec-out run-as $PKG cat files/env.txt | cmp -s - "$envfile" \
-        || { print -u2 "launch: files/env.txt on the tablet is not $envfile"; exit 1 }
+    same=0
+    for i in {1..20}; do
+        if $ADB exec-out run-as $PKG cat files/env.txt 2>/dev/null | cmp -s - "$envfile"; then same=1; break; fi
+        sleep 0.25
+    done
+    (( same )) || { print -u2 "launch: files/env.txt on the tablet is not $envfile"; exit 1 }
 else
     $ADB shell run-as $PKG rm -f files/env.txt files/args.txt
 fi

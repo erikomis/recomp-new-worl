@@ -6,7 +6,7 @@
  *   3. reserves the guest's 4 GB at RECOMP_MEM_BASE (hle_mem_init) and
  *      proves the checked reads work on this device (android_vm_read);
  *   4. runs the Mac's main (gta2_host_main, src/macos/gta2_main.c) on a
- *      thread with a 64 MB stack, as
+ *      thread with a 64 MB stack, from the game folder (the cwd), as
  *        gta2 --run --fullscreen --game <files>/gta2/game [files/args.txt lines]
  *   5. ends the process with the game's code, so a relaunch is a fresh process.
  *
@@ -34,11 +34,13 @@
 #include "gta2_android_log.h"
 
 int gta2_host_main(int argc, char **argv);   /* src/macos/gta2_main.c's main, renamed by cmake/Gta2Android.cmake */
+extern const win32hle_shim gta2_android_bink[];   /* gta2_android_bink.c: GTA2's BinkBuffer calls, no decoder */
 
 #define GAME_STACK (64u << 20)
 #define MAX_ARGS 64
 
 static char s_files[1024];
+static char s_game[1100];                    /* <files>/gta2/game, the --game folder */
 
 /* value with a leading @FILES@ replaced by the files folder, into out */
 static void expand(const char *value, char *out, size_t n) {
@@ -90,14 +92,14 @@ static void read_env_txt(void) {
 
 /* argv: gta2 --run --fullscreen --game <files>/gta2/game, then files/args.txt's lines */
 static int build_args(char **argv) {
-    static char game[1100], extra[MAX_ARGS][1024];
-    snprintf(game, sizeof game, "%s/gta2/game", s_files);
+    static char extra[MAX_ARGS][1024];
+    snprintf(s_game, sizeof s_game, "%s/gta2/game", s_files);
     int argc = 0;
     argv[argc++] = "gta2";
     argv[argc++] = "--run";
     argv[argc++] = "--fullscreen";
     argv[argc++] = "--game";
-    argv[argc++] = game;
+    argv[argc++] = s_game;
     char path[1100];
     snprintf(path, sizeof path, "%s/args.txt", s_files);
     FILE *f = fopen(path, "r");
@@ -184,7 +186,12 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     mkdir(s_files, 0700);
     gta2_android_log_start(s_files);
     printf("[android] GTA2 stage 0, files at %s\n", s_files);
-    printf("[android] Bink movies: no decoder in this build (stage 1): each movie ends at once\n");
+    /* win32hle's bink.c without ffmpeg draws nothing, and GTA2 does not see a movie end by itself: its
+     * (older) Bink has two more fields before Frames, so the game's end test (FrameNum == Frames, at
+     * +0x14 and +0x10) reads bink.c's FrameRate and LastFrameNum, which meet only by chance (for the
+     * intro, data/Movie/intro.bik, never: 1873 against at most 1661 frames). So the screen stays as
+     * it was until a key ends the movie (checked on the tablet: Enter ends the intro). */
+    printf("[android] Bink movies: no decoder in this build (stage 1): no picture, a key ends each\n");
 
     set_var("HLE_EXE_PATH", "@FILES@/gta2/gta2");
     read_env_txt();
@@ -210,8 +217,17 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
     SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
 
+    /* Before the game binds its imports: the BinkBuffer calls that bink.c's no-decoder variant lacks. */
+    win32hle_register(gta2_android_bink);
+
     static char *args[MAX_ARGS + 1];
     struct game g = { build_args(args), args, 1 };   /* rc 1 unless the game runs and says otherwise */
+    /* The game starts in its own folder, as a Windows shortcut's "Start in" gives it. gta2_main.c looks
+     * up the lifted DLLs' names (hle_host_path, without case) against the cwd before its own chdir there:
+     * from "/", on Android's case-sensitive storage, "dmavideo.dll" would not find the owner's
+     * Dmavideo.dll, which the Mac's file system finds by ignoring case. Without the folder the chdir
+     * fails and gta2_main.c says so itself ("no game folder at ..."). */
+    if (chdir(s_game) != 0 && errno != ENOENT) printf("[android] cannot enter %s: %s\n", s_game, strerror(errno));
     pthread_attr_t attr;
     pthread_t th;
     pthread_attr_init(&attr);
