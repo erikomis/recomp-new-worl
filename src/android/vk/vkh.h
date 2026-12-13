@@ -24,7 +24,8 @@
  * ready first with vkh_use; vkh_set_tex on one that is not logs
  * "[vkh] <format> <w>x<h> not ready for sampling inside a pass" and counts a
  * bug (vkh_bugs). Buffers written by the GPU (a dispatch, a copy) are made
- * visible to whatever reads them next, and to the host at the commit.
+ * visible to whatever reads them next, in the same command buffer or a later
+ * one, and to the host at the commit; a later write waits for earlier reads.
  *
  * Coordinates are Metal's: the viewport has a negative height, so clip-space
  * y points up and a shader ported from Metal draws the same pixels; the
@@ -88,7 +89,10 @@ void *vkh_transient(vkh_cmd_t *c, size_t n, size_t align, VkBuffer *buf, VkDevic
 /* ---- command buffers ----
  * vkh_cmd_begin's command buffer stays valid until it is committed, done and seen done by
  * vkh_poll (or vkh_shutdown); vkh_cmd_retain keeps it past that, until vkh_cmd_release.
- * Commits go in the order the command buffers were begun. */
+ * Commits go in the order the command buffers were begun, and a texture is recorded only into the
+ * newest command buffer that has used it: once a command buffer begun later has recorded a use of
+ * a texture (a pass, a binding, a copy, a replace, vkh_use), an earlier one still open must not.
+ * Either broken logs and counts a bug (vkh_bugs). */
 vkh_cmd_t *vkh_cmd_begin(void);
 void vkh_commit(vkh_cmd_t *c);                  /* submits [prologue, body]; signals the timeline */
 void vkh_wait(vkh_cmd_t *c);  int vkh_done(const vkh_cmd_t *c);

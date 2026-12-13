@@ -12,7 +12,17 @@
  * outside a pass (vkh_use, and every copy, mipmap, dispatch binding and pass
  * attachment) records the barrier from that state to the new one, none
  * between two reads in one layout. States follow recording order, so command
- * buffers are committed in the order they were begun.
+ * buffers are committed in the order they were begun, and a texture is
+ * recorded only into the newest command buffer that has used it: once one
+ * begun later has recorded a use of it, an earlier one still open must not
+ * (its barriers would start from the later one's state). Breaking either
+ * rule logs and counts a bug.
+ *
+ * Buffers. Within a command buffer, a GPU write before a read, or any access
+ * before a write, gets one global barrier. At the commit, one more barrier
+ * from everything still pending to all later commands and the host, so the
+ * next command buffers and the host see the writes, and a later write waits
+ * for the reads.
  *
  * The prologue. Each command buffer is two: a prologue, submitted first, and
  * the body. vkh_tex_replace records its staged copy into the prologue, so the
@@ -60,6 +70,7 @@ struct vkh_tex {
     int use;                            /* VKH_USE_*, 0 for none yet */
     /* the state the body of command buffer touch_serial found it in */
     uint64_t touch_serial;
+    uint64_t last_serial;               /* the newest command buffer that recorded a use of it */
     VkImageLayout entry_layout;
     VkPipelineStageFlags2 entry_stage;
     VkAccessFlags2 entry_access;
@@ -446,10 +457,22 @@ static void image_barrier(VkCommandBuffer cb, vkh_tex_t *t, VkImageLayout from, 
     vkCmdPipelineBarrier2(cb, &di);
 }
 
+/* c records a use of t (its body or its prologue): never after a command buffer begun later did. */
+static void recorder(vkh_cmd_t *c, vkh_tex_t *t)
+{
+    if (c->serial < t->last_serial) {
+        bug("a %s %dx%d recorded into command buffer %llu after %llu, begun later, used it", fmt_name(t->fmt),
+            t->w, t->h, (unsigned long long)c->serial, (unsigned long long)t->last_serial);
+        return;
+    }
+    t->last_serial = c->serial;
+}
+
 /* The body of c uses t: the first time in c, note the state it was found in (a fresh texture
  * gets its first layout in the prologue). */
 static void touch(vkh_cmd_t *c, vkh_tex_t *t)
 {
+    recorder(c, t);
     if (t->touch_serial == c->serial) return;
     t->touch_serial = c->serial;
     if (t->layout == VK_IMAGE_LAYOUT_UNDEFINED) {
@@ -565,10 +588,12 @@ void vkh_commit(vkh_cmd_t *c)
             g.open_list[i] = g.open_list[--g.nopen_list];
             break;
         }
-    if (c->bw_stage) {                           /* GPU writes to buffers, for the host to read */
+    if (c->bw_stage | c->br_stage) {             /* buffer accesses, for later commands and the host */
         VkMemoryBarrier2 mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-                                .srcStageMask = c->bw_stage, .srcAccessMask = c->bw_access,
-                                .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT };
+                                .srcStageMask = c->bw_stage | c->br_stage, .srcAccessMask = c->bw_access,
+                                .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT,
+                                .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT |
+                                                 VK_ACCESS_2_HOST_READ_BIT };
         VkDependencyInfo di = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
                                 .pMemoryBarriers = &mb };
         vkCmdPipelineBarrier2(c->body, &di);
@@ -836,6 +861,7 @@ int vkh_tex_replace(vkh_cmd_t *c, vkh_tex_t *t, int x, int y, int w, int h, cons
     uint8_t *dst = vkh_transient(c, row * (size_t)h, 16, &sb, &soff);
     if (!dst) return -1;
     for (int r = 0; r < h; r++) memcpy(dst + (size_t)r * row, (const uint8_t *)px + (size_t)r * row_bytes, row);
+    recorder(c, t);
     VkCommandBuffer cb = prologue(c);
     VkImageLayout back;
     VkPipelineStageFlags2 from_stage;
@@ -1168,6 +1194,7 @@ static void prepare(vkh_cmd_t *c, int i)
 {
     vkh_tex_t *t = c->bind[i].t;
     if (!t || !c->pipe || i >= c->pipe->nbindings) return;
+    if (c->in_pass) recorder(c, t);              /* outside a pass barrier_to notes it */
     int storage = c->pipe->types[i] == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     if (c->in_pass) {
         int ready = storage ? (t->use == VKH_USE_STORAGE_R || t->use == VKH_USE_STORAGE_W)

@@ -6,7 +6,9 @@
  *   gta2-vkh-selftest --cache PATH [--again]
  *
  * Prints "vkh selftest: <name> ok" or "vkh selftest: <name> FAIL (<why>)"
- * per test, then "vkh selftest: <k> of 8 ok"; exit 0 only when all pass.
+ * per test, then "vkh selftest: <k> of 10 ok"; exit 0 only when all pass.
+ * Tests 1-8 are the plan's; 9 and 10 came from the review of Task 1 (buffers
+ * across commits, and the rule on recording into an older command buffer).
  * vkh_init's log (stderr) is caught in init.log beside the binary and
  * printed, for the probe and the pipeline cache's line. --again: the cache
  * file of the run before must be read back.
@@ -480,6 +482,78 @@ static int t_cache(void)
     return 0;
 }
 
+/* ---- 9. buffers across commits ---- */
+/* A GPU write in one commit, read by the GPU in the next; then a write after that read, in a third.
+ * Four commits in a row with no wait between: A writes pattern 1 into a device-local buffer, B copies
+ * it out, C writes pattern 2 over it, E copies it out. B must see pattern 1 (written before, and not
+ * yet overwritten by C), E pattern 2. Each commit holds one buffer access only, so every dependency
+ * here is the one vkh_commit records. */
+static uint32_t pat(int k, size_t j) { return (uint32_t)j * 0x01000193u ^ (uint32_t)k * 0x85ebca6bu; }
+
+static int t_buffers(void)
+{
+    const size_t n = (size_t)2 << 20;
+    vkh_buf_t *d = vkh_buf_new(n, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VKH_DEVICE);
+    vkh_buf_t *r1 = vkh_buf_new(n, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VKH_HOST_READ);
+    vkh_buf_t *r2 = vkh_buf_new(n, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VKH_HOST_READ);
+    if (!d || !r1 || !r2) return fail("no buffers");
+    memset(vkh_buf_map(r1), 0, n);
+    memset(vkh_buf_map(r2), 0, n);
+    vkh_cmd_t *last = NULL;
+    for (int step = 0; step < 4; step++) {
+        vkh_cmd_t *c = vkh_cmd_begin();
+        if (step == 0 || step == 2) {            /* the GPU writes d */
+            VkBuffer b;
+            VkDeviceSize off;
+            uint32_t *p = vkh_transient(c, n, 256, &b, &off);
+            if (!p) return fail("vkh_transient refused %zu bytes", n);
+            for (size_t j = 0; j < n / 4; j++) p[j] = pat(step / 2 + 1, j);
+            vkh_copy_buf(c, b, off, d, n);
+        } else {                                 /* the GPU reads d */
+            vkh_copy_buf(c, vkh_buf_handle(d), 0, step == 1 ? r1 : r2, n);
+        }
+        vkh_commit(c);
+        last = c;
+    }
+    vkh_wait(last);
+    vkh_poll();
+    int rc = 0;
+    const uint32_t *q1 = vkh_buf_map(r1), *q2 = vkh_buf_map(r2);
+    for (size_t j = 0; j < n / 4 && rc == 0; j++) {
+        if (q1[j] != pat(1, j)) rc = fail("the read after the first write: word %zu is 0x%08x, not 0x%08x", j, q1[j], pat(1, j));
+        else if (q2[j] != pat(2, j)) rc = fail("the read after the second write: word %zu is 0x%08x, not 0x%08x", j, q2[j], pat(2, j));
+    }
+    vkh_buf_release(d);
+    vkh_buf_release(r1);
+    vkh_buf_release(r2);
+    return rc;
+}
+
+/* ---- 10. recording into an older command buffer ---- */
+/* Two command buffers open; the newer one uses a texture, then the older one does: one bug. The second
+ * use is a read in the same layout, so it records no barrier and the GPU work stays valid; then both
+ * are committed in begin order, which counts nothing more. */
+static int t_record_rule(void)
+{
+    vkh_tex_t *t = target(4, 4);
+    if (!t) return fail("no texture");
+    unsigned bugs0 = vkh_bugs();
+    vkh_cmd_t *c0 = vkh_cmd_begin(), *c1 = vkh_cmd_begin();
+    vkh_use(c1, t, VKH_USE_SAMPLED);
+    if (vkh_bugs() != bugs0) return fail("a use in the newest command buffer counted a bug");
+    vkh_use(c0, t, VKH_USE_SAMPLED);
+    unsigned after = vkh_bugs() - bugs0;
+    vkh_commit(c0);
+    vkh_commit(c1);
+    vkh_wait(c1);
+    vkh_poll();
+    vkh_tex_release(t);
+    if (after != 1) return fail("a use in the older command buffer counted %u bugs, not 1", after);
+    if (vkh_bugs() != bugs0 + 1) return fail("the commits in begin order counted %u more bugs", vkh_bugs() - bugs0 - 1);
+    printf("vkh selftest: record_order_rule: the use in the older command buffer was counted (a [vkh] line above)\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *cache = NULL;
@@ -501,6 +575,7 @@ int main(int argc, char **argv)
         { "probe", t_probe }, { "pack_unpack_565", t_565 }, { "pack_unpack_8888", t_8888 },
         { "pass_blend", t_blend }, { "depth", t_depth }, { "texture_fetch", t_texture },
         { "transient_ring", t_ring }, { "pipeline_cache", t_cache },
+        { "buffers_across_commits", t_buffers }, { "record_order_rule", t_record_rule },
     };
     int ok = 0, up = 1;
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
@@ -514,8 +589,10 @@ int main(int argc, char **argv)
             printf("vkh selftest: %s FAIL (%s)\n", tests[i].name, g_why);
         }
     }
-    if (up) printf("vkh selftest: %u hazard bugs counted in all (1 expected, texture_fetch's)\n", vkh_bugs());
+    if (up) printf("vkh selftest: %u bugs counted in all (2 expected: texture_fetch's and record_order_rule's)\n",
+                   vkh_bugs());
     vkh_shutdown();
-    printf("vkh selftest: %d of 8 ok\n", ok);
-    return ok == 8 ? 0 : 1;
+    int all = (int)(sizeof tests / sizeof tests[0]);
+    printf("vkh selftest: %d of %d ok\n", ok, all);
+    return ok == all ? 0 : 1;
 }
