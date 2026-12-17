@@ -295,12 +295,15 @@ static void so_add(skyobj_t *list, int *n, const float c[3], float hx, float hy,
     o->sz[0] = hx, o->sz[1] = hy, o->sz[2] = o->sz[3] = 0;
 }
 
-static void so_draw(vkh_cmd_t *cmd, const char *name, const skyobj_t *list, int n, int alpha, const float pc[24]) {
-    if (n <= 0) return;
+/* One draw: the list's quads in the texture `name`, blended as GTA III blends that texture (g3s_sky_blend, as the
+ * Mac's so_draw); nothing if the cache lacks it, it could not be made, or it is not a sky sprite. */
+static void so_draw(vkh_cmd_t *cmd, const char *name, const skyobj_t *list, int n, const float pc[24]) {
+    int blend = g3s_sky_blend(name);
+    if (n <= 0 || blend == G3S_BLEND_NONE) return;
     vkh_tex_t *t = gta2_view3d_sky_texture_vk(cmd, name);
     if (!t) return;
     VkSampler smp = vkh_sampler_mips(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 1.0f, 0);   /* level 0, as the Mac's */
-    vkh_set_pipe(cmd, alpha ? g_so_alpha : g_so_add);
+    vkh_set_pipe(cmd, blend == G3S_BLEND_ALPHA ? g_so_alpha : g_so_add);
     vkh_set_bytes(cmd, VK_SHADER_STAGE_VERTEX_BIT, 0, pc, 96);
     if (v3d_vk_bind_ssbo(cmd, 0, list, (size_t)n * sizeof *list) != 0) return;
     vkh_set_tex(cmd, 1, t, smp);
@@ -361,24 +364,26 @@ static void skyobj_draw(vkh_cmd_t *cmd, const float vp[16], const float view[16]
     vkh_set_depth(cmd, 0, 0, VK_COMPARE_OP_ALWAYS);
     vkh_set_cull(cmd, VK_CULL_MODE_NONE);
 
-    for (int k = 0; k < 3; k++) {
-        static const char *const tn[3] = { "cloud1", "cloud2", "cloud3" };
-        float lo[4], bo[4], to[4], cb[4], ct[4];
-        for (int i = 0; i < 3; i++) {
-            lo[i] = g_sky_row.c[G3S_LOW_CLOUDS + i] / 255.0f;
-            bo[i] = g_sky_row.c[G3S_BOTTOM_CLOUD + i] / 255.0f;
-            to[i] = g_sky_row.c[G3S_TOP_CLOUD + i] / 255.0f;
-            cb[i] = 0.5f * (lo[i] + bo[i]), ct[i] = 0.5f * (lo[i] + to[i]);
-        }
-        cb[3] = ct[3] = 0.6f;
-        n = 0;
-        for (int i = k; i < V3D_CLOUDS; i += 3) {
-            so_dir_az_el((float)i * (360.0f / V3D_CLOUDS),
-                         4.0f + 6.0f * (float)((i * 7) % V3D_CLOUDS) / (V3D_CLOUDS - 1), d);
-            so_at(eye, d, c);
-            so_add(list, &n, c, 38.0f, 9.0f, cb, ct);
-        }
-        so_draw(cmd, tn[k], list, n, 1, pc);
+    /* The low clouds, as the Mac's (gta2_view3d_sky.m): a ring of V3D_CLOUDS quads, 30 degrees apart, cloud1-3 in
+     * turn, each at its own elevation of 4 to 10 degrees, V3D_CLOUD_HALF_W by V3D_CLOUD_HALF_H (re3's size), added in
+     * LowClouds times the clear sky's share (g3s_low_clouds): cloud1-3 have no alpha and are black around the cloud,
+     * so a cloud only lightens the sky by its texture's shape, never a dark box. */
+    {
+        float lo[3], k0[4];
+        g3s_low_clouds(&g_sky_row, foggy, cover, lo);
+        k0[0] = lo[0], k0[1] = lo[1], k0[2] = lo[2], k0[3] = 1.0f;
+        if (k0[0] > 0.0f || k0[1] > 0.0f || k0[2] > 0.0f)
+            for (int k = 0; k < 3; k++) {
+                static const char *const tn[3] = { "cloud1", "cloud2", "cloud3" };
+                n = 0;
+                for (int i = k; i < V3D_CLOUDS; i += 3) {
+                    so_dir_az_el((float)i * (360.0f / V3D_CLOUDS),
+                                 4.0f + 6.0f * (float)((i * 7) % V3D_CLOUDS) / (V3D_CLOUDS - 1), d);
+                    so_at(eye, d, c);
+                    so_add(list, &n, c, V3D_CLOUD_HALF_W, V3D_CLOUD_HALF_H, k0, k0);
+                }
+                so_draw(cmd, tn[k], list, n, pc);
+            }
     }
 
     g3s_sun_dir(g_sky_hour, d);
@@ -393,7 +398,7 @@ static void skyobj_draw(vkh_cmd_t *cmd, const float vp[16], const float view[16]
         so_at(eye, d, c);
         so_add(list, &n, c, sz * V3D_SUN_CORONA_X, sz * V3D_SUN_CORONA_X, k1, k1);
         so_add(list, &n, c, sz, sz, k0, k0);
-        so_draw(cmd, "corona", list, n, 0, pc);
+        so_draw(cmd, "corona", list, n, pc);
     }
 
     if (moon > 0.0f) {
@@ -403,7 +408,7 @@ static void skyobj_draw(vkh_cmd_t *cmd, const float vp[16], const float view[16]
         n = 0;
         so_at(eye, d, c);
         so_add(list, &n, c, V3D_MOON_SIZE, V3D_MOON_SIZE, k0, k0);
-        so_draw(cmd, "coronamoon", list, n, 0, pc);
+        so_draw(cmd, "coronamoon", list, n, pc);
     }
 
     float hf[3], hr[3];
@@ -421,7 +426,7 @@ static void skyobj_draw(vkh_cmd_t *cmd, const float vp[16], const float view[16]
         so_star_dir(hf, hr, STAR_BIG_U, STAR_BIG_V, d);
         so_at(eye, d, c);
         so_add(list, &n, c, STAR_BIG_HALF, STAR_BIG_HALF, k1, k1);
-        so_draw(cmd, "coronastar", list, n, 0, pc);
+        so_draw(cmd, "coronastar", list, n, pc);
     }
 }
 
