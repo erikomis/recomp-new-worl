@@ -195,6 +195,8 @@ if(APPLE)
             src/macos/gta2_fx3d.c
             src/macos/gta2_shots3d.c
             src/macos/gta2_saves.c
+            src/macos/gta2_version.c
+            src/macos/gta2_version_hle.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
             src/macos/gta_keys.c
@@ -265,6 +267,26 @@ if(APPLE)
             add_test(NAME gta2_gamma_guest_abi COMMAND gta2_gamma_hle_test)
             set_tests_properties(gta2_gamma_guest_abi PROPERTIES
                 ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+            # version.dll on a file's own RT_VERSION resource (the attract replays' version check): the parser, pure C
+            # under ASan/UBSan, then the guest ABI; each reads the user's gta2.exe beside GTA2_DATA when found.
+            add_executable(gta2_version_test tests/gta2_version_test.c src/macos/gta2_version.c)
+            target_include_directories(gta2_version_test PRIVATE src/macos)
+            target_compile_options(gta2_version_test PRIVATE -g -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+            target_link_options(gta2_version_test PRIVATE -fsanitize=address,undefined)
+            add_test(NAME gta2_version_resource COMMAND gta2_version_test)
+            set_tests_properties(gta2_version_resource PROPERTIES SKIP_RETURN_CODE 77
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+            add_executable(gta2_version_hle_test tests/gta2_version_hle_test.c
+                src/macos/gta2_version.c src/macos/gta2_version_hle.c ${GTA2_HLE_SOURCES})
+            target_include_directories(gta2_version_hle_test PRIVATE src/macos ${HLE})
+            target_compile_definitions(gta2_version_hle_test PRIVATE
+                RECOMP_RETADDR=0u RECOMP_MEM_BASE=0x100000000000ull RECOMP_LOCAL_REGS)
+            target_compile_options(gta2_version_hle_test PRIVATE -fno-strict-aliasing -fwrapv)
+            target_link_libraries(gta2_version_hle_test PRIVATE PkgConfig::SDL2 PkgConfig::SDL2_TTF pthread m)
+            add_test(NAME gta2_version_guest_abi COMMAND gta2_version_hle_test)
+            set_tests_properties(gta2_version_guest_abi PROPERTIES SKIP_RETURN_CODE 77
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;GTA_AUDIO_MUTE=1")
             add_executable(gta2_diagnostics_test tests/gta2_diagnostics_test.c src/macos/gta2_diagnostics.c)
             target_include_directories(gta2_diagnostics_test PRIVATE src/macos ${HLE})
             target_compile_definitions(gta2_diagnostics_test PRIVATE RECOMP_MEM_BASE=0x100000000000ull)

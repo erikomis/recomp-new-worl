@@ -282,6 +282,8 @@ set(GTA2_ANDROID_HOST_SOURCES
     src/macos/gta2_fx3d.c
     src/macos/gta2_shots3d.c
     src/macos/gta2_saves.c
+    src/macos/gta2_version.c
+    src/macos/gta2_version_hle.c
     src/macos/gta2_hd.c
     src/macos/gta2_lighting.c
     src/macos/gta_keys.c

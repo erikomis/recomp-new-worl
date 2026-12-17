@@ -48,6 +48,8 @@
 /* the Miles answers and the DirectPlay star (shared with GTA1's host) */
 extern const win32hle_shim gta_mss_shims[];
 extern const win32hle_shim gta_net_shims[];
+/* version.dll on the exe's own RT_VERSION resource (gta2_version_hle.c) */
+extern const win32hle_shim gta2_version_shims[];
 
 #define GTA2_IMAGE_BASE 0x00400000u
 #define GTA2_EXE_NAME   "gta2.exe"
@@ -869,6 +871,7 @@ int main(int argc, char **argv) {
     }
 
     win32hle_register(g_gta2_shims);     /* first: the game's own answers win */
+    win32hle_register(gta2_version_shims);   /* ahead of advapi32.c's failures: the replays' version check */
     g_win32hle_LoadLibraryA = hle_fn(win32hle_module, "LoadLibraryA");
     g_win32hle_GetProcAddress = hle_fn(win32hle_module, "GetProcAddress");
     {   /* where each lifted DLL's file is, on the host. hle_host_path fills
