@@ -19,3 +19,36 @@ blit_dist_frag   frag blit.frag -DDIST=1
 pack_comp        comp pack.comp
 unpack_comp      comp unpack.comp
 keycopy_comp     comp keycopy.comp
+# 3D view (stage 3: city, water, sprites, cars, peds, props, fx, shadows, glows, coronas, sky, rain).
+v3d_city_vert       vert v3d_city.vert
+v3d_water_vert      vert v3d_city.vert -DWATER=1
+v3d_city_frag       frag v3d_city.frag
+v3d_city_alpha_frag frag v3d_city.frag -DALPHA=1
+v3d_water_frag      frag v3d_water.frag
+v3d_spr_vert        vert v3d_spr.vert
+v3d_spr_frag        frag v3d_spr.frag
+v3d_spr_blend_frag  frag v3d_spr.frag -DBLEND=1
+v3d_spr_add_frag    frag v3d_spr.frag -DADD=1
+v3d_car_vert        vert v3d_car.vert
+v3d_car_frag        frag v3d_car.frag
+v3d_ped_vert        vert v3d_ped.vert
+v3d_ped_frag        frag v3d_ped.frag
+v3d_prop_vert       vert v3d_prop.vert
+v3d_prop_frag       frag v3d_prop.frag
+v3d_fx_vert         vert v3d_fx.vert
+v3d_fx_frag         frag v3d_fx.frag
+v3d_fx_smoke_frag   frag v3d_fx.frag -DSMOKE=1
+v3d_shad_vert       vert v3d_shad.vert
+v3d_shad_frag       frag v3d_shad.frag
+v3d_glow_vert       vert v3d_glow.vert
+v3d_glow_frag       frag v3d_glow.frag
+v3d_skid_frag       frag v3d_skid.frag
+v3d_corona_vert     vert v3d_corona.vert
+v3d_corona_frag     frag v3d_corona.frag
+v3d_sky_vert        vert v3d_sky.vert
+v3d_sky_frag        frag v3d_sky.frag
+v3d_skyobj_vert     vert v3d_skyobj.vert
+v3d_skyobj_add_frag   frag v3d_skyobj.frag
+v3d_skyobj_alpha_frag frag v3d_skyobj.frag -DALPHA=1
+v3d_rain_vert       vert v3d_rain.vert
+v3d_rain_frag       frag v3d_rain.frag

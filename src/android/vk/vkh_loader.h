@@ -105,6 +105,7 @@
     X(vkCmdPushConstants) \
     X(vkCmdPushDescriptorSetKHR) \
     X(vkCmdBindVertexBuffers) \
+    X(vkCmdBindIndexBuffer) \
     X(vkCmdSetViewport) \
     X(vkCmdSetScissor) \
     X(vkCmdSetDepthTestEnable) \
@@ -112,6 +113,7 @@
     X(vkCmdSetDepthCompareOp) \
     X(vkCmdSetCullMode) \
     X(vkCmdDraw) \
+    X(vkCmdDrawIndexed) \
     X(vkCmdDispatch) \
     X(vkCmdCopyBuffer) \
     X(vkCmdCopyBufferToImage) \

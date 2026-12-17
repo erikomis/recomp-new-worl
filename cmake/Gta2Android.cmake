@@ -232,8 +232,15 @@ gta2_android_spirv("${CMAKE_SOURCE_DIR}/tests/android/shaders/shaders.txt" "${GT
 set(GTA2_ANDROID_VKH_SOURCES src/android/vk/vkh_loader.c src/android/vk/vkh.c)
 set_source_files_properties(${GTA2_ANDROID_VKH_SOURCES} tests/android/vkh_selftest.c PROPERTIES
     COMPILE_OPTIONS "-Wall;-Wextra")
-# Direct3D on Vulkan (win32hle's d3d_metal.m on the Mac) and its host wiring (gta2_present_hle.m's), the same.
-set(GTA2_ANDROID_VK_SOURCES src/android/d3d_vulkan.c src/android/gta2_present_vk.c)
+# Direct3D on Vulkan (win32hle's d3d_metal.m on the Mac), host wiring (gta2_present_hle.m's), and the Stage-3 3D view.
+set(GTA2_ANDROID_VK_SOURCES
+    src/android/d3d_vulkan.c
+    src/android/gta2_present_vk.c
+    src/android/gta2_vk_g3tex.c
+    src/android/gta2_view3d_sky_vk.c
+    src/android/gta2_view3d_world_vk.c
+    src/android/gta2_view3d_models_vk.c
+    src/android/gta2_view3d_vk.c)
 set_source_files_properties(${GTA2_ANDROID_VK_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 
 # --- the lift: the same folders, globs and filters as the Mac ---

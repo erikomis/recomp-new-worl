@@ -68,9 +68,13 @@ unsigned vkh_bugs(void);                        /* misuses logged so far (hazard
  * cannot (a usage the format does not support, no memory). */
 enum { VKH_TEX_SAMPLED = 1, VKH_TEX_STORAGE = 2, VKH_TEX_ATTACHMENT = 4, VKH_TEX_TRANSFER = 8, VKH_TEX_TRANSIENT = 16 };
 vkh_tex_t *vkh_tex_new(VkFormat f, int w, int h, int levels, unsigned usage);
+vkh_tex_t *vkh_tex_new_array(VkFormat f, int w, int h, int layers, int levels, unsigned usage);
 void vkh_tex_release(vkh_tex_t *t);             /* freed once every command buffer committed so far is done */
 int  vkh_tex_w(const vkh_tex_t *t), vkh_tex_h(const vkh_tex_t *t); VkFormat vkh_tex_format(const vkh_tex_t *t);
 int  vkh_tex_replace(vkh_cmd_t *c, vkh_tex_t *t, int x, int y, int w, int h, const void *px, size_t row_bytes); /* staged, into c's prologue */
+int  vkh_tex_replace_layer(vkh_cmd_t *c, vkh_tex_t *t, int layer, int x, int y, int w, int h, const void *px, size_t row_bytes);
+int  vkh_tex_replace_level(vkh_cmd_t *c, vkh_tex_t *t, int layer, int level, int x, int y, int w, int h, const void *px, size_t row_bytes);
+int  vkh_tex_replace_all_layers(vkh_cmd_t *c, vkh_tex_t *t, const void *px, size_t total_bytes);
 void vkh_tex_mipmaps(vkh_cmd_t *c, vkh_tex_t *t);
 enum { VKH_USE_ATTACH = 1, VKH_USE_SAMPLED, VKH_USE_STORAGE_R, VKH_USE_STORAGE_W, VKH_USE_COPY_SRC, VKH_USE_COPY_DST };
 void vkh_use(vkh_cmd_t *c, vkh_tex_t *t, int use);   /* the barrier a use needs; outside a pass only */
@@ -136,12 +140,19 @@ void vkh_set_buf(vkh_cmd_t *c, int binding, VkBuffer b, VkDeviceSize off, VkDevi
 void vkh_set_vertices(vkh_cmd_t *c, VkBuffer b, VkDeviceSize off);
 void vkh_set_viewport(vkh_cmd_t *c, int w, int h);  void vkh_set_scissor(vkh_cmd_t *c, int x, int y, int w, int h);
 void vkh_set_depth(vkh_cmd_t *c, int test, int write, VkCompareOp op);
+void vkh_set_cull(vkh_cmd_t *c, VkCullModeFlags mode);
 void vkh_draw(vkh_cmd_t *c, uint32_t first, uint32_t count);
+void vkh_draw_instanced(vkh_cmd_t *c, uint32_t first, uint32_t count, uint32_t instances);
+void vkh_draw_indexed(vkh_cmd_t *c, VkBuffer ib, VkDeviceSize ioff, VkIndexType itype,
+                      uint32_t count, uint32_t first, int32_t voff, uint32_t instances);
 void vkh_dispatch(vkh_cmd_t *c, uint32_t gx, uint32_t gy);              /* after vkh_set_pipe of a compute pipe */
 void vkh_copy_tex(vkh_cmd_t *c, vkh_tex_t *src, vkh_tex_t *dst, int w, int h);
+void vkh_copy_tex_at(vkh_cmd_t *c, vkh_tex_t *src, vkh_tex_t *dst, int dx, int dy, int w, int h);
 void vkh_copy_tex_to_buf(vkh_cmd_t *c, vkh_tex_t *src, vkh_buf_t *dst, int w, int h);
 void vkh_copy_buf(vkh_cmd_t *c, VkBuffer src, VkDeviceSize off, vkh_buf_t *dst, size_t n);
-VkSampler vkh_sampler(VkFilter f, VkSamplerAddressMode a, float aniso);   /* cached */
+VkSampler vkh_sampler(VkFilter f, VkSamplerAddressMode a, float aniso);   /* cached; every mip level (linear between them) */
+/* The same with mips 0: the base level only, whatever the texture's chain (Metal's MipFilterNotMipmapped). */
+VkSampler vkh_sampler_mips(VkFilter f, VkSamplerAddressMode a, float aniso, int mips);
 int  vkh_cache_save(void);                      /* the pipeline cache to o->cache_path: 0, or -1 */
 
 #endif

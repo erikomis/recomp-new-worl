@@ -117,6 +117,14 @@ static vkh_cmd_t *g_cb;                                           /* being fille
 static vkh_cmd_t *g_last;                                         /* the last committed */
 static int g_enc;                                                 /* a pass is open (Metal's render encoder) */
 static surf_t *g_ts, *g_zs;                                       /* the pass's target and z-buffer */
+static surf_t *g_draw_ts;                                         /* last render target drawn or cleared to */
+
+/* GTA2's 3D view (d3d_vk.h): hle_vk_copy_texels' queued keycopy dispatches, and the triangle hook. */
+typedef struct { vkh_tex_t *tex, *key, *dst; int32_t k[12]; } kcopy_t;
+#define KCOPIES 4096
+static kcopy_t g_kc[KCOPIES];
+static int g_nkc;
+int (*hle_vk_tri_hook)(const void *st, const void *a, const void *b, const void *c);
 
 static grec_t **g_dirty;
 static int g_ndirty, g_cap_dirty;
@@ -192,6 +200,7 @@ static int has_alpha(const surf_t *s) { gpk_t k; return fmt_of(s, &k) && k.bits[
 
 /* ---- command buffers ---- */
 static void end_pass(void);
+static void encode_copies(void);
 static void save_cache(int now);
 static vkh_cmd_t *cb(void) {
     if (!g_cb) {
@@ -199,10 +208,12 @@ static vkh_cmd_t *cb(void) {
         if (!c) hle_fatal("[vk] no command buffer to record into (vkh_cmd_begin failed)");
         g_cb = vkh_cmd_retain(c);
     }
+    if (g_nkc && !g_enc) encode_copies();
     return g_cb;
 }
 static void commit(int wait) {
     end_pass();
+    if (g_nkc) encode_copies();
     g_vb = NULL;                                         /* the ring takes it back when the GPU is done with it */
     g_ls_ok = 0;                                         /* the lights go into the next command buffer's ring */
     if (!g_cb) { if (wait && g_last) vkh_wait(g_last); return; }
@@ -300,9 +311,13 @@ static grec_t *texture(surf_t *s) {
 /* ---- passes ---- */
 static void flush_batch(void);
 static void end_pass(void) {
-    if (!g_enc) return;
+    if (!g_enc) {
+        if (g_nkc) encode_copies();
+        return;
+    }
     vkh_pass_end(g_cb);
     g_enc = 0, g_ts = g_zs = NULL;
+    if (g_nkc) encode_copies();
 }
 /* A pass drawing into t (and its z-buffer): its pixels go up first if
  * memory has newer ones, unless `whole` - all of it is about to be cleared.
@@ -537,11 +552,16 @@ static gv_t *batch(const rstate_t *st, int kind, uint32_t n) {
 /* ---- the renderer ---- */
 static void m_triangle(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
     if (!st->target) return;
+    g_draw_ts = st->target;                              /* GTA2: hle_vk_at_target_ex's target with no pass open */
     float area = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
     if (area == 0 || !isfinite(area)) return;
     /* Screen y runs down: a clockwise triangle has a positive area here. */
     if (st->cull == 2 && area > 0) return;
     if (st->cull == 3 && area < 0) return;
+    /* GTA2 build, the 3D view (gta2_view3d_vk.c): each triangle that would be drawn, after the cull as on the Mac
+     * (d3d_metal-present.patch), before it is batched; 1: not drawn. Read once: the exit clears it. */
+    int (*hook)(const void *, const void *, const void *, const void *) = hle_vk_tri_hook;
+    if (hook && hook(st, a, b, c)) return;
     gv_t *o = batch(st, 0, 3);
     put(&o[0], a, a), put(&o[1], b, st->flat ? a : b), put(&o[2], c, st->flat ? a : c);
     /* GTA2: a sprite's shadow, softened when asked (soft shadows' radius in g_ls.h[2]). */
@@ -570,6 +590,7 @@ static void m_line(const rstate_t *st, const rvert_t *a, const rvert_t *b) {
 }
 static void m_clear(surf_t *t, int l, int tp, int r, int b, uint32_t flags, uint32_t argb, float z) {
     if (!flags) return;
+    g_draw_ts = t;
     /* The clear is a quad drawn in the pass, after the triangles queued
      * before it (flushed here first): it relies on staying in submission
      * order with them, as d3d_raster.c's clear follows its own queue. */
@@ -743,6 +764,7 @@ static void m_end_scene(surf_t *t) {
 static void m_free(surf_t *s) {
     if (hle_metal_free_hook) hle_metal_free_hook(s);
     flush_batch();                                       /* a batch may draw with it */
+    if (s == g_draw_ts) g_draw_ts = NULL;
     if (s == g_show_s) show_none();
     grec_t *r = (grec_t *)s->gpu;
     if (!r) return;
@@ -892,9 +914,73 @@ static int give_up(const char *step, const char *why) {
     g_npipes = 0, g_cache_new = 0;                       /* the table's pipelines went with vkh_shutdown */
     memset(g_clear_pipe, 0, sizeof g_clear_pipe), memset(g_blit_pipe, 0, sizeof g_blit_pipe);
     g_blank = g_blank_key = NULL, g_nearest = VK_NULL_HANDLE;
-    g_vb = NULL, g_ls_ok = 0, g_enc = 0;
+    g_vb = NULL, g_ls_ok = 0, g_enc = 0, g_nkc = 0, g_draw_ts = NULL;
     return -1;
 }
+
+/* ---- GTA2's 3D view (d3d_vk.h) ---- */
+int hle_vk_is_sprite_shadow(const void *st, const void *a, const void *b, const void *c) {
+    return is_sprite_shadow((const rstate_t *)st, (const rvert_t *)a, (const rvert_t *)b, (const rvert_t *)c);
+}
+
+static void encode_copies(void) {
+    int n = g_nkc;
+    if (!n) return;
+    g_nkc = 0;
+    if (!g_cb) {
+        vkh_cmd_t *c = vkh_cmd_begin();
+        if (!c) hle_fatal("[vk] no command buffer for keycopy");
+        g_cb = vkh_cmd_retain(c);
+    }
+    vkh_cmd_t *c = g_cb;
+    vkh_set_pipe(c, g_keycopy);
+    for (int i = 0; i < n; i++) {
+        kcopy_t *kc = &g_kc[i];
+        vkh_set_tex(c, 0, kc->tex, g_nearest);
+        vkh_set_tex(c, 1, kc->key, g_nearest);
+        vkh_set_tex(c, 2, kc->dst, VK_NULL_HANDLE);
+        vkh_set_bytes(c, VK_SHADER_STAGE_COMPUTE_BIT, 0, kc->k, sizeof kc->k);
+        vkh_dispatch(c, ((uint32_t)kc->k[2] + 15u) / 16u, ((uint32_t)kc->k[3] + 15u) / 16u);
+    }
+}
+
+int hle_vk_copy_texels(void *tex, int x, int y, int w, int h, vkh_tex_t *dst, int dx, int dy) {
+    surf_t *s = (surf_t *)tex;
+    if (!s || !dst || !g_on || !g_keycopy || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > s->w || y + h > s->h) return -1;
+    if (dx < 0 || dy < 0 || dx + w > vkh_tex_w(dst) || dy + h > vkh_tex_h(dst) ||
+        vkh_tex_format(dst) != VK_FORMAT_R8G8B8A8_UNORM)
+        return -1;
+    grec_t *r = texture(s);
+    if (!r || !r->tex || !r->key) return -1;
+    if (g_nkc == KCOPIES) end_pass();
+    /* The copy keeps raw pointers (Metal retains them): they stay valid because a command buffer is open from here on.
+     * A texture released before the copy is encoded (texture() recreating it, m_free) is freed only once every command
+     * buffer open or committed at its release is done (vkh_tex_release), and this copy is encoded into that open one:
+     * commit() and end_pass() encode the queue before anything else ends it. */
+    cb();
+    kcopy_t *kc = &g_kc[g_nkc++];
+    kc->tex = r->tex, kc->key = r->key, kc->dst = dst;
+    int32_t k[12] = { x, y, w, h, dx, dy, 0, 0, s->w, s->h, vkh_tex_w(r->tex), vkh_tex_h(r->tex) };
+    memcpy(kc->k, k, sizeof k);
+    return 0;
+}
+
+void hle_vk_at_target_ex(void (*fn)(vkh_cmd_t *cmd, vkh_tex_t *color, const uint32_t bits[4]), int whole) {
+    if (!fn || !g_on) return;
+    flush_batch();
+    surf_t *t = g_ts ? g_ts : g_draw_ts;
+    gpk_t k;
+    if (!t || !fmt_of(t, &k)) return;
+    if (!g_ts && begin_pass(t, whole) != 0) return;
+    grec_t *r = (grec_t *)t->gpu;
+    if (!r || !r->color) return;
+    end_pass();
+    r->sampled = 0;
+    fn(cb(), r->color, k.bits);
+    r->sampled = 0;
+}
+
+vkh_cmd_t *hle_vk_cmd(void) { return g_on ? cb() : NULL; }
 
 int hle_d3d_vulkan_enable(void) {
     if (g_on) return 0;

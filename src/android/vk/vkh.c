@@ -60,7 +60,7 @@ struct vkh_tex {
     VkImageView view;
     VkDeviceMemory mem;
     VkFormat fmt;
-    int w, h, levels;
+    int w, h, levels, layers;
     unsigned usage;                     /* VKH_TEX_* */
     VkImageAspectFlags aspect;
     /* the tracked state */
@@ -146,7 +146,7 @@ static struct {
     vkh_tex_t *texs;
     vkh_buf_t *bufs;
     vkh_pipe_t *pipes;
-    struct { VkFilter f; VkSamplerAddressMode a; float aniso; VkSampler s; } samplers[32];
+    struct { VkFilter f; VkSamplerAddressMode a; float aniso; int mips; VkSampler s; } samplers[32];
     int nsamplers;
     struct { vkh_buf_t *buf; uint8_t *map; uint64_t head; } ring;
     VkPipelineCache cache;
@@ -450,7 +450,7 @@ static void image_barrier(VkCommandBuffer cb, vkh_tex_t *t, VkImageLayout from, 
         .oldLayout = from, .newLayout = to,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = t->img,
-        .subresourceRange = { t->aspect, level, nlevels, 0, 1 },
+        .subresourceRange = { t->aspect, level, nlevels, 0, (uint32_t)t->layers },
     };
     VkDependencyInfo di = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
                             .pImageMemoryBarriers = &b };
@@ -761,9 +761,9 @@ void *vkh_transient(vkh_cmd_t *c, size_t n, size_t align, VkBuffer *buf, VkDevic
 
 /* ---------------------------------------------------------------- textures */
 
-vkh_tex_t *vkh_tex_new(VkFormat f, int w, int h, int levels, unsigned usage)
+vkh_tex_t *vkh_tex_new_array(VkFormat f, int w, int h, int layers, int levels, unsigned usage)
 {
-    if (!g.up || w <= 0 || h <= 0) return NULL;
+    if (!g.up || w <= 0 || h <= 0 || layers <= 0) return NULL;
     int full = 1;
     for (int m = w > h ? w : h; m > 1; m >>= 1) full++;
     if (levels <= 0 || levels > full) levels = full;
@@ -797,16 +797,16 @@ vkh_tex_t *vkh_tex_new(VkFormat f, int w, int h, int levels, unsigned usage)
     }
     vkh_tex_t *t = calloc(1, sizeof *t);
     if (!t) return NULL;
-    t->fmt = f, t->w = w, t->h = h, t->levels = levels, t->usage = usage;
+    t->fmt = f, t->w = w, t->h = h, t->levels = levels, t->layers = layers, t->usage = usage;
     t->aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                               .format = f, .extent = { (uint32_t)w, (uint32_t)h, 1 }, .mipLevels = (uint32_t)levels,
-                              .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                              .arrayLayers = (uint32_t)layers, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                               .usage = iu, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                               .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
     if (vkCreateImage(g.d.dev, &ici, NULL, &t->img) != VK_SUCCESS) {
-        VKH_LOG("vkCreateImage %s %dx%d failed\n", fmt_name(f), w, h);
+        VKH_LOG("vkCreateImage %s %dx%dx%d failed\n", fmt_name(f), w, h, layers);
         free(t);
         return NULL;
     }
@@ -816,11 +816,11 @@ vkh_tex_t *vkh_tex_new(VkFormat f, int w, int h, int levels, unsigned usage)
                           (iu & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) ? VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT : 0,
                           NULL);
     VkImageViewCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->img,
-                                 .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = f,
-                                 .subresourceRange = { t->aspect, 0, (uint32_t)levels, 0, 1 } };
+                                 .viewType = layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, .format = f,
+                                 .subresourceRange = { t->aspect, 0, (uint32_t)levels, 0, (uint32_t)layers } };
     if (!t->mem || vkBindImageMemory(g.d.dev, t->img, t->mem, 0) != VK_SUCCESS ||
         vkCreateImageView(g.d.dev, &vi, NULL, &t->view) != VK_SUCCESS) {
-        VKH_LOG("no memory or view for %s %dx%d (%llu bytes)\n", fmt_name(f), w, h, (unsigned long long)r.size);
+        VKH_LOG("no memory or view for %s %dx%dx%d (%llu bytes)\n", fmt_name(f), w, h, layers, (unsigned long long)r.size);
         if (t->mem) vkFreeMemory(g.d.dev, t->mem, NULL);
         vkDestroyImage(g.d.dev, t->img, NULL);
         free(t);
@@ -832,6 +832,11 @@ vkh_tex_t *vkh_tex_new(VkFormat f, int w, int h, int levels, unsigned usage)
     return t;
 }
 
+vkh_tex_t *vkh_tex_new(VkFormat f, int w, int h, int levels, unsigned usage)
+{
+    return vkh_tex_new_array(f, w, h, 1, levels, usage);
+}
+
 void vkh_tex_release(vkh_tex_t *t)
 {
     if (t) defer_free(t, NULL);
@@ -841,18 +846,24 @@ int vkh_tex_w(const vkh_tex_t *t) { return t ? t->w : 0; }
 int vkh_tex_h(const vkh_tex_t *t) { return t ? t->h : 0; }
 VkFormat vkh_tex_format(const vkh_tex_t *t) { return t ? t->fmt : VK_FORMAT_UNDEFINED; }
 
-int vkh_tex_replace(vkh_cmd_t *c, vkh_tex_t *t, int x, int y, int w, int h, const void *px, size_t row_bytes)
+int vkh_tex_replace_level(vkh_cmd_t *c, vkh_tex_t *t, int layer, int level, int x, int y, int w, int h, const void *px, size_t row_bytes)
 {
     if (!c || !t || c->state != CMD_OPEN || !px) return -1;
+    if (layer < 0 || layer >= t->layers || level < 0 || level >= t->levels) {
+        bug("vkh_tex_replace_level: layer %d/%d level %d/%d out of range", layer, t->layers, level, t->levels);
+        return -1;
+    }
+    int mw = t->w >> level; if (mw < 1) mw = 1;
+    int mh = t->h >> level; if (mh < 1) mh = 1;
     size_t bpp = fmt_bytes(t->fmt);
     if (!bpp || t->aspect != VK_IMAGE_ASPECT_COLOR_BIT || !(t->usage & (VKH_TEX_SAMPLED | VKH_TEX_TRANSFER)) ||
         (t->usage & VKH_TEX_TRANSIENT)) {
         bug("vkh_tex_replace: a %s %dx%d it cannot write (format or usage)", fmt_name(t->fmt), t->w, t->h);
         return -1;
     }
-    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > t->w || y + h > t->h || row_bytes < (size_t)w * bpp) {
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > mw || y + h > mh || row_bytes < (size_t)w * bpp) {
         bug("vkh_tex_replace: region %d,%d %dx%d (rows of %zu bytes) outside %s %dx%d", x, y, w, h, row_bytes,
-            fmt_name(t->fmt), t->w, t->h);
+            fmt_name(t->fmt), mw, mh);
         return -1;
     }
     size_t row = (size_t)w * bpp;
@@ -878,7 +889,7 @@ int vkh_tex_replace(vkh_cmd_t *c, vkh_tex_t *t, int x, int y, int w, int h, cons
     }
     image_barrier(cb, t, from, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, from_stage, from_access & WRITE_ACCESS,
                   VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, 0, VK_REMAINING_MIP_LEVELS);
-    VkBufferImageCopy region = { .bufferOffset = soff, .imageSubresource = { t->aspect, 0, 0, 1 },
+    VkBufferImageCopy region = { .bufferOffset = soff, .imageSubresource = { t->aspect, (uint32_t)level, (uint32_t)layer, 1 },
                                  .imageOffset = { x, y, 0 }, .imageExtent = { (uint32_t)w, (uint32_t)h, 1 } };
     vkCmdCopyBufferToImage(cb, sb, t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     if (touched) {
@@ -886,6 +897,47 @@ int vkh_tex_replace(vkh_cmd_t *c, vkh_tex_t *t, int x, int y, int w, int h, cons
                       VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                       VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, 0, VK_REMAINING_MIP_LEVELS);
     } else if (back == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        use_t u = use_info(t, VKH_USE_SAMPLED);
+        image_barrier(cb, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, back, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                      VK_ACCESS_2_TRANSFER_WRITE_BIT, u.stage, u.access, 0, VK_REMAINING_MIP_LEVELS);
+        t->layout = back, t->stage = u.stage, t->access = u.access, t->use = VKH_USE_SAMPLED;
+    } else {
+        t->layout = back, t->stage = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        t->access = VK_ACCESS_2_TRANSFER_WRITE_BIT, t->use = VKH_USE_COPY_DST;
+    }
+    return 0;
+}
+
+int vkh_tex_replace_layer(vkh_cmd_t *c, vkh_tex_t *t, int layer, int x, int y, int w, int h, const void *px, size_t row_bytes)
+{
+    return vkh_tex_replace_level(c, t, layer, 0, x, y, w, h, px, row_bytes);
+}
+
+int vkh_tex_replace(vkh_cmd_t *c, vkh_tex_t *t, int x, int y, int w, int h, const void *px, size_t row_bytes)
+{
+    return vkh_tex_replace_level(c, t, 0, 0, x, y, w, h, px, row_bytes);
+}
+
+int vkh_tex_replace_all_layers(vkh_cmd_t *c, vkh_tex_t *t, const void *px, size_t total_bytes)
+{
+    if (!c || !t || c->state != CMD_OPEN || !px) return -1;
+    size_t bpp = fmt_bytes(t->fmt);
+    size_t need = (size_t)t->w * (size_t)t->h * bpp * (size_t)t->layers;
+    if (!bpp || total_bytes < need) return -1;
+    VkBuffer sb;
+    VkDeviceSize soff;
+    void *dst = vkh_transient(c, need, 16, &sb, &soff);
+    if (!dst) return -1;
+    memcpy(dst, px, need);
+    recorder(c, t);
+    VkCommandBuffer cb = prologue(c);
+    VkImageLayout back = (t->usage & VKH_TEX_SAMPLED) ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    image_barrier(cb, t, t->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, t->stage, t->access & WRITE_ACCESS,
+                  VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, 0, VK_REMAINING_MIP_LEVELS);
+    VkBufferImageCopy region = { .bufferOffset = soff, .imageSubresource = { t->aspect, 0, 0, (uint32_t)t->layers },
+                                 .imageOffset = { 0, 0, 0 }, .imageExtent = { (uint32_t)t->w, (uint32_t)t->h, 1 } };
+    vkCmdCopyBufferToImage(cb, sb, t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    if (back == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
         use_t u = use_info(t, VKH_USE_SAMPLED);
         image_barrier(cb, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, back, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
                       VK_ACCESS_2_TRANSFER_WRITE_BIT, u.stage, u.access, 0, VK_REMAINING_MIP_LEVELS);
@@ -911,9 +963,9 @@ void vkh_tex_mipmaps(vkh_cmd_t *c, vkh_tex_t *t)
                       VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                       VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, (uint32_t)i - 1, 1);
         int nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
-        VkImageBlit b = { .srcSubresource = { t->aspect, (uint32_t)i - 1, 0, 1 },
+        VkImageBlit b = { .srcSubresource = { t->aspect, (uint32_t)i - 1, 0, (uint32_t)t->layers },
                           .srcOffsets = { { 0, 0, 0 }, { w, h, 1 } },
-                          .dstSubresource = { t->aspect, (uint32_t)i, 0, 1 },
+                          .dstSubresource = { t->aspect, (uint32_t)i, 0, (uint32_t)t->layers },
                           .dstOffsets = { { 0, 0, 0 }, { nw, nh, 1 } } };
         vkCmdBlitImage(c->body, t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t->img,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
@@ -983,6 +1035,7 @@ void vkh_pass_begin(vkh_cmd_t *c, const vkh_attach_t *colors, int ncolor, const 
                            .pDepthAttachment = depth ? &da : NULL };
     vkCmdBeginRendering(c->body, &ri);
     c->in_pass = 1, c->pass_w = w, c->pass_h = h;
+    c->pipe = NULL;
     vkh_set_viewport(c, w, h);
     vkh_set_scissor(c, 0, 0, w, h);
     vkh_set_depth(c, 0, 0, VK_COMPARE_OP_ALWAYS);
@@ -997,6 +1050,7 @@ void vkh_pass_end(vkh_cmd_t *c)
     }
     vkCmdEndRendering(c->body);
     c->in_pass = 0;
+    c->pipe = NULL;
 }
 
 int vkh_in_pass(const vkh_cmd_t *c) { return c && c->in_pass; }
@@ -1290,6 +1344,11 @@ void vkh_set_depth(vkh_cmd_t *c, int test, int write, VkCompareOp op)
     vkCmdSetDepthCompareOp(c->body, op);
 }
 
+void vkh_set_cull(vkh_cmd_t *c, VkCullModeFlags mode)
+{
+    if (c) vkCmdSetCullMode(c->body, mode);
+}
+
 void vkh_draw(vkh_cmd_t *c, uint32_t first, uint32_t count)
 {
     if (!c) return;
@@ -1299,6 +1358,30 @@ void vkh_draw(vkh_cmd_t *c, uint32_t first, uint32_t count)
     }
     flush(c);
     vkCmdDraw(c->body, count, 1, first, 0);
+}
+
+void vkh_draw_instanced(vkh_cmd_t *c, uint32_t first, uint32_t count, uint32_t instances)
+{
+    if (!c) return;
+    if (!c->in_pass || !c->pipe || c->pipe->bp != VK_PIPELINE_BIND_POINT_GRAPHICS) {
+        bug("vkh_draw_instanced %s", !c->in_pass ? "outside a pass" : "with no graphics pipeline");
+        return;
+    }
+    flush(c);
+    vkCmdDraw(c->body, count, instances, first, 0);
+}
+
+void vkh_draw_indexed(vkh_cmd_t *c, VkBuffer ib, VkDeviceSize ioff, VkIndexType itype,
+                      uint32_t count, uint32_t first, int32_t voff, uint32_t instances)
+{
+    if (!c || !ib) return;
+    if (!c->in_pass || !c->pipe || c->pipe->bp != VK_PIPELINE_BIND_POINT_GRAPHICS) {
+        bug("vkh_draw_indexed %s", !c->in_pass ? "outside a pass" : "with no graphics pipeline");
+        return;
+    }
+    flush(c);
+    vkCmdBindIndexBuffer(c->body, ib, ioff, itype);
+    vkCmdDrawIndexed(c->body, count, instances, first, voff, 0);
 }
 
 void vkh_dispatch(vkh_cmd_t *c, uint32_t gx, uint32_t gy)
@@ -1313,19 +1396,24 @@ void vkh_dispatch(vkh_cmd_t *c, uint32_t gx, uint32_t gy)
     vkCmdDispatch(c->body, gx, gy, 1);
 }
 
-void vkh_copy_tex(vkh_cmd_t *c, vkh_tex_t *src, vkh_tex_t *dst, int w, int h)
+void vkh_copy_tex_at(vkh_cmd_t *c, vkh_tex_t *src, vkh_tex_t *dst, int dx, int dy, int w, int h)
 {
     if (!c || !src || !dst) return;
     if (c->in_pass) {
-        bug("vkh_copy_tex inside a pass");
+        bug("vkh_copy_tex_at inside a pass");
         return;
     }
     barrier_to(c, src, VKH_USE_COPY_SRC);
     barrier_to(c, dst, VKH_USE_COPY_DST);
     VkImageCopy r = { .srcSubresource = { src->aspect, 0, 0, 1 }, .dstSubresource = { dst->aspect, 0, 0, 1 },
-                      .extent = { (uint32_t)w, (uint32_t)h, 1 } };
+                      .dstOffset = { dx, dy, 0 }, .extent = { (uint32_t)w, (uint32_t)h, 1 } };
     vkCmdCopyImage(c->body, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst->img,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+}
+
+void vkh_copy_tex(vkh_cmd_t *c, vkh_tex_t *src, vkh_tex_t *dst, int w, int h)
+{
+    vkh_copy_tex_at(c, src, dst, 0, 0, w, h);
 }
 
 void vkh_copy_tex_to_buf(vkh_cmd_t *c, vkh_tex_t *src, vkh_buf_t *dst, int w, int h)
@@ -1363,11 +1451,18 @@ void vkh_copy_buf(vkh_cmd_t *c, VkBuffer src, VkDeviceSize off, vkh_buf_t *dst, 
 
 VkSampler vkh_sampler(VkFilter f, VkSamplerAddressMode a, float aniso)
 {
+    return vkh_sampler_mips(f, a, aniso, 1);
+}
+
+VkSampler vkh_sampler_mips(VkFilter f, VkSamplerAddressMode a, float aniso, int mips)
+{
     if (!g.up) return VK_NULL_HANDLE;
     if (!g.aniso || aniso < 1.0f) aniso = 1.0f;
     if (aniso > g.d.props.limits.maxSamplerAnisotropy) aniso = g.d.props.limits.maxSamplerAnisotropy;
+    mips = mips != 0;
     for (int i = 0; i < g.nsamplers; i++)
-        if (g.samplers[i].f == f && g.samplers[i].a == a && g.samplers[i].aniso == aniso) return g.samplers[i].s;
+        if (g.samplers[i].f == f && g.samplers[i].a == a && g.samplers[i].aniso == aniso && g.samplers[i].mips == mips)
+            return g.samplers[i].s;
     if (g.nsamplers == (int)(sizeof g.samplers / sizeof g.samplers[0])) {
         VKH_LOG("more than %d samplers\n", g.nsamplers);
         return VK_NULL_HANDLE;
@@ -1376,11 +1471,13 @@ VkSampler vkh_sampler(VkFilter f, VkSamplerAddressMode a, float aniso)
                                .mipmapMode = f == VK_FILTER_LINEAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR
                                                                    : VK_SAMPLER_MIPMAP_MODE_NEAREST,
                                .addressModeU = a, .addressModeV = a, .addressModeW = a,
+                               .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
                                .anisotropyEnable = aniso > 1.0f ? VK_TRUE : VK_FALSE, .maxAnisotropy = aniso,
-                               .minLod = 0, .maxLod = VK_LOD_CLAMP_NONE };
+                               .minLod = 0, .maxLod = mips ? VK_LOD_CLAMP_NONE : 0 };   /* 0: level 0 only */
     VkSampler s;
     if (vkCreateSampler(g.d.dev, &si, NULL, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
     g.samplers[g.nsamplers].f = f, g.samplers[g.nsamplers].a = a, g.samplers[g.nsamplers].aniso = aniso;
+    g.samplers[g.nsamplers].mips = mips;
     g.samplers[g.nsamplers++].s = s;
     return s;
 }

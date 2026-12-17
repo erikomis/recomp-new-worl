@@ -131,8 +131,12 @@ static int paused(void) {
     return gta2_replay_read_at(GAME_VA, 0, &game, 4) && gta2_replay_read_at(game, 0, &word, 4) && word == GAME_PAUSED;
 }
 static int focused(void) {
+#ifdef __ANDROID__
+    return 1;
+#else
     SDL_Window *w = hle_screen_sdl_window();
     return w && (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS);
+#endif
 }
 
 static void log_option(void) { fprintf(stderr, "[3d] controls: %s\n", g_want_seen ? "GTA III" : "GTA 2"); }

@@ -19,8 +19,8 @@ as the Mac build, on pcrecomp's `win32hle`, with its **software Direct3D**
 - The result: the frontend, a game with sound, a walk with a gamepad, and Esc
   from a keyboard, proven by `tools/android/smoke.sh` over adb.
 
-The 3D view, the picture effects, the HD packs and the Bink movies are **not**
-in stage 0 (see "What is off").
+The picture effects, the HD packs and the Bink movies are **not** in stage 0
+(see "What is off"). The 3D view came in stage 3, on Vulkan (see "The 3D view").
 
 ## The device
 
@@ -61,7 +61,10 @@ in front" preflight; without the lock they exit 2 before touching the tablet.
 - `push_data.sh` sends `gta2.exe`, the two DLLs and `data/` every time, and
   `player/` (the saves) only when the tablet has none, so a second push keeps
   what the owner played. The ini is written when absent or with `--reset-ini`;
-  otherwise F10's changes stay and `--res/--fps` do nothing.
+  otherwise F10's changes stay and `--res/--fps` do nothing. It also sends the
+  3D view's GTA III caches from `$GTA2_GTA3_BIN` (default `build-macos/bin` of
+  the checkout) and its tables from `config/`, names any that is missing (the
+  view then draws without it), and checks every file sent by its byte count.
 - `smoke.sh` exit codes: 0 `SMOKE PASS`, 1 `SMOKE FAIL`, 2 it could not run
   (device unavailable or locked, tablet in use, lock held, app or data missing).
   Its checks: boot, reads, settings, frontend, in_game, pad, walk (at least 3
@@ -92,6 +95,10 @@ in front" preflight; without the lock they exit 2 before touching the tablet.
 
 - `gta2/game/` the game; `gta2/game/player/` the saves; `gta2/gta2-android.ini`
   the settings.
+- `gta2/gta3-cars`, `gta3-peds`, `gta3-props`, `gta3-marks`, `gta3-sky`: the
+  owner's converted GTA III caches for the 3D view, and beside them its tables
+  `gta2-gta3-cars.txt`, `gta2-gta3-peds.txt`, `gta2-gta3-props.txt`,
+  `gta3-ped-animgroups.txt` (the Mac keeps them beside its ini too).
 - `log/gta2-last.log` the game's log (AN6: stdout and stderr go straight to this
   file, so the tail survives `_exit`; logcat tag `GTA2` has a best-effort copy).
 - Test-only: `env.txt`, `args.txt`, `pad.txt`.
@@ -138,12 +145,24 @@ stage 0 (stage 1).
 
 ## What is off, and why
 
-- **3D view and picture effects (AN1).** They cannot work without a GPU
-  presenter, so F10 hides the 3D items and the Picture, Anti-aliasing and
-  Resampling items; F9 logs `[3d] the 3D view needs Vulkan (Android stage 3): off
-  in this build`. The Direct3D layer logs `[d3d] no GPU Direct3D in this build
+- **Picture effects (AN1).** They cannot work without a GPU presenter, so F10
+  hides the Picture, Anti-aliasing and Resampling items. The Direct3D layer logs `[d3d] no GPU Direct3D in this build
   (Android stage 2): the software rasteriser draws`.
 - **HD packs:** no pack is loaded.
+
+## The 3D view (stage 3)
+
+F10's "3D view" and F9 turn it on as on the Mac (`docs/macos.md`, GTA2 in 3D).
+It is the Mac's view drawn on Vulkan (`src/android/gta2_view3d*_vk.c`, shaders
+in `src/android/shaders/v3d_*`): the same shared C decides what is drawn, so
+the city, cars, people, props, markers, sky, rain, lights and effects follow
+the same options. It needs Direct3D on Vulkan; with the software rasteriser
+it logs `[3d] the software renderer has no 3D view; shown in 2D` once and the
+2D picture stays. Not in it yet, each said once in the log: ambient occlusion
+(`[3d] ambient occlusion: not in the Vulkan 3D view yet; corners off`) and HD
+tiles (the style's own tiles are drawn). **It has not been run on the tablet
+yet**: it builds, its symbols are checked (`check_gpu_symbols.py`, the
+`view3d_vk` group), and it is unverified until a device run says otherwise.
 - **Bink movies:** `[android] Bink movies: no decoder in this build (stage 1): no
   picture, a key ends each`. **AN7:** the intro movie never ends by itself (the
   Bink header offsets of pcrecomp's `bink.c` do not match GTA2's older files), so
@@ -191,6 +210,7 @@ Press the ENTER key to quit play. / Press the ESC key to resume play."
 
 ## Not verified on purpose
 
+- The **3D view on the tablet** (stage 3): not run there yet.
 - A **physical gamepad**: by hand only. The owner's DualSense goes through the
   same SDL path as the virtual pad, but it was not run.
 - **Background and resume** (stage 1).
@@ -219,7 +239,7 @@ Press the ENTER key to quit play. / Press the ESC key to resume play."
 | 0 (this) | the 2D game on the tablet with software Direct3D; gamepad, keyboard, sound; the smoke |
 | 1 | touch overlay, Bink movies (minimal ffmpeg), pause and resume, a readable F10, back = Esc |
 | 2 | Vulkan: `d3d_vulkan.c` (the GPU, the real fix for the frame rate), then direct presentation |
-| 3 | the 3D view on Vulkan, module by module (GTA III caches sent from the owner's disc) |
+| 3 | the 3D view on Vulkan, module by module (GTA III caches sent from the owner's disc); drawn, not yet run on the tablet |
 | 4 | presets, bloom, upscaling, anti-aliasing, HD packs |
 
 Details: `docs/superpowers/specs/2026-12-12-gta2-android-design.md`.
