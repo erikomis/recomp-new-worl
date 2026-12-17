@@ -241,6 +241,22 @@ Press the ENTER key to quit play. / Press the ESC key to resume play."
     north; GTA III's controls walk out of it (Mac, the tick script's
     `mc-right*45, mc-up*120, mc-left*45, mc-up*240`: 16 blocks east and 11
     north).
+  - Second tablet runs (2026-12-17), the test pad walking right 1.5 s, up
+    4 s, left 1.5 s, up 8 s: with no `controls3d` line in the ini (GTA III's
+    controls by default, `[3d] controls: GTA III` in the log) the player
+    walked out of the yard to x 175.9, y 128.2, about 19.5 blocks from the
+    start; with `controls3d=gta3`, out of the yard to x 162-165, y 135.1.
+    The screenshots show the street beyond the yard, with its people. The
+    owner's ini was saved first and was the same after each run.
+  - The sky's low clouds (cloud1-3, no alpha, black around the cloud) are
+    added as on the Mac (0be6de1), with the same `g3s_sky_blend` and
+    `g3s_low_clouds`; drawn with alpha, as before, they were grey-black boxes.
+    On the tablet, out of the yard at about x 174-176, y 128 with the camera
+    levelled and turned 45 degrees at a time by touch drags, the old APK
+    shows grey-black rectangles over the far buildings, looking south; the new
+    one shows white clouds there and no box in any of the ten frames.
+    The teal band is not this: the clouds sit 4 to 10 degrees over the
+    horizon, 150 blocks away, and the band is a map face over the player.
 - A **physical gamepad**: by hand only. The owner's DualSense goes through the
   same SDL path as the virtual pad, but it was not run.
 - **Background and resume** (stage 1).
