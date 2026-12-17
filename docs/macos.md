@@ -1082,7 +1082,31 @@ lists never filled (peak 142 of 1500) and the sprite atlas never filled. It
 stays 4 because the game's own sprite drawer, which runs on the main thread
 for every sprite in the rectangle, is the cost that grows with it, and at 120
 FPS the 3D view is already short of 120 (below). The city's fog runs from 20
-to 40 blocks, in the sky's colour, over the city and the sprites alike.
+to 40 blocks, in the sky's colour, over the city and the sprites alike; F10's
+"3D distance" (`[game] dist3d=near|far|farther`) sets it: Near is that, Far
+(the default) 28 to 56, Farther 40 to 80. The chunks and the GTA III props are
+drawn as far as the fog's end. The map is whole in memory, so the city can be
+drawn that far; the cars and people cannot, they live only near the player.
+
+**Where the cars and people come and go.** GTA2 makes its traffic and its
+people just outside its own view rectangle and removes them a little further
+out; the 3D view sees past that rectangle, so they used to pop in and out in
+the open, ever more the faster the player drove (the game hands the people
+behind a moving car to new ones ahead: "the crowd flickers"). Measured with
+`GTA2_3D_POPLOG=FILE` (every sprite that comes or goes, by its guest address,
+with its distance past the game's own view rectangle, unwidened) on
+`classic-driving`'s route in wil with the owner's settings: people made at
+-0.5..+0.8 blocks past the view's edge and removed at 0..4 (on foot) or 2..11
+(behind a moving car); cars made at 4..5.5 and removed at 8..23. So a car or a
+ped that comes at that edge fades in over 0.5 s of the game's time, and both
+fade out toward where the game removes them (a ped whole up to 0.5 block
+inside the view's edge and gone 1 block past it, a car whole up to 5 blocks
+past it and gone at 8), whatever the distance step; what is made inside the
+view (a ped out of a car, the player put back) shows at once, as in the game.
+In the van at speed (ticks 300 to 890), 50 cars and people came or went in
+front of the camera at half opacity or more before, 1 after (the player
+getting into the van). `GTA2_3D_LIVE_FADE=0` leaves the fade out, for a
+measurement.
 
 **Measured** (the runs, their commands and the camera's and rectangle's
 earlier measurements are in the audit:

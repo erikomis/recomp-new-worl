@@ -24,7 +24,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_PEDS3D = 967, ID_PROPS3D = 930, ID_MARKS3D = 932, ID_RADAR = 934, ID_WATER3D = 936, ID_SKY3D = 610, ID_SKY3D_TIME = 612, ID_SKY3D_WEATHER = 616, ID_SKY3D_HOUR = 620, ID_CONTROLS3D = 938, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_PEDS3D = 967, ID_PROPS3D = 930, ID_MARKS3D = 932, ID_RADAR = 934, ID_WATER3D = 936, ID_SKY3D = 610, ID_SKY3D_TIME = 612, ID_SKY3D_WEATHER = 616, ID_SKY3D_HOUR = 620, ID_CONTROLS3D = 938, ID_DIST3D = 650, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -181,11 +181,17 @@ static hle_menu_item_t g_sky3dm[2], g_skytimem[4], g_skyhourm[24], g_skyweatherm
 static int g_controls3d = 1, g_cam3d_invert_y;
 static float g_cam3d_mouse = 0.15f, g_cam3d_stick = 180.0f;
 static hle_menu_item_t g_controls3dm[2];
+/* GTA2 in 3D: how far the 3D view sees (gta2_view3d.m's fog, chunks and props), at once: 0 Near, today's fog from 20 to
+ * 40 blocks; 1 Far (the default), 2 Farther. The steps' distances are v3d_dist_fog's (gta2_view3d_live.h). */
+static int g_dist3d = 1;
+static const char *const k_dist3d[3] = { "near", "far", "farther" };
+static const char *const k_dist3d_label[3] = { "Near (as before)", "Far", "Farther" };
+static hle_menu_item_t g_dist3dm[3];
 static char g_skyhour_label[24][8];
 static char g_gview_label[4][32];
 int gta_menu_gta2_view(void) { return g_gta2 ? g_gview : 100; }
 void gta_menu_gta2_set_view(int pct) { if (pct >= 100 && pct <= 150) g_gview = pct; }   /* --view too: any step */
-static hle_menu_item_t g_main[24], g_scale[SCALE_COUNT], g_res[NRES], g_view[5], g_sound[2], g_fpsm[3], g_picm[3];
+static hle_menu_item_t g_main[28], g_scale[SCALE_COUNT], g_res[NRES], g_view[5], g_sound[2], g_fpsm[3], g_picm[3];
 static char g_fps_label[3][24];
 static char g_res_label[NRES][40], g_view_label[5][24];
 
@@ -240,6 +246,7 @@ void gta_menu_gta2_toggle_sky3d(void) {    /* the "3D sky" item flipped from a k
     g_sky3d = !g_sky3d;
     save_all();
 }
+int gta_menu_gta2_dist3d(void) { return g_gta2 ? g_dist3d : 0; }   /* 0 near, 1 far, 2 farther */
 int gta_menu_gta2_controls3d(void) { return g_gta2 && g_controls3d; }
 void gta_menu_gta2_set_controls3d(int on) { g_controls3d = on != 0; }   /* --controls3d, GTA2_CONTROLS3D: this run's */
 void gta_menu_gta2_toggle_controls3d(void) {  /* the "3D controls" item flipped from a key script (host-controls3d), as the menu would */
@@ -379,6 +386,7 @@ static void save_all(void) {
         ini_set("game", "sky3d_weather", k_sky_weather[g_sky3d_weather]);
     }
     if (g_gta2) {
+        ini_set("game", "dist3d", k_dist3d[g_dist3d]);
         ini_set("game", "controls3d", g_controls3d ? "gta3" : "gta2");
         snprintf(v, sizeof v, "%g", (double)g_cam3d_mouse);
         ini_set("game", "cam3d_mouse", v);
@@ -438,6 +446,7 @@ static void menu_chosen(int id) {
     else if (id >= ID_SKY3D_WEATHER && id < ID_SKY3D_WEATHER + 4) g_sky3d_weather = id - ID_SKY3D_WEATHER;
     else if (id >= ID_SKY3D_HOUR && id < ID_SKY3D_HOUR + 24) g_sky3d_hour = id - ID_SKY3D_HOUR;
     else if (id == ID_CONTROLS3D || id == ID_CONTROLS3D + 1) g_controls3d = id - ID_CONTROLS3D == 0;
+    else if (id >= ID_DIST3D && id < ID_DIST3D + 3) g_dist3d = id - ID_DIST3D;
     else if (id >= ID_GVIEW && id < ID_GVIEW + 4) g_gview = k_gview[id - ID_GVIEW];
     else if (id >= ID_FPS && id < ID_FPS + 3) g_fps = k_fps[id - ID_FPS];
     else if (id >= ID_PIC && id < ID_PIC + 3) g_pic = id - ID_PIC;
@@ -598,6 +607,12 @@ static void menu_open(void) {
         g_controls3dm[1].label = "GTA 2", g_controls3dm[1].id = ID_CONTROLS3D + 1, g_controls3dm[1].checked = !g_controls3d;
         g_main[n].label = "3D controls"; g_main[n].hint = "with the 3D view";   /* GTA III's camera, mouse and right stick */
         g_main[n].sub = g_controls3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
+#ifndef __ANDROID__   /* the Vulkan view (src/android) keeps its own fog, 20 to 40 blocks: no item that would do nothing there */
+        for (int k = 0; k < 3; k++)
+            g_dist3dm[k].label = k_dist3d_label[k], g_dist3dm[k].id = ID_DIST3D + k, g_dist3dm[k].checked = g_dist3d == k;
+        g_main[n].label = "3D distance"; g_main[n].hint = "with the 3D view";   /* how far the 3D view sees before its fog */
+        g_main[n].sub = g_dist3dm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
+#endif
         for (int k = 0; k < 4; k++) {   /* more of the city around the player; like Widescreen, more counts as on screen */
             snprintf(g_gview_label[k], sizeof g_gview_label[k], k ? "%d%%" : "%d%% (original)", k_gview[k]);
             g_gviewm[k].label = g_gview_label[k], g_gviewm[k].id = ID_GVIEW + k, g_gviewm[k].checked = g_gview == k_gview[k];
@@ -760,6 +775,12 @@ void gta_menu_start(void) {
             while (k < 4 && strcasecmp(v, k_sky_weather[k])) k++;
             if (k == 4) fprintf(stderr, "[3d] sky: sky3d_weather=%s is not sunny, cloudy, rain or fog; using sunny\n", v), k = 0;
             g_sky3d_weather = k;
+        }
+        if (g_gta2 && ini_get("game", "dist3d", v, sizeof v)) {
+            int k = 0;
+            while (k < 3 && strcasecmp(v, k_dist3d[k])) k++;
+            if (k == 3) fprintf(stderr, "[3d] distance: dist3d=%s is not near, far or farther; using far\n", v), k = 1;
+            g_dist3d = k;
         }
         if (g_gta2 && ini_get("game", "controls3d", v, sizeof v)) {
             if (!strcasecmp(v, "gta2")) g_controls3d = 0;

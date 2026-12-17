@@ -111,6 +111,67 @@ static void test_fade(void) {
     CHECK(v3d_fade_alpha(r, 100, 40.2f, 0, 0, 1.5f) == 1, "no direction");
 }
 
+static void test_live(void) {
+    float r[4] = { 90, 110, 40, 60 };
+    CHECK(near_(v3d_live_out(r, 100, 50), -10, 1e-6f), "centre: %g", v3d_live_out(r, 100, 50));
+    CHECK(near_(v3d_live_out(r, 108, 45), -2, 1e-6f), "inside, nearest edge x 110: %g", v3d_live_out(r, 108, 45));
+    CHECK(near_(v3d_live_out(r, 113, 50), 3, 1e-6f), "east of it: %g", v3d_live_out(r, 113, 50));
+    CHECK(near_(v3d_live_out(r, 100, 36), 4, 1e-6f), "north of it: %g", v3d_live_out(r, 100, 36));
+    CHECK(near_(v3d_live_out(r, 112, 35), 5, 1e-6f), "past a corner, the larger: %g", v3d_live_out(r, 112, 35));
+    /* the people's (edge 0, band 2): gone at the view's edge, whole 2 blocks in */
+    CHECK(v3d_live_alpha(r, 100, 50, 0, 2) == 1, "centre");
+    CHECK(near_(v3d_live_alpha(r, 109, 50, 0, 2), 0.5f, 1e-6f), "1 block in: %g", v3d_live_alpha(r, 109, 50, 0, 2));
+    CHECK(v3d_live_alpha(r, 110, 50, 0, 2) == 0 && v3d_live_alpha(r, 111, 50, 0, 2) == 0, "at and past the edge");
+    CHECK(v3d_live_alpha(r, 108, 50, 0, 2) == 1, "the band's inner end");
+    /* the cars' (an edge outside the view): whole up to edge - band, gone from the edge */
+    CHECK(v3d_live_alpha(r, 112, 50, 4, 2) == 1 && near_(v3d_live_alpha(r, 113, 50, 4, 2), 0.5f, 1e-6f) && v3d_live_alpha(r, 114, 50, 4, 2) == 0,
+          "cars' band: %g %g %g", v3d_live_alpha(r, 112, 50, 4, 2), v3d_live_alpha(r, 113, 50, 4, 2), v3d_live_alpha(r, 114, 50, 4, 2));
+    CHECK(v3d_live_alpha(r, 113.9f, 50, 4, 0) == 1 && v3d_live_alpha(r, 114, 50, 4, 0) == 0, "no band: a step");
+}
+
+static void test_appear(void) {
+    static v3d_appear_t a;                            /* zeroed */
+    float r[4] = { 90, 110, 40, 60 };
+    /* a ped made just past the view's edge (out 0.5) at t 10 fades in over 0.5 s; one there from the start (inside) is whole */
+    v3d_appear_frame(&a);
+    CHECK(v3d_appear_alpha(&a, 0x1000, 100, 50, v3d_live_out(r, 100, 50), 10.0, 1.5f, 3, 0.5f) == 1, "inside: whole at once");
+    CHECK(v3d_appear_alpha(&a, 0x2000, 110.5f, 50, v3d_live_out(r, 110.5f, 50), 10.0, 1.5f, 3, 0.5f) == 0, "at the edge: from 0");
+    CHECK(v3d_appear_alpha(&a, 0x2000, 110.5f, 50, 0.5f, 10.0, 1.5f, 3, 0.5f) == 0, "the same draw again: unchanged");
+    v3d_appear_frame(&a);
+    CHECK(near_(v3d_appear_alpha(&a, 0x2000, 110.4f, 50, 0.4f, 10.25, 1.5f, 3, 0.5f), 0.5f, 1e-6f), "a quarter second on: half");
+    CHECK(v3d_appear_alpha(&a, 0x1000, 100, 50, -10, 10.25, 1.5f, 3, 0.5f) == 1, "still whole");
+    v3d_appear_frame(&a);
+    CHECK(v3d_appear_alpha(&a, 0x2000, 110.3f, 50, 0.3f, 10.6, 1.5f, 3, 0.5f) == 1, "whole after 0.5 s");
+    /* not drawn for a draw (its slot freed), then back at the edge: anew */
+    v3d_appear_frame(&a);
+    v3d_appear_frame(&a);
+    CHECK(v3d_appear_alpha(&a, 0x2000, 89.5f, 45, 0.5f, 11.0, 1.5f, 3, 0.5f) == 0, "back after a gap: from 0");
+    /* drawn in consecutive draws but 3 blocks or more away (freed and taken again within a draw): anew */
+    v3d_appear_frame(&a);
+    CHECK(v3d_appear_alpha(&a, 0x1000, 100, 59.0f, -1.0f, 11.1, 1.5f, 3, 0.5f) == 0, "moved 9 blocks, to 1 block inside the edge: fades in");
+    v3d_appear_frame(&a);
+    CHECK(v3d_appear_alpha(&a, 0x3000, 100, 41, -1.0f, 11.2, 1.5f, 3, 0.5f) == 0, "new, 1 block inside the edge: fades in");
+    v3d_appear_frame(&a);
+    CHECK(v3d_appear_alpha(&a, 0x3000, 100, 49, -9.0f, 11.3, 1.5f, 3, 0.5f) == 1, "jumped 8 blocks, deep inside: whole at once");
+    v3d_appear_frame(&a);
+    CHECK(v3d_appear_alpha(&a, 0x3000, 100, 49.1f, -8.9f, 11.35, 1.5f, 3, 0.5f) == 1, "and stays whole");
+    CHECK(v3d_appear_alpha(&a, 0, 100, 49, 5, 11.35, 1.5f, 3, 0.5f) == 1, "no address: whole");
+}
+
+static void test_dist(void) {
+    float f[2];
+    v3d_dist_fog(0, f);
+    CHECK(f[0] == 20 && f[1] == 40, "Near: the first fog, %g..%g", f[0], f[1]);
+    v3d_dist_fog(1, f);
+    CHECK(f[0] == 28 && f[1] == 56, "Far: %g..%g", f[0], f[1]);
+    v3d_dist_fog(2, f);
+    CHECK(f[0] == 40 && f[1] == 80, "Farther: %g..%g", f[0], f[1]);
+    v3d_dist_fog(3, f);
+    CHECK(f[0] == 20 && f[1] == 40, "out of range: Near");
+    v3d_dist_fog(-1, f);
+    CHECK(f[0] == 20 && f[1] == 40, "negative: Near");
+}
+
 static v3d_place_t pl(float x, float y, float z, float h) { v3d_place_t p = { 1, { x, y, z }, h }; return p; }
 
 static void test_pick(void) {
@@ -202,7 +263,7 @@ static void test_game_time(void) {
 }
 
 int main(void) {
-    test_widen(); test_hold_release(); test_toggle_mid_frame(); test_fade(); test_pick(); test_speed(); test_game_time();
+    test_widen(); test_hold_release(); test_toggle_mid_frame(); test_fade(); test_live(); test_appear(); test_dist(); test_pick(); test_speed(); test_game_time();
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     puts("gta2_view3d_live: all passed");
     return 0;

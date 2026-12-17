@@ -47,6 +47,7 @@ const char *gta_menu_gta2_sky3d_dir(char *buf, size_t n);
 int gta_menu_gta2_controls3d(void);
 void gta_menu_gta2_set_controls3d(int on), gta_menu_gta2_toggle_controls3d(void);
 void gta_menu_gta2_cam3d(float *mouse_deg, float *stick_deg_s, int *invert_y);
+int gta_menu_gta2_dist3d(void);
 
 static const hle_menu_item_t *item(const char *label) {
     for (int i = 0; i < g_n; i++) if (!strcmp(g_items[i].label, label)) return &g_items[i];
@@ -194,6 +195,7 @@ int main(void) {
     CHECK(gta_menu_gta2_sky3d() == 0);                 /* not GTA2: no GTA III sky */
     CHECK(!item("3D controls"));
     CHECK(gta_menu_gta2_controls3d() == 0);            /* not GTA2: no GTA III controls */
+    CHECK(!item("3D distance") && gta_menu_gta2_dist3d() == 0);   /* not GTA2: no 3D distance */
     CHECK(g_n == 16);                                  /* GTA1's items */
     {   char gta1[4096];                               /* GTA1's saved ini has none of GTA2's controls (C12) */
         g_chosen(0);
@@ -427,12 +429,40 @@ int main(void) {
         gta_menu_gta2_cam3d(&m, &st, &inv);
         CHECK(fabsf(m - 0.15f) < 1e-6f && st == 180.0f); }        /* not a number: the defaults */
     gta_menu_open();
-    CHECK(g_n == 23 && g_n <= 24);                     /* GTA2's items, within g_main's room */
+    CHECK(g_n == 24 && g_n <= 28);                     /* GTA2's items, within g_main's room */
+    remove(g_ini);
+
+    /* GTA2 in 3D's distance: "3D distance" Near (as before) / Far / Farther right after "3D controls", ids 650..652;
+     * Far with no dist3d in the ini; each saved as [game] dist3d=near, far or farther and read back; a bad value is Far,
+     * said; GTA1 has none (above) */
+    gta_menu_start_gta2(), gta_menu_open();
+    CHECK(gta_menu_gta2_dist3d() == 1 && ticked("3D distance") == 1);
+    CHECK(item("3D distance") && item("3D distance") == item("3D controls") + 1 && item("3D distance")->nsub == 3);
+    CHECK(item("3D distance") && !strcmp(item("3D distance")->sub[0].label, "Near (as before)")
+          && !strcmp(item("3D distance")->sub[1].label, "Far") && !strcmp(item("3D distance")->sub[2].label, "Farther"));
+    CHECK(item("3D distance") && item("3D distance")->sub[0].id == 650 && item("3D distance")->sub[2].id == 652);
+    {   static const char *const key[3] = { "near", "far", "farther" };
+        char want[64];
+        for (int k = 0; k < 3; k++) {
+            choose("3D distance", k);
+            snprintf(want, sizeof want, "dist3d=%s\n", key[k]);
+            CHECK(gta_menu_gta2_dist3d() == k && ticked("3D distance") == k && strstr(ini_now(saved, sizeof saved), want));
+        }
+        for (int k = 0; k < 3; k++) {
+            snprintf(want, sizeof want, "[game]\ndist3d=%s\n", key[k]);
+            ini_is(want), gta_menu_start_gta2();
+            CHECK(gta_menu_gta2_dist3d() == k);       /* read back */
+        }
+        ini_is("[game]\ndist3d=far\n"), gta_menu_start_gta2();
+        ini_is("[game]\ndist3d=Near\n"), gta_menu_start_gta2();
+        CHECK(gta_menu_gta2_dist3d() == 0);           /* any case */
+        ini_is("[game]\ndist3d=200\n"), gta_menu_start_gta2();
+        CHECK(gta_menu_gta2_dist3d() == 1); }         /* not near, far or farther: Far, said */
     remove(g_ini);
 
     remove(g_ini);
     rmdir(d);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
-    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water, 3D markers, Radar, 3D sky and 3D controls chosen, saved and read back\n");
+    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water, 3D markers, Radar, 3D sky, 3D controls and 3D distance chosen, saved and read back\n");
     return 0;
 }

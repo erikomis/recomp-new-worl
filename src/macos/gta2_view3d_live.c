@@ -66,6 +66,42 @@ float v3d_fade_alpha(const float rect[4], float x, float y, float fx, float fy, 
     return a < 0 ? 0 : a > 1 ? 1 : a;
 }
 
+float v3d_live_out(const float rect[4], float x, float y) {
+    return fmaxf(fmaxf(rect[0] - x, x - rect[1]), fmaxf(rect[2] - y, y - rect[3]));
+}
+
+float v3d_live_alpha(const float rect[4], float x, float y, float edge, float band) {
+    float out = v3d_live_out(rect, x, y);
+    if (!(band > 0)) return out < edge ? 1.0f : 0.0f;
+    float a = (edge - out) / band;
+    return a < 0 ? 0 : a > 1 ? 1 : a;
+}
+
+void v3d_dist_fog(int step, float fog[2]) {
+    static const float k[3][2] = { { 20.0f, 40.0f }, { 28.0f, 56.0f }, { 40.0f, 80.0f } };
+    if (step < 0 || step > 2) step = 0;
+    fog[0] = k[step][0], fog[1] = k[step][1];
+}
+
+void v3d_appear_frame(v3d_appear_t *a) { a->frame++; }
+
+float v3d_appear_alpha(v3d_appear_t *a, uint32_t va, float x, float y, float out, double t, float edge_in, float jump, float fade_s) {
+    if (!va) return 1.0f;
+    uint32_t h = (va * 2654435761u) >> 20 & (V3D_APPEAR_N - 1);
+    int k = 0;
+    while (k < V3D_APPEAR_N && a->s[h].va && a->s[h].va != va) h = (h + 1) & (V3D_APPEAR_N - 1), k++;
+    if (k == V3D_APPEAR_N) return 1.0f;                  /* full (the game's pool is far smaller): whole */
+    v3d_appear_slot_t *e = &a->s[h];
+    if (e->va != va || e->seen != a->frame) {            /* (a second call in the same draw changes nothing) */
+        int anew = e->va != va || e->seen + 1 != a->frame || hypotf(x - e->x, y - e->y) >= jump;
+        if (anew) e->va = va, e->t0 = out > -edge_in ? t : -1e30;
+        e->seen = a->frame, e->x = x, e->y = y;
+    }
+    if (!(fade_s > 0)) return 1.0f;
+    double f = (t - e->t0) / fade_s;
+    return f >= 1 ? 1.0f : f <= 0 ? 0.0f : (float)f;
+}
+
 const char *const v3d_src_name[7] = { "none", "the player's ped", "the player's car", "the aux camera's ped",
                                       "the aux camera's ped's car", "the aux camera's object", "the render camera's centre" };
 

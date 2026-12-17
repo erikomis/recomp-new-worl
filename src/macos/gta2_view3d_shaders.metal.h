@@ -38,7 +38,7 @@
  * pools, the beams and the dark shadows.
  *
  * The fog (V3D_MSL_FOG's v3d_fog, every library here): the larger of today's
- * term (fog: 20 to 40 blocks, the floor) and GTA III's, from FogSt to FarClp,
+ * term (fog: 20 to 40 blocks, or further by "3D distance", the floor) and GTA III's, from FogSt to FarClp,
  * which can only close it more. Its colour is u.sky: g_sky when classic, SkyBot
  * with the GTA III sky, so a building fading out meets the sky's own colour at
  * the horizon.

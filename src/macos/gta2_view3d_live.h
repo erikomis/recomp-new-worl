@@ -62,6 +62,32 @@ int  v3d_rect_frame_end(v3d_rect_hold_t *h);
  * the point: how far the point is from leaving the rectangle going the way
  * the camera looks. 0 outside; 1 with no direction. */
 float v3d_fade_alpha(const float rect[4], float x, float y, float fx, float fy, float band);
+/* The game's live area: how far the point lies outside the rectangle (x0, x1, y0, y1, blocks), the larger of its
+ * distances past the x and the y edges, so negative inside (minus the distance to the nearest edge). The game makes
+ * its traffic and people just outside its own view rectangle and removes them a little further out (measured, see
+ * gta2_view3d.m's fade_sprites), where the 3D view, which sees past that rectangle, would show them pop. */
+float v3d_live_out(const float rect[4], float x, float y);
+/* Alpha 1 to 0 as the point goes from `edge - band` to `edge` blocks outside the rectangle (v3d_live_out); 0 past
+ * it, 1 within. band <= 0: a step at the edge. */
+float v3d_live_alpha(const float rect[4], float x, float y, float edge, float band);
+/* What came into the game's draw, and when: by the sprite's guest address, draw by draw. A sprite not drawn the draw
+ * before (new, or its slot given to another: the game's sprites are a pool), or moved `jump` blocks or more since it
+ * (a slot freed and taken again within one draw), has come anew; when it comes at the live area's edge (out, from
+ * v3d_live_out, over `edge_in`: within that many blocks inside the view's edge, or outside it) it fades in over `fade_s`
+ * seconds of the game's time t from then, else it is whole at once (a ped out of a car, the player put back: inside the
+ * view, where the game shows them at once too). Zero-initialize; v3d_appear_frame before each draw's sprites. */
+#define V3D_APPEAR_N 4096
+typedef struct { uint32_t va, seen; float x, y; double t0; } v3d_appear_slot_t;
+typedef struct { v3d_appear_slot_t s[V3D_APPEAR_N]; uint32_t frame; } v3d_appear_t;
+void  v3d_appear_frame(v3d_appear_t *a);
+float v3d_appear_alpha(v3d_appear_t *a, uint32_t va, float x, float y, float out, double t, float edge_in, float jump, float fade_s);
+
+/* ---- how far the view sees ----
+ * The city's fog (start, end, blocks) for F10's "3D distance" step: 0 Near, 20 to 40 (the view's first fog); 1 Far,
+ * 28 to 56; 2 Farther, 40 to 80. The end also bounds the chunks and props drawn. Any other step is Near. The map is
+ * whole in memory, so the city can be drawn that far; the cars and people are not (see the live area above), and fade
+ * where the game makes and removes them, whatever the step. */
+void v3d_dist_fog(int step, float fog[2]);
 
 /* ---- the target ---- */
 typedef struct { int ok; float pos[3]; float heading; } v3d_place_t;   /* heading in radians, as v3d_target_t */

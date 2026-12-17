@@ -698,8 +698,8 @@ _Static_assert(sizeof(v3d_uni_t) <= 256, "the cars, effects, people, shadows and
 #define TICK_VA 0x005E5BF8u
 #define RENDER_CAM_VA 0x005E3CC4u
 #define NCHUNK V3D_NCHUNK
-#define FOG_END 40.0f                                /* blocks: the city's fog (spec: 40 to start with) */
-#define FOG_START 20.0f
+static float g_fog[2] = { 20.0f, 40.0f };           /* blocks: the city's fog, start and end, F10's "3D distance" (v3d_dist_fog) */
+int gta_menu_gta2_dist3d(void);                      /* gta_menu.c: 0 near, 1 far, 2 farther */
 #define FOVY 60.0f
 /* The light levels, calibrated by the top-down check (GTA2_3D_CHECK=topdown
  * prints each face class's game shade as a fraction of a level-0 lid's).
@@ -804,6 +804,10 @@ static double g_cam_t = -1;                          /* the game time the camera
  * widened or not, for the sprites' fade (see "the live camera" below). */
 static float g_draw_rect[4];
 static int g_draw_rect_ok;
+/* ...and the game's own two, as it left them before the widening (blocks): its view (+0x78..+0x84) and that view with
+ * its margin (+0x20..+0x2C), the live area's measure (fade_sprites). */
+static float g_game_view[4], g_game_margin[4];
+static double g_game_t;                              /* the game time this draw shows (s): see game_time() below */
 #define FADE_BAND 1.5f                               /* blocks: the sprites fade out over the rectangle's last 1.5 */
 
 static int topdown_on(void) {
@@ -1496,7 +1500,7 @@ static void uniforms(v3d_uni_t *u, const float vp[16], const float eye[3], int f
     memset(u, 0, sizeof *u);
     memcpy(u->vp, vp, sizeof u->vp);
     u->eye[0] = eye[0], u->eye[1] = eye[1], u->eye[2] = eye[2];
-    u->fog[0] = FOG_START, u->fog[1] = FOG_END, u->fog[2] = fog ? 1.0f : 0.0f;
+    u->fog[0] = g_fog[0], u->fog[1] = g_fog[1], u->fog[2] = fog ? 1.0f : 0.0f;
     /* The sky and the fog: GTA III's (SkyBot, FogSt to FarClp) when "3D sky" is on this frame, else the classic g_sky
      * with tone 1 and GTA III's fog off, today's picture (v3d_fog's max(today, 0), the tone's x 1). */
     if (!gta2_view3d_sky_uniforms(u->sky, u->tone, u->fog3))
@@ -1645,13 +1649,88 @@ static uint64_t g_fade_n;                            /* sprites drawn faded, for
 static float g_fade[MAX_SPRITES];
 static float g_shade0[MAX_SPRITES][3];               /* each sprite's light before the fade (the effects' smoke takes it; the people renderer
                                                       * reads it too for its peds' light: a change here changes both) */
+/* GTA2_3D_POPLOG=FILE (a diagnostic): each sprite that comes or goes, by its guest address, from draw to draw. */
+static float pop_out(const float p[3]) {               /* blocks outside the game's own (unwidened) view rectangle, < 0 inside */
+    const float *r = g_game_view;
+    return fmaxf(fmaxf(r[0] - p[0], p[0] - r[1]), fmaxf(r[2] - p[1], p[1] - r[3]));
+}
+static void pop_log(const float eye[3], float fx, float fy) {
+    static int on = -1;
+    static FILE *f;
+    if (on < 0) {
+        const char *p = getenv("GTA2_3D_POPLOG");
+        on = p && *p && (f = fopen(p, "w")) != NULL;
+    }
+    if (!on) return;
+    enum { H = 8192 };
+    static uint32_t key[H], seen[H], gone[H];
+    static float last[H][3], last_a[H];
+    static uint8_t kind[H];
+    static uint32_t frame;
+    frame++;
+    const char *kn[3] = { "obj", "car", "ped" };
+    float l = hypotf(fx, fy);
+    fx /= l > 0 ? l : 1, fy /= l > 0 ? l : 1;
+    for (int i = 0; i < g_nspr; i++) {
+        const v3d_sprite_t *s = &g_spr[i];
+        uint32_t h = (s->va * 2654435761u) >> 19 & (H - 1);
+        while (key[h] && key[h] != s->va) h = (h + 1) & (H - 1);
+        float dx = s->pos[0] - eye[0], dy = s->pos[1] - eye[1];
+        if (!key[h] || seen[h] + 1 < frame) {
+            fprintf(f, "%u t%u %s %s %08X gap %u d %.1f ahead %.1f out %.1f a %.2f at %.1f %.1f view %.1f..%.1f %.1f..%.1f margin %.2f tgt_y %.1f\n",
+                    frame, (unsigned)MEM16(TICK_VA), kn[s->kind < 3 ? s->kind : 0], key[h] ? "back" : "new", s->va,
+                    key[h] ? frame - seen[h] - 1 : 0, hypotf(dx, dy), dx * fx + dy * fy, pop_out(s->pos), g_fade[i], s->pos[0], s->pos[1],
+                    g_game_view[0], g_game_view[1], g_game_view[2], g_game_view[3], g_game_view[0] - g_game_margin[0], g_cam.tgt[1]);
+            if (!key[h]) key[h] = s->va;
+        }
+        seen[h] = frame, kind[h] = (uint8_t)s->kind, gone[h] = 0, last_a[h] = g_fade[i];
+        memcpy(last[h], s->pos, sizeof last[h]);
+    }
+    for (int h = 0; h < H; h++)
+        if (key[h] && seen[h] + 1 == frame && !gone[h]) {
+            float dx = last[h][0] - eye[0], dy = last[h][1] - eye[1];
+            gone[h] = 1;
+            fprintf(f, "%u t%u %s gone %08X d %.1f ahead %.1f out %.1f a %.2f at %.1f %.1f\n", frame, (unsigned)MEM16(TICK_VA),
+                    kn[kind[h] < 3 ? kind[h] : 0], key[h], hypotf(dx, dy), dx * fx + dy * fy, pop_out(last[h]), last_a[h], last[h][0], last[h][1]);
+        }
+}
+/* The game's live area. GTA2 makes its traffic and its people just outside its own view rectangle (the one it drew
+ * by before the widening, g_game_view) and removes them a little further out; the 3D view sees well past that
+ * rectangle, so it would show them pop in and out in the open, the more the faster the player drives (the game hands
+ * the people behind a moving car to new ones ahead). Measured with GTA2_3D_POPLOG on classic-driving's route in wil,
+ * the owner's settings (camera 150, widescreen), on foot and in a van at speed, in blocks past the view's edge
+ * (v3d_live_out): people made at -0.5..+0.8, removed at 0..4 on foot and 2..11 behind a moving car; cars made at
+ * 4..5.5, removed at 8..23. So a car or a ped (their sprites: the GTA III models take the same alpha) fades in over
+ * LIVE_FADE_IN_S of the game's time when it comes at that edge (v3d_appear_alpha), and fades out toward where the game
+ * removes it: a ped whole up to 0.5 block inside the view's edge and gone 1 block past it, a car whole up to 5 blocks
+ * past it and gone at 8. What is made inside the view (a ped out of a car, the player put back) shows at once, as the
+ * game shows it. GTA2_3D_LIVE_FADE=0 leaves it out (a measurement lever). */
+#define LIVE_FADE_IN_S 0.5f
+#define LIVE_EDGE_IN 1.5f                            /* blocks inside the view's edge that still count as its edge */
+#define LIVE_JUMP 3.0f                               /* blocks moved between two draws: another sprite in the slot */
+static const float k_live_ring[K_KINDS][2] = { { 0, 0 }, { 8.0f, 3.0f }, { 1.0f, 1.5f } };   /* edge, band: objects none, cars, people */
+static v3d_appear_t g_appear;
+static int live_fade_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("GTA2_3D_LIVE_FADE") && !strcmp(getenv("GTA2_3D_LIVE_FADE"), "0"));
+    return on;
+}
+static float live_alpha(const v3d_sprite_t *s) {
+    if ((s->kind != K_CAR && s->kind != K_PED) || !g_draw_rect_ok || !live_fade_on()) return 1.0f;
+    float out = v3d_live_out(g_game_view, s->pos[0], s->pos[1]);
+    float a = v3d_live_alpha(g_game_view, s->pos[0], s->pos[1], k_live_ring[s->kind][0], k_live_ring[s->kind][1]);
+    float in = v3d_appear_alpha(&g_appear, s->va, s->pos[0], s->pos[1], out, g_game_t, LIVE_EDGE_IN, LIVE_JUMP, LIVE_FADE_IN_S);
+    return fminf(a, in);
+}
 static void fade_sprites(const float eye[3]) {
     float fx = g_cam.look[0] - eye[0], fy = g_cam.look[1] - eye[1];
     if (hypotf(fx, fy) < 1e-3f) fx = sinf(g_cam.yaw), fy = -cosf(g_cam.yaw);   /* looking straight down */
     int n = 0;
+    v3d_appear_frame(&g_appear);
     for (int i = 0; i < g_nspr; i++) {
         v3d_sprite_t *s = &g_spr[i];
         float a = g_draw_rect_ok ? v3d_fade_alpha(g_draw_rect, s->pos[0], s->pos[1], fx, fy, FADE_BAND) : 1.0f;
+        a = fminf(a, live_alpha(s));
         g_fade[i] = a;
         memcpy(g_shade0[i], s->shade, sizeof g_shade0[i]);
         if (a >= 1.0f) continue;
@@ -1661,6 +1740,7 @@ static void fade_sprites(const float eye[3]) {
         else for (int k = 0; k < 4; k++) s->shade[k] *= a, s->over_shade[k] *= a;
     }
     g_fade_n += (uint64_t)n;
+    pop_log(eye, fx, fy);
 }
 static int cari_doors(int model, int8_t rx[4], int8_t ry[4]);
 /* A car for gta2_view3d_cars_draw: the corners of its image's part that shows (as its box's), its light and fade;
@@ -2406,7 +2486,6 @@ static int g_src = -1;                               /* the source followed last
 static uint32_t g_tgt_ped, g_tgt_spr;                /* this frame's target, to be seen drawn */
 static int g_tgt_seen;
 static double g_draw_t;                              /* when this frame's draw began (s, the clock) */
-static double g_game_t;                              /* the game time this draw shows (s), see game_time() */
 static float g_game_a;                               /* ...its blend */
 static uint32_t g_game_n;                            /* ...its ticks */
 /* The target as drawn (target_note): its place and heading; after live_camera, g_tgt_head is the heading the camera
@@ -2519,6 +2598,10 @@ static void live_begin(void) {
     /* kept inside the map's bounds as sub_0041E7A0 keeps it ([0x5E3DC8] and [0x5E3E30], 0x0041E854..0x0041E889) */
     v3d_rect_frame_begin(&g_rect, 1, (uint32_t *)(void *)&MEM32(cam), rect_f(), (int32_t)MEM32(0x005E3DC8u), (int32_t)MEM32(0x005E3E30u));
     for (int i = 0; i < 4; i++) g_draw_rect[i] = (float)(int32_t)MEM32(cam + v3d_rect_off[i]) / 16384.0f;
+    for (int i = 0; i < 4; i++) {                    /* the game's own: as saved by the hold, else as they are (not widened) */
+        g_game_view[i] = (float)(int32_t)(g_rect.held ? g_rect.saved[i] : MEM32(cam + v3d_rect_off[i])) / 16384.0f;
+        g_game_margin[i] = (float)(int32_t)(g_rect.held ? g_rect.saved[4 + i] : MEM32(cam + v3d_rect_off[4 + i])) / 16384.0f;
+    }
     g_draw_rect_ok = 1;
 }
 /* At the world's end (0x0045A619), whatever the option says now. */
@@ -3009,6 +3092,7 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
     /* the dark shadows: the hour's Shdw / 255 with the GTA III sky, today's 150/255 when classic */
     gta2_view3d_shadow_set_strength(g3s_shadow_strength(gta2_view3d_sky_row(), V3D_SHADOW_STRENGTH));
     v3d_uni_t u;
+    v3d_dist_fog(gta_menu_gta2_dist3d(), g_fog);     /* F10's "3D distance", at once */
     uniforms(&u, vp, g_cam.eye, 1, 1);
     MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
     pd.colorAttachments[0].texture = color;
@@ -3032,8 +3116,8 @@ static void city_pass(id<MTLCommandBuffer> c, id<MTLTexture> color) {
                                       : v3d_corona_bright_ambient(gta2_view3d_sky_light());
         gta2_view3d_corona_frame(e, &u, sizeof u, view, corona_bright);
         gta2_view3d_night_frame(g_cam.eye);           /* the 2dfx lamps the props hand over (nothing when classic) */
-        draw_city(e, 0, vp, g_cam.eye, FOG_END + 1.0f, &u);
-        gta2_view3d_props_draw(e, g_cam.eye, &u, sizeof u, FOG_END);   /* the GTA III street props, after the city's faces */
+        draw_city(e, 0, vp, g_cam.eye, g_fog[1] + 1.0f, &u);
+        gta2_view3d_props_draw(e, g_cam.eye, &u, sizeof u, g_fog[1]);   /* the GTA III street props, after the city's faces */
         draw_sprites(e, view, g_cam.eye, &u, g_game_t);
         gta2_view3d_props_draw_trans(e, &u, sizeof u);   /* with no sprites drawn (none, or no atlas): the leaves now */
         gta2_view3d_corona_flush(e);                  /* additive, after the sprites */
