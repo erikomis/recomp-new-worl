@@ -64,7 +64,7 @@
 #define STILL_MS        250u                 /* the pause guard: a world tick standing this long while the translator acts */
 #define MOVE_LOG_MAX    200                  /* translator on/off lines a run */
 #define PI_F            3.14159265358979f
-#define STICK_DEAD      8000                 /* the right stick's dead zone */
+#define STICK_DEAD      4500                 /* the right stick's dead zone (~14%) */
 #define CAM_KEYS        (1u << C3K_Q | 1u << C3K_E | 1u << C3K_R | 1u << C3K_C | 1u << C3K_HOME | 1u << C3K_CAPS)
 
 int  gta_menu_gta2_controls3d(void);                                          /* gta_menu.c */
@@ -106,6 +106,7 @@ static int g_caps_game;                  /* the game has a Caps Lock down the ho
 /* The key hook F10's was (gta_menu.c's menu_key). */
 static int (*g_prev_key)(int sdl_scancode, int down);
 extern int (*gta_pad_move_hook)(int16_t lx, int16_t ly, unsigned dpad);      /* gta_pad.c */
+extern int (*gta_pad_triggers_drive)(void);                                  /* gta_pad.c */
 
 /* The translator. */
 static c3_t g_c3;
@@ -419,12 +420,13 @@ static int key_hook(int sdl_scancode, int down) {
     return 1;
 }
 
-/* The right stick past the dead zone, -1..1. */
+/* The right stick past the dead zone, -1..1, with a smooth blended curve for fine aim. */
 static float stick(int16_t v) {
     int a = v < 0 ? -(int)v : v;
     if (a <= STICK_DEAD) return 0;
     float f = (float)(a - STICK_DEAD) / (float)(32767 - STICK_DEAD);
     f = f > 1 ? 1 : f;
+    f = f * (0.4f + 0.6f * f);
     return v < 0 ? -f : f;
 }
 /* gta_pad.c's camera hook: the right stick turns, R3 looks behind, L3
@@ -461,6 +463,23 @@ static int pad_move(int16_t lx, int16_t ly, unsigned dpad) {
     return 1;
 }
 
+/* 1: the player is in a car now (mode 0, his ped's car set), by checked reads. */
+static int player_in_car_live(void) {
+    uint32_t game = 0, player = 0, mode = 0, ped = 0, car = 0;
+    if (!gta2_replay_read_at(GAME_VA, 0, &game, 4) || !gta2_replay_read_at(game, PLAYER_OFF, &player, 4)
+        || !gta2_replay_read_at(player, MODE_OFF, &mode, 4) || mode != 0)
+        return 0;
+    if (!gta2_replay_read_at(player, PED_OFF, &ped, 4) || !ped) return 0;
+    if (!gta2_replay_read_at(ped, CAR_OFF, &car, 4)) return 0;
+    return car != 0;
+}
+
+/* gta_pad.c's trigger hook: RT and LT are gas and brake (the dpad's up and down, through pad_move) while the option is
+ * "GTA III", the 3D view is drawn, the menu is closed and the player drives; otherwise they stay Special 3 and 2. */
+static int triggers_drive_hook(void) {
+    return g_keys_ok && gta2_controls3d_wanted() && gta2_view3d_drawn() && !hle_screen_menu_open() && player_in_car_live();
+}
+
 void gta2_controls3d_start(void) {
     static const char *const name[4] = { "up", "down", "left", "right" };
     g_keys_ok = 1;
@@ -474,6 +493,7 @@ void gta2_controls3d_start(void) {
     hle_input_relative_hook = rel_wrap;
     gta_pad_cam_hook = pad_cam;
     gta_pad_move_hook = pad_move;
+    gta_pad_triggers_drive = triggers_drive_hook;
     g_want_seen = gta2_controls3d_wanted();
     log_option();
 }

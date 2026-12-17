@@ -128,6 +128,10 @@ A gamepad goes through the same SDL path as on the Mac (`gta_pad.c`):
 | LB, RB | previous, next weapon |
 | Start / Options | Esc |
 | DualSense touchpad | opens the F10 settings menu |
+| Guide, or L3+R3 held together | opens the F10 settings menu (GTA2's pad profile) |
+
+GTA2's pad profile is the Mac's (`docs/macos.md`, Controls): the stick acts from
+7500 and lets go under 5000, and Guide or L3+R3 open the menu.
 
 A keyboard works as on the Mac (arrows, Esc, F10). There is no touch overlay in
 stage 0 (stage 1).

@@ -23,9 +23,9 @@
 #define C3_STEP2 40
 #define C3_STEP3 48
 #define C3_SETTLE 24                /* half a full step: release within this */
-#define C3_WALK_MAX 240             /* up only below this |error| (Task 1) */
-#define C3_STICK_ON 12000
-#define C3_STICK_OFF 8000
+#define C3_WALK_MAX 192             /* up only below this |error| (~48 deg: crisp pivots without wide walking arcs) */
+#define C3_STICK_ON 7500
+#define C3_STICK_OFF 5000
 #define C3_WRAP_BAND 96             /* a held turn key keeps its side while |error| is this close to a half turn */
 #define C3_REVERSE 48               /* a turn the other way from the last needs |error| above this (one full step) */
 

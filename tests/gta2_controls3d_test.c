@@ -163,18 +163,18 @@ static void test_intent(void) {
     c.dpad = C3_LEFT;
     CHECK(c3_intent(&c, &ang) == 1 && fabsf(ang + PI / 2) < 1e-5f, "up and down cancel, left stays: %g", ang);
 
-    /* the stick wins, and switches on at 12000 and off below 8000, along a diagonal (up-right) */
+    /* the stick wins, and switches on at C3_STICK_ON (7500) and off below C3_STICK_OFF (5000), along a diagonal (up-right) */
     c3_key_t out[8];
     memset(&c, 0, sizeof c);
     c.keys = C3_LEFT;
-    c3_pad(&c, 8485, -8485, 0, out);   /* 11999.6 */
-    CHECK(!c.stick_on && c3_intent(&c, &ang) == 1 && fabsf(ang + PI / 2) < 1e-5f, "below 12000 the keys: %g", ang);
-    c3_pad(&c, 8486, -8486, 0, out);   /* 12001.0 */
+    c3_pad(&c, 5303, -5303, 0, out);   /* 7499.6 */
+    CHECK(!c.stick_on && c3_intent(&c, &ang) == 1 && fabsf(ang + PI / 2) < 1e-5f, "below C3_STICK_ON the keys: %g", ang);
+    c3_pad(&c, 5304, -5304, 0, out);   /* 7501.0 */
     CHECK(c.stick_on && c3_intent(&c, &ang) == 1 && fabsf(ang - PI / 4) < 1e-4f, "the stick wins: %g", ang);
-    c3_pad(&c, 5657, -5657, 0, out);   /* 8000.2 */
-    CHECK(c.stick_on && c3_intent(&c, &ang) == 1 && fabsf(ang - PI / 4) < 1e-4f, "still on at 8000: %g", ang);
-    c3_pad(&c, 5656, -5656, 0, out);   /* 7998.8 */
-    CHECK(!c.stick_on && c3_intent(&c, &ang) == 1 && fabsf(ang + PI / 2) < 1e-5f, "off below 8000: %g", ang);
+    c3_pad(&c, 3536, -3536, 0, out);   /* 5000.7 */
+    CHECK(c.stick_on && c3_intent(&c, &ang) == 1 && fabsf(ang - PI / 4) < 1e-4f, "still on at C3_STICK_OFF: %g", ang);
+    c3_pad(&c, 3535, -3535, 0, out);   /* 4999.2 */
+    CHECK(!c.stick_on && c3_intent(&c, &ang) == 1 && fabsf(ang + PI / 2) < 1e-5f, "off below C3_STICK_OFF: %g", ang);
     c3_pad(&c, 0, 20000, 0, out);
     CHECK(c3_intent(&c, &ang) == 1 && fabsf(fabsf(ang) - PI) < 1e-5f, "the stick down: %g", ang);
 }
@@ -381,9 +381,10 @@ static void test_no_double_key(void) {
     CHECK(g.now == 0 && g.qn == 0, "the game read them all");
 }
 
-/* gta_pad.c's pad_axis, as it is: the reference for the inactive pad. */
+/* gta_pad.c's pad_axis, as it is under GTA2's profile (gta_pad_profile_gta2 sets 5000/7500, C3_STICK_OFF/ON; GTA1
+ * and London keep 8000/12000): the reference for the inactive pad. */
 static void ref_axis(unsigned *k, int v, unsigned neg, unsigned pos) {
-    enum { OFF = 8000, ON = 12000 };
+    enum { OFF = C3_STICK_OFF, ON = C3_STICK_ON };
     int n = (*k & neg) != 0, p = (*k & pos) != 0;
     if (v <= -ON && !n) { *k |= neg; if (p) *k &= ~pos; }
     else if (v >= ON && !p) { *k |= pos; if (n) *k &= ~neg; }
@@ -392,9 +393,9 @@ static void ref_axis(unsigned *k, int v, unsigned neg, unsigned pos) {
 }
 
 static void test_pad_today_rule(void) {
-    static const int v[] = { 0, 7999, 8000, 8001, 11999, 12000, 12001, 32767, 11999, 8001, 8000, 7999, 0,
-                             -7999, -8000, -8001, -11999, -12000, -12001, -32768, -11999, -8001, -8000, -7999, 0,
-                             32767, -32768, 32767, 9000, -9000, -32768, 0 };
+    static const int v[] = { 0, 4999, 5000, 5001, 7499, 7500, 7501, 32767, 7499, 5001, 5000, 4999, 0,
+                             -4999, -5000, -5001, -7499, -7500, -7501, -32768, -7499, -5001, -5000, -4999, 0,
+                             32767, -32768, 32767, 6000, -6000, -32768, 0 };
     static const struct { int ax; unsigned dpad; } runs[] = {
         { 0, 0 }, { 0, C3_UP }, { 0, C3_DOWN }, { 1, 0 }, { 1, C3_LEFT }, { 1, C3_RIGHT }, { 2, 0 } };
     int seen = 0;

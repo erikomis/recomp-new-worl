@@ -952,7 +952,13 @@ jump and handbrake, Z/X weapons, Tab, Alt and right Shift the specials), and
 a controller on them as GTA1's: the stick and dpad steer, A/cross the
 vehicle, B/circle attacks, X/square jumps, Y/triangle special, the shoulders
 change weapon, the triggers are Specials 2 and 3, Start/Options is Esc, a
-DualSense's touchpad the menu. F10 (fn+F10, Cmd+M): scaling, fullscreen, the
+DualSense's touchpad the menu. GTA2's pad profile (GTA2 only; GTA1 and
+London keep theirs) also opens the menu with Guide or L3+R3 held together
+(neither then reaches the 3D camera), and its stick acts from 7500 and lets go
+under 5000 (GTA1's 12000 and 8000). With the 3D view drawn and "3D controls"
+at GTA III, in a car RT and LT are gas and brake (the dpad's up and down, as
+GTA III's), not the specials; a trigger still held when the player leaves the
+car does not fire its special until it is let go. F10 (fn+F10, Cmd+M): scaling, fullscreen, the
 resolution (taken as the game starts) and sound, remembered in
 `gta2-macos.ini` beside the program.
 
