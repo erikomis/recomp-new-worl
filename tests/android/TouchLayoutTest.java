@@ -70,6 +70,80 @@ public final class TouchLayoutTest {
         for (int s : yes) if (!TouchLayout.isGamepad(s)) fail("isGamepad(0x" + Integer.toHexString(s) + ") is false");
         for (int s : no) if (TouchLayout.isGamepad(s)) fail("isGamepad(0x" + Integer.toHexString(s) + ") is true");
 
-        System.out.println("touch layout: " + sizes.length + " sizes, every control inside, apart and large enough");
+        // On foot: the floating stick's zone and its anchor kept inside the lower-left.
+        for (int[] wh : sizes) {
+            int w = wh[0], h = wh[1];
+            int[] st = TouchLayout.compute(w, h)[TouchLayout.STICK];
+            if (!TouchLayout.inStickZone(w, h, st, st[0], st[1], true)) fail("the stick's own centre is not its zone at " + w + "x" + h);
+            if (!TouchLayout.inStickZone(w, h, st, w * 0.40f, h * 0.9f, false)) fail("the lower-left is not the stick's at " + w + "x" + h);
+            if (TouchLayout.inStickZone(w, h, st, w * 0.40f, h * 0.9f, true) && Math.hypot(w * 0.40 - st[0], h * 0.9 - st[1]) > st[2] * 1.65)
+                fail("the lower-left grabs the stick with the menu open at " + w + "x" + h);
+            if (TouchLayout.inStickZone(w, h, st, w * 0.9f, h * 0.9f, false)) fail("the right side grabs the stick at " + w + "x" + h);
+            float[] a = TouchLayout.anchorStick(w, h, st[2], 0, 0), b = TouchLayout.anchorStick(w, h, st[2], w, h);
+            for (float[] p : new float[][] { a, b })
+                if (p[0] - st[2] < 0 || p[1] - st[2] < 0 || p[0] + st[2] > w || p[1] + st[2] > h || p[0] > w * 0.46f || p[1] < h * 0.30f)
+                    fail("the stick anchored at " + p[0] + "," + p[1] + " leaves its corner at " + w + "x" + h);
+            float[] mid = TouchLayout.anchorStick(w, h, st[2], w * 0.3f, h * 0.7f);
+            if (Math.abs(mid[0] - w * 0.3f) > 0.5f || Math.abs(mid[1] - h * 0.7f) > 0.5f) fail("a thumb inside the corner moved the stick at " + w + "x" + h);
+        }
+
+        // In a car: every control inside the view and large enough; the pedals and the steering keep their round
+        // buttons out (a high press on GAS never exits); each round button reachable at its centre; the slides split.
+        String[] carNames = { "left", "right", "gas", "brake", "drift", "exit", "horn", "fire" };
+        if (!java.util.Arrays.equals(TouchLayout.CAR_NAMES, carNames)) fail("CAR_NAMES is " + java.util.Arrays.toString(TouchLayout.CAR_NAMES));
+        int[] carBits = { 0x2000, 0x4000, 0x0800, 0x1000, 0x4, 0x1, 0x8, 0x2 };
+        if (!java.util.Arrays.equals(TouchLayout.CAR_BITS, carBits)) fail("CAR_BITS is " + java.util.Arrays.toString(TouchLayout.CAR_BITS));
+        for (int[] wh : sizes) {
+            int w = wh[0], h = wh[1], s = Math.min(w, h);
+            String at = " at " + w + "x" + h;
+            TouchLayout.Car c = TouchLayout.car(w, h);
+            for (int i = 0; i < TouchLayout.CAR_DRIFT; i++) {
+                float[] r = c.rect[i];
+                if (r[0] < 0 || r[1] < 0 || r[2] > w || r[3] > h) fail(carNames[i] + at + " is not inside the view");
+                if (r[2] - r[0] < 0.10 * s || r[3] - r[1] < 0.10 * s) fail(carNames[i] + at + " is under 0.10s a side");
+            }
+            for (int i = TouchLayout.CAR_DRIFT; i < TouchLayout.CAR_COUNT; i++) {
+                int[] k = c.circle[i];
+                if (k[0] - k[2] < 0 || k[1] - k[2] < 0 || k[0] + k[2] > w || k[1] + k[2] > h) fail(carNames[i] + at + " is not inside the view");
+                if (2.0 * k[2] + 1e-9 < 0.10 * s) fail(carNames[i] + at + " has diameter " + 2 * k[2]);
+                if (TouchLayout.carHit(c, k[0], k[1]) != i) fail(carNames[i] + at + "'s centre is " + TouchLayout.carHit(c, k[0], k[1]));
+                for (int j = i + 1; j < TouchLayout.CAR_COUNT; j++) {
+                    double gap = Math.hypot(k[0] - c.circle[j][0], k[1] - c.circle[j][1]) - k[2] - c.circle[j][2];
+                    if (gap < 0.015 * s) fail(carNames[i] + " and " + carNames[j] + at + " are " + gap + " apart");
+                }
+            }
+            // every point of the pedal zone and the steer zone (a 2 px grid) is the zone's
+            float[][] zones = { c.pedalZone, c.steerZone };
+            int[] want2 = { TouchLayout.CAR_HIT_PEDALS, TouchLayout.CAR_HIT_STEER };
+            for (int z = 0; z < 2; z++)
+                for (float y = zones[z][1]; y < zones[z][3]; y += 2)
+                    for (float x = zones[z][0]; x < zones[z][2]; x += 2)
+                        if (TouchLayout.carHit(c, x, y) != want2[z])
+                            fail("a touch at " + x + "," + y + at + " in the " + (z == 0 ? "pedal" : "steer") + " zone is "
+                                 + TouchLayout.carHit(c, x, y));
+            // just above GAS, where EXIT's slop circle used to reach: the pedals'
+            float gx = 0.5f * (c.rect[TouchLayout.CAR_GAS][0] + c.rect[TouchLayout.CAR_GAS][2]);
+            if (TouchLayout.carHit(c, gx, c.rect[TouchLayout.CAR_GAS][1] - 0.03f * s) != TouchLayout.CAR_HIT_PEDALS)
+                fail("a high press on GAS" + at + " is not the pedals'");
+            if (TouchLayout.pedalMode(c, gx) != 1) fail("GAS's centre" + at + " is not gas");
+            float bx = 0.5f * (c.rect[TouchLayout.CAR_BRAKE][0] + c.rect[TouchLayout.CAR_BRAKE][2]);
+            if (TouchLayout.pedalMode(c, bx) != -1) fail("BRAKE's centre" + at + " is not brake");
+            float lx = 0.5f * (c.rect[TouchLayout.CAR_LEFT][0] + c.rect[TouchLayout.CAR_LEFT][2]);
+            float rx = 0.5f * (c.rect[TouchLayout.CAR_RIGHT][0] + c.rect[TouchLayout.CAR_RIGHT][2]);
+            float gapMid = 0.5f * (c.rect[TouchLayout.CAR_LEFT][2] + c.rect[TouchLayout.CAR_RIGHT][0]);
+            if (TouchLayout.steerDir(c, lx) != -1 || TouchLayout.steerDir(c, rx) != 1 || TouchLayout.steerDir(c, gapMid) != 0)
+                fail("steering" + at + " is " + TouchLayout.steerDir(c, lx) + "/" + TouchLayout.steerDir(c, gapMid) + "/" + TouchLayout.steerDir(c, rx));
+            // Open screen for the camera's drag: the upper middle in every view, and the centre too in a landscape one
+            // (the activity is sensorLandscape; a near-square window, split screen, puts FIRE by the centre).
+            if (TouchLayout.carHit(c, w / 2f, h / 3f) != TouchLayout.CAR_HIT_NONE) fail("the upper middle" + at + " presses a car control");
+            if (w >= 1.4f * h && TouchLayout.carHit(c, w / 2f, h / 2f) != TouchLayout.CAR_HIT_NONE)
+                fail("the open middle" + at + " presses a car control");
+        }
+        String dc = TouchLayout.describeCar(3504, 2190, 0, 0);
+        if (!dc.startsWith("car layout 3504x2190 at 0,0: left=") || !dc.contains(" exit=") || !dc.contains(" fire="))
+            fail("describeCar gives '" + dc + "'");
+
+        System.out.println("touch layout: " + sizes.length + " sizes, every control inside, apart and large enough; "
+                           + "the car's pedals and steering never press a round button");
     }
 }

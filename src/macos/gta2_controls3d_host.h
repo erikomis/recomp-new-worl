@@ -54,6 +54,20 @@ void gta2_controls3d_script(unsigned dirs, int down);
 /* 1: the option is "GTA III". */
 int gta2_controls3d_wanted(void);
 
+#ifdef __ANDROID__
+/* The Android touch overlay's bridge (TouchPad.java through gta2_android_touch.c), from the UI thread, under a lock:
+ * - touch_look: radians to add to the camera's turn and pitch (a drag on the open screen), taken at the next update;
+ * - touch_cam: a GTA2_TOUCH_CAM_* action of the Cam button;
+ * - state_bits: GTA2_TOUCH_* of the last frame, for the overlay to pick its layout.
+ * The camera's input is dropped while the camera is not live (the option off, no 3D view, the menu, a pause). The
+ * numbers are the Java side's too (TouchPad.java's CAM_* and STATE_*). */
+enum { GTA2_TOUCH_CAM_DIST = 1, GTA2_TOUCH_CAM_CENTRE = 2, GTA2_TOUCH_CAM_BEHIND_DOWN = 3, GTA2_TOUCH_CAM_BEHIND_UP = 4 };
+enum { GTA2_TOUCH_3D = 1, GTA2_TOUCH_IN_CAR = 2, GTA2_TOUCH_MENU = 4, GTA2_TOUCH_GTA3 = 8 };
+void gta2_controls3d_touch_look(float d_yaw, float d_pitch);
+void gta2_controls3d_touch_cam(int action);
+int  gta2_controls3d_state_bits(void);
+#endif
+
 /* gta2_replay.c's checked read of guest memory: 1 when all n bytes at
  * base + off were read into dst. */
 int gta2_replay_read_at(uint32_t base, unsigned off, void *dst, size_t n);

@@ -140,8 +140,21 @@ A gamepad goes through the same SDL path as on the Mac (`gta_pad.c`):
 GTA2's pad profile is the Mac's (`docs/macos.md`, Controls): the stick acts from
 7500 and lets go under 5000, and Guide or L3+R3 open the menu.
 
-A keyboard works as on the Mac (arrows, Esc, F10). There is no touch overlay in
-stage 0 (stage 1).
+A keyboard works as on the Mac (arrows, Esc, F10).
+
+**Touch.** With no gamepad connected, touch controls are drawn over the game
+(`TouchPad.java`, its layout in `TouchLayout.java`, tested on the Mac by
+`host_tests.sh`): a stick that anchors where the thumb lands in the lower left,
+the pad's buttons, Esc and F10. They are an SDL gamepad, "GTA2 touch", read by
+`gta_pad.c` as a real one; a physical gamepad hides them, and they come back
+when it goes. With the 3D view on and "3D controls" at GTA III, GTA III
+Mobile's controls join in: a drag on open screen turns the camera, a double
+tap centres it, Cam steps its distance (a tap) or looks behind (held); in a car
+a driving layout replaces the on-foot one (steering, GAS and BRAKE a thumb
+slides across, DRIFT, EXIT, HORN, FIRE). With "3D controls" at GTA 2, or in 2D,
+the on-foot layout stays in a car too. What it does goes to the game's log as
+`[touch] ...` lines (the layout, `car layout: on/off`, the camera's actions).
+The driving layout and the camera have not been run on the tablet yet.
 
 ## What is off, and why
 

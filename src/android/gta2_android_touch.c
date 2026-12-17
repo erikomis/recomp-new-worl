@@ -6,6 +6,7 @@
  * joystick update. Everything runs under s_lock: the JNI calls come on
  * Android's UI thread, gta2_android_touch_start on SDL's thread. */
 #include "gta2_android_touch.h"
+#include "gta2_controls3d_host.h"
 
 #include <jni.h>
 #include <pthread.h>
@@ -145,4 +146,20 @@ JNIEXPORT void JNICALL Java_io_github_gta2recomp_TouchPad_nativeLog(JNIEnv *env,
         s_dropped++;
     pthread_mutex_unlock(&s_lock);
     (*env)->ReleaseStringUTFChars(env, line, s);
+}
+
+/* The 3D camera's touch input and the game's state for the layout (gta2_controls3d_host.h's bridge, its own lock). */
+JNIEXPORT void JNICALL Java_io_github_gta2recomp_TouchPad_nativeLook(JNIEnv *env, jclass cls, jfloat dYaw, jfloat dPitch) {
+    (void)env, (void)cls;
+    gta2_controls3d_touch_look(dYaw, dPitch);
+}
+
+JNIEXPORT void JNICALL Java_io_github_gta2recomp_TouchPad_nativeCamAction(JNIEnv *env, jclass cls, jint action) {
+    (void)env, (void)cls;
+    gta2_controls3d_touch_cam(action);
+}
+
+JNIEXPORT jint JNICALL Java_io_github_gta2recomp_TouchPad_nativeGameState(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    return (jint)gta2_controls3d_state_bits();
 }

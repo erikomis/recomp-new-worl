@@ -23,6 +23,9 @@
  * that sees the option off.
  */
 #include <math.h>
+#ifdef __ANDROID__
+#include <pthread.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,6 +110,16 @@ static int g_caps_game;                  /* the game has a Caps Lock down the ho
 static int (*g_prev_key)(int sdl_scancode, int down);
 extern int (*gta_pad_move_hook)(int16_t lx, int16_t ly, unsigned dpad);      /* gta_pad.c */
 extern int (*gta_pad_triggers_drive)(void);                                  /* gta_pad.c */
+
+#ifdef __ANDROID__
+/* The touch overlay's camera (TouchPad.java, through gta2_android_touch.c's JNI, on the UI thread): its drags and
+ * buttons, taken by the next gta2_controls3d_cam_input under the lock; and what the overlay asks back to pick its
+ * layout (gta2_controls3d_state_bits), set each frame. */
+static pthread_mutex_t g_touch_lock = PTHREAD_MUTEX_INITIALIZER;
+static float g_touch_yaw, g_touch_pitch;
+static int g_touch_centre, g_touch_dist_step, g_touch_behind;
+static _Atomic int g_state_bits;
+#endif
 
 /* The translator. */
 static c3_t g_c3;
@@ -484,6 +497,56 @@ static int triggers_drive_hook(void) {
     return g_keys_ok && gta2_controls3d_wanted() && gta2_view3d_drawn() && !hle_screen_menu_open() && player_in_car_live();
 }
 
+#ifdef __ANDROID__
+void gta2_controls3d_touch_look(float d_yaw, float d_pitch) {
+    if (!isfinite(d_yaw) || !isfinite(d_pitch)) return;
+    pthread_mutex_lock(&g_touch_lock);
+    g_touch_yaw += d_yaw;
+    g_touch_pitch += d_pitch;
+    pthread_mutex_unlock(&g_touch_lock);
+}
+
+void gta2_controls3d_touch_cam(int action) {
+    pthread_mutex_lock(&g_touch_lock);
+    if (action == GTA2_TOUCH_CAM_DIST) g_touch_dist_step++;
+    else if (action == GTA2_TOUCH_CAM_CENTRE) g_touch_centre = 1;
+    else if (action == GTA2_TOUCH_CAM_BEHIND_DOWN) g_touch_behind = 1;
+    else if (action == GTA2_TOUCH_CAM_BEHIND_UP) g_touch_behind = 0;
+    pthread_mutex_unlock(&g_touch_lock);
+}
+
+int gta2_controls3d_state_bits(void) {
+    return g_state_bits;
+}
+
+/* Each frame: what the overlay reads back, and its camera input dropped while the camera is not the player's. */
+static void touch_frame(int want, int live) {
+    g_state_bits = (gta2_view3d_drawn() ? GTA2_TOUCH_3D : 0) | (player_in_car_live() ? GTA2_TOUCH_IN_CAR : 0)
+                 | (hle_screen_menu_open() ? GTA2_TOUCH_MENU : 0) | (want ? GTA2_TOUCH_GTA3 : 0);
+    if (live) return;
+    pthread_mutex_lock(&g_touch_lock);
+    g_touch_yaw = g_touch_pitch = 0;
+    g_touch_centre = g_touch_dist_step = g_touch_behind = 0;
+    pthread_mutex_unlock(&g_touch_lock);
+}
+
+/* The overlay's input since the last update, taken: its drag added to the turn (its pitch as the mouse's, F10's invert
+ * applied), a distance step and a centre as the pad's Back and L3. Returns 1 while its look-behind is held. */
+static int touch_take(void) {
+    pthread_mutex_lock(&g_touch_lock);
+    float ty = g_touch_yaw, tp = g_touch_pitch;
+    int tc = g_touch_centre, td = g_touch_dist_step, tb = g_touch_behind;
+    g_touch_yaw = g_touch_pitch = 0;
+    g_touch_centre = g_touch_dist_step = 0;
+    pthread_mutex_unlock(&g_touch_lock);
+    if (td > 0) g_dist = (g_dist + td) % 3;
+    if (tc) g_centre = 1;
+    g_turn_yaw += ty;
+    g_turn_pitch += tp * (g_invert ? -1.0f : 1.0f);
+    return tb;
+}
+#endif
+
 void gta2_controls3d_start(void) {
     static const char *const name[4] = { "up", "down", "left", "right" };
     g_keys_ok = 1;
@@ -552,6 +615,9 @@ void gta2_controls3d_frame(void) {
     int live = want && gta2_view3d_drawn() && !hle_screen_menu_open() && !paused();
     if (live != g_rel_host) g_rel_host = live, rel_send();
     g_live = live;
+#ifdef __ANDROID__
+    touch_frame(want, live);
+#endif
     if (!live) {                                  /* the mouse let go: its movement is not the camera's */
         g_raw_ok = 0, g_mid = 0, g_turn_yaw = g_turn_pitch = 0;
         return;
@@ -570,10 +636,14 @@ void gta2_controls3d_frame(void) {
 void gta2_controls3d_cam_input(int in_car, v3d_cam_in_t *out) {
     c3_cam_still(&g_still, 1, hle_ticks_ms());
     memset(out, 0, sizeof *out);
+    int behind = 0;
+#ifdef __ANDROID__
+    behind = touch_take();                        /* the overlay's drag joins the mouse's turn; its buttons as the pad's */
+#endif
     out->d_yaw = g_turn_yaw, out->d_pitch = g_turn_pitch;
     g_turn_yaw = g_turn_pitch = 0;
     int left = (g_keys_down >> C3K_Q) & 1, right = (g_keys_down >> C3K_E) & 1;
-    if ((g_keys_down >> C3K_CAPS & 1) || g_mid || g_pad_r3) out->look = V3D_LOOK_BEHIND;
+    if ((g_keys_down >> C3K_CAPS & 1) || g_mid || g_pad_r3 || behind) out->look = V3D_LOOK_BEHIND;
     else if (in_car && left != right) out->look = left ? V3D_LOOK_LEFT : V3D_LOOK_RIGHT;   /* the sides: in a car */
     out->centre = g_centre, g_centre = 0;
     out->dist = g_dist;

@@ -46,6 +46,12 @@ public class GTA2Activity extends SDLActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (touchPad != null) touchPad.onResume();
+    }
+
+    @Override
     protected void onDestroy() {
         if (touchPad != null) {
             InputManager im = getSystemService(InputManager.class);
