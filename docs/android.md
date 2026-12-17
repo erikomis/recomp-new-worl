@@ -223,7 +223,12 @@ Press the ENTER key to quit play. / Press the ESC key to resume play."
 
 ## Not verified on purpose
 
-- The **3D view on the tablet** (stage 3): not run there yet.
+- The **3D view on the tablet** (stage 3), first run 2026-12-17 (Adreno 825):
+  the city is drawn in 3D behind the player, with GTA III's people, the HUD,
+  the radar and the touch overlay, no crash and no vkh bug. Open: a teal band
+  across the top of the picture (a HUD panel drawn wrongly), and walking in
+  3D on the tablet not yet shown (the scripted run stayed in the walled
+  start corner). Cars, sky and shadows were not in view in that run.
 - A **physical gamepad**: by hand only. The owner's DualSense goes through the
   same SDL path as the virtual pad, but it was not run.
 - **Background and resume** (stage 1).
@@ -252,7 +257,7 @@ Press the ENTER key to quit play. / Press the ESC key to resume play."
 | 0 (this) | the 2D game on the tablet with software Direct3D; gamepad, keyboard, sound; the smoke |
 | 1 | touch overlay, Bink movies (minimal ffmpeg), pause and resume, a readable F10, back = Esc |
 | 2 | Vulkan: `d3d_vulkan.c` (the GPU, the real fix for the frame rate), then direct presentation |
-| 3 | the 3D view on Vulkan, module by module (GTA III caches sent from the owner's disc); drawn, not yet run on the tablet |
+| 3 | the 3D view on Vulkan, module by module (GTA III caches sent from the owner's disc); drawn and first run on the tablet (preview; open items above) |
 | 4 | presets, bloom, upscaling, anti-aliasing, HD packs |
 
 Details: `docs/superpowers/specs/2026-12-12-gta2-android-design.md`.
