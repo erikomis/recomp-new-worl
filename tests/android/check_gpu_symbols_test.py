@@ -1,6 +1,8 @@
-"""tools/android/check_gpu_symbols.py against three llvm-nm-style listings
-built here (no NDK): stage 2's split passes; a symbol defined twice, one
-missing, and a Mac-named one off the list each fail and name the symbol. Run
+"""tools/android/check_gpu_symbols.py against three or four llvm-nm-style
+listings built here (no NDK): stage 2's split passes; a symbol defined twice,
+one missing, and a Mac-named one off the list each fail and name the symbol;
+stage 3's fourth group, view3d_vk, may hold its own gta2_view3d_* names but no
+other Mac-style one, and a listed symbol it defines counts like any other. Run
 on the Mac by tools/android/host_tests.sh:
     python3 -I tests/android/check_gpu_symbols_test.py
 """
@@ -25,10 +27,13 @@ def listing(defined, extra=""):
     return "\n".join(lines) + "\n" + extra
 
 
-def run(nogpu, d3d, present):
+def run(nogpu, d3d, present, view3d=None):
     with tempfile.TemporaryDirectory() as tmp:
         paths = []
-        for name, text in (("nogpu.txt", nogpu), ("d3d_vulkan.txt", d3d), ("present_vk.txt", present)):
+        named = [("nogpu.txt", nogpu), ("d3d_vulkan.txt", d3d), ("present_vk.txt", present)]
+        if view3d is not None:
+            named.append(("view3d_vk.txt", view3d))
+        for name, text in named:
             path = Path(tmp) / name
             path.write_text(text)
             paths.append(str(path))
@@ -82,6 +87,29 @@ class CheckGpuSymbolsTest(unittest.TestCase):
         code, out, err = run(text, listing(D3D), listing(PRESENT, "0000000000000000 D gta2_present_aa\n"))
         self.assertEqual(code, 1, out + err)
         self.assertIn("gta2_present_aa", err)
+
+    def test_view3d_group(self):
+        # Stage 3: the 3D view's Vulkan files may define gta2_view3d_* names off the list (the
+        # shared C's) and names of their own.
+        code, out, err = run(listing(NOGPU), listing(D3D), listing(PRESENT),
+                             listing(["gta2_view3d_shadow_skid", "v3d_vk_pass"]))
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(out.strip(),
+                         "gpu symbols: 51 defined once (nogpu 50, d3d_vulkan 0, present_vk 1, view3d_vk 0)")
+        # Listed symbols moved there count there, once each (stage 3 moves the 26 gta2_view3d_*).
+        moved = [n for n in NOGPU if n.startswith("gta2_view3d_")]
+        code, out, err = run(listing([n for n in NOGPU if n not in moved]), listing(D3D), listing(PRESENT),
+                             listing(moved))
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(out.strip(), "gpu symbols: 51 defined once (nogpu %d, d3d_vulkan 0, present_vk 1, view3d_vk %d)"
+                         % (50 - len(moved), len(moved)))
+        # Defined both in it and elsewhere is a fault, as is any other Mac-style name off the list.
+        code, out, err = run(listing(NOGPU), listing(D3D), listing(PRESENT), listing(PRESENT))
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("hle_d3d_metal_enable is defined 2 times (present_vk, view3d_vk)", err)
+        code, out, err = run(listing(NOGPU), listing(D3D), listing(PRESENT), listing(["hle_metal_frame"]))
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("hle_metal_frame in gta2_view3d*_vk.c is not on the list", err)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,8 @@
 #   whether player/ or the ini is there (env.sh's tablet_test), so a failed
 #   adb call is never taken for "absent". After the copy, every file sent
 #   must be on the tablet with its byte count (gta2.exe first), else exit 1.
+# - Sends the 3D view's GTA III caches and mapping tables into files/gta2 (stage
+#   3, below), each file checked on the tablet by its byte count.
 # The last lines are "ini: written (res=<WxH> fps=<n>)" or "ini: kept", then
 # "push: ok, <MB> MB in files/gta2/game". It takes no focus: no device lock.
 set -eu
@@ -123,6 +125,40 @@ if [[ -n $missing ]]; then
     die "$(print -r -- "$missing" | wc -l | tr -d ' ') files (above, up to 20) are missing on the tablet or differ in size"
 fi
 print "push: $(print -r -- "$want" | wc -l | tr -d ' ') files on the tablet, each with the Mac's byte count"
+
+# Stage 3, the 3D view (docs/android.md): the converted GTA III caches and the tables that map GTA2's
+# cars, people and props onto them go beside gta2-android.ini (files/gta2), where the game looks for
+# them as the Mac does beside its ini. They come from $GTA2_GTA3_BIN (default: this checkout's
+# build-macos/bin, where tools/gta3_xbox writes them). One that is not there is named: the 3D view
+# then draws without it, as on the Mac. What is sent is checked on the tablet, byte count by byte count.
+# sent_3d <base> <path>...: tar_in into files/gta2, then every file compared with the tablet's.
+sent_3d() {
+    local base=$1 want have missing
+    shift
+    tar_in files/gta2 "$base" "$@" || die "the copy of $* into files/gta2 failed"
+    want=$( (cd "$base" && find "$@" -type f ! -name .DS_Store -exec stat -f '%z %N' {} + | LC_ALL=C sort) )
+    have=$( { $ADB shell run-as $PKG sh -c "'cd files/gta2 && find $* -type f -exec stat -c \"%s %n\" {} +'" </dev/null || true } \
+        | tr -d '\r' | LC_ALL=C sort)
+    missing=$(LC_ALL=C comm -23 <(print -r -- "$want") <(print -r -- "$have"))
+    if [[ -n $missing ]]; then
+        print -r -- "$missing" | head -20 >&2
+        die "$(print -r -- "$missing" | wc -l | tr -d ' ') 3D files (above, up to 20) are missing on the tablet or differ in size"
+    fi
+    print "push: $(print -r -- "$want" | wc -l | tr -d ' ') 3D files ($*) on the tablet, each with the Mac's byte count"
+}
+gta3_src=${GTA2_GTA3_BIN:-$REPO/build-macos/bin}
+gta3_dirs=()
+for d in gta3-cars gta3-peds gta3-props gta3-marks gta3-sky; do
+    if [[ -d $gta3_src/$d ]]; then gta3_dirs+=($d)
+    else print -u2 "push: no $gta3_src/$d: not sent, the 3D view draws without it (GTA2_GTA3_BIN names another folder)"; fi
+done
+if (( ${#gta3_dirs[@]} )); then sent_3d "$gta3_src" $gta3_dirs; fi
+gta3_cfgs=()
+for f in gta2-gta3-cars.txt gta2-gta3-peds.txt gta2-gta3-props.txt gta3-ped-animgroups.txt; do
+    if [[ -f $REPO/config/$f ]]; then gta3_cfgs+=($f)
+    else print -u2 "push: no $REPO/config/$f: not sent"; fi
+done
+if (( ${#gta3_cfgs[@]} )); then sent_3d "$REPO/config" $gta3_cfgs; fi
 
 ini=files/gta2/gta2-android.ini
 if (( reset_ini )) || ! on_tablet -f $ini; then
