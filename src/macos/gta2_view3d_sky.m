@@ -398,12 +398,14 @@ static void so_add(skyobj_t *list, int *n, const float c[3], float hx, float hy,
     o->sz[0] = hx, o->sz[1] = hy, o->sz[2] = o->sz[3] = 0;
 }
 
-/* One draw: the list's quads in the texture `name` (nothing if the cache lacks it or it could not be made). */
-static void so_draw(id<MTLRenderCommandEncoder> e, const char *name, const skyobj_t *list, int n, int alpha) {
-    if (n <= 0) return;
+/* One draw: the list's quads in the texture `name`, blended as GTA III blends that texture (g3s_sky_blend); nothing if
+ * the cache lacks it, it could not be made, or it is not a sky sprite. */
+static void so_draw(id<MTLRenderCommandEncoder> e, const char *name, const skyobj_t *list, int n) {
+    int blend = g3s_sky_blend(name);
+    if (n <= 0 || blend == G3S_BLEND_NONE) return;
     id<MTLTexture> t = gta2_view3d_sky_texture(e.device, name);
     if (!t) return;
-    [e setRenderPipelineState:alpha ? g_so_alpha : g_so_add];
+    [e setRenderPipelineState:blend == G3S_BLEND_ALPHA ? g_so_alpha : g_so_add];
     [e setVertexBytes:list length:(NSUInteger)n * sizeof *list atIndex:0];
     [e setFragmentTexture:t atIndex:0];
     [e setFragmentSamplerState:g_so_smp atIndex:0];
@@ -468,26 +470,25 @@ static void skyobj_draw(id<MTLRenderCommandEncoder> e, const float vp[16], const
     [e setVertexBytes:cam length:sizeof cam atIndex:1];
     [e setVertexBytes:vp length:16 * sizeof *vp atIndex:2];
 
-    /* The clouds: a ring of V3D_CLOUDS quads, 30 degrees apart, cloud1-3 in turn, each at its own elevation of 4 to 10
-     * degrees (a fixed shuffle, so neighbours differ), a wide low quad (half 38 by 9 blocks: 29 by 7 degrees, so the
-     * ring is nearly joined). Each quad's bottom edge is BottomCloud, its top edge TopCloud, both half way to
-     * LowClouds (re3's ring colour); alpha 0.6 times the texture's. Alpha-blended, so drawn first. */
-    for (int k = 0; k < 3; k++) {
-        static const char *const tn[3] = { "cloud1", "cloud2", "cloud3" };
-        float lo[4], bo[4], to[4], cb[4], ct[4];
-        for (int i = 0; i < 3; i++) {
-            lo[i] = g_row.c[G3S_LOW_CLOUDS + i] / 255.0f;
-            bo[i] = g_row.c[G3S_BOTTOM_CLOUD + i] / 255.0f, to[i] = g_row.c[G3S_TOP_CLOUD + i] / 255.0f;
-            cb[i] = 0.5f * (lo[i] + bo[i]), ct[i] = 0.5f * (lo[i] + to[i]);
-        }
-        cb[3] = ct[3] = 0.6f;
-        n = 0;
-        for (int i = k; i < V3D_CLOUDS; i += 3) {
-            so_dir_az_el((float)i * (360.0f / V3D_CLOUDS), 4.0f + 6.0f * (float)((i * 7) % V3D_CLOUDS) / (V3D_CLOUDS - 1), d);
-            so_at(eye, d, c);
-            so_add(list, &n, c, 38.0f, 9.0f, cb, ct);
-        }
-        so_draw(e, tn[k], list, n, 1);
+    /* The low clouds: a ring of V3D_CLOUDS quads, 30 degrees apart, cloud1-3 in turn, each at its own elevation of 4 to
+     * 10 degrees (a fixed shuffle, so neighbours differ), long and low (V3D_CLOUD_HALF_W by V3D_CLOUD_HALF_H, re3's
+     * size). As re3 draws them: added (cloud1-3 are black where there is no cloud, and have no alpha), in LowClouds
+     * times the clear sky's share (g3s_low_clouds). So a cloud can only lighten the sky, by its texture's shape. */
+    {
+        float lo[3], k0[4];
+        g3s_low_clouds(&g_row, foggy, cover, lo);
+        k0[0] = lo[0], k0[1] = lo[1], k0[2] = lo[2], k0[3] = 1.0f;
+        if (k0[0] > 0.0f || k0[1] > 0.0f || k0[2] > 0.0f)
+            for (int k = 0; k < 3; k++) {
+                static const char *const tn[3] = { "cloud1", "cloud2", "cloud3" };
+                n = 0;
+                for (int i = k; i < V3D_CLOUDS; i += 3) {
+                    so_dir_az_el((float)i * (360.0f / V3D_CLOUDS), 4.0f + 6.0f * (float)((i * 7) % V3D_CLOUDS) / (V3D_CLOUDS - 1), d);
+                    so_at(eye, d, c);
+                    so_add(list, &n, c, V3D_CLOUD_HALF_W, V3D_CLOUD_HALF_H, k0, k0);
+                }
+                so_draw(e, tn[k], list, n);
+            }
     }
 
     /* The sun, above the horizon only: the core (SunCore, SunSz x V3D_SUN_SCALE) and the wide corona (SunCorona), both
@@ -502,7 +503,7 @@ static void skyobj_draw(id<MTLRenderCommandEncoder> e, const float vp[16], const
         so_at(eye, d, c);
         so_add(list, &n, c, sz * V3D_SUN_CORONA_X, sz * V3D_SUN_CORONA_X, k1, k1);
         so_add(list, &n, c, sz, sz, k0, k0);
-        so_draw(e, "corona", list, n, 0);
+        so_draw(e, "corona", list, n);
     }
 
     /* The moon: "coronamoon", brightness `moon`, at the sun's azimuth turned half a circle (0.8, 0.6) and V3D_MOON_ELEV. */
@@ -513,7 +514,7 @@ static void skyobj_draw(id<MTLRenderCommandEncoder> e, const float vp[16], const
         n = 0;
         so_at(eye, d, c);
         so_add(list, &n, c, V3D_MOON_SIZE, V3D_MOON_SIZE, k0, k0);
-        so_draw(e, "coronamoon", list, n, 0);
+        so_draw(e, "coronamoon", list, n);
     }
 
     /* The stars: 11 "coronastar" sprites in an R and one big star that twinkles, fixed to the camera's heading,
@@ -534,7 +535,7 @@ static void skyobj_draw(id<MTLRenderCommandEncoder> e, const float vp[16], const
         so_star_dir(hf, hr, STAR_BIG_U, STAR_BIG_V, d);
         so_at(eye, d, c);
         so_add(list, &n, c, STAR_BIG_HALF, STAR_BIG_HALF, k1, k1);
-        so_draw(e, "coronastar", list, n, 0);
+        so_draw(e, "coronastar", list, n);
     }
 }
 

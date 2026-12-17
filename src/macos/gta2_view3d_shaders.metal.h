@@ -581,8 +581,9 @@ static const char *k_v3d_sky_src __attribute__((unused)) =
  * of 4 strip vertices, instanced. An instance (SKI, 64 bytes): the centre (world, w unused), the colour of its bottom
  * edge, of its top edge, and the half sides (x right, y up). Vertex buffer 0 the instances, 1 the camera's right and up
  * (two float4), 2 the view-projection (float4x4). The pass does not test or write depth. Fragments: v3d_skyobj_add_fs
- * gives colour x the texture's rgb (the sun, moon and stars, blended ONE, ONE); v3d_skyobj_alpha_fs gives colour x rgb
- * with the texture's alpha x the colour's alpha (the clouds, blended SRCALPHA, ONE_MINUS_SRCALPHA). */
+ * gives colour x the texture's rgb (the sun, moon, stars and low clouds, blended ONE, ONE); v3d_skyobj_alpha_fs gives
+ * colour x rgb with the texture's alpha x the colour's alpha (a texture with alpha, blended SRCALPHA, ONE_MINUS_SRCALPHA).
+ * Which one a texture takes is g3s_sky_blend's (gta2_sky.h), as GTA III blends it. */
 static const char *k_v3d_skyobj_src __attribute__((unused)) =
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"

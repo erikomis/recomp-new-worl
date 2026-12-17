@@ -554,6 +554,30 @@ void g3s_night_sky(float hour, float foggy, float cover, float *moon, float *sta
     *moon = m * k, *stars = s * k;
 }
 
+int g3s_sky_blend(const char *texture)
+{
+    static const char *const add[] = { "corona", "coronastar", "coronamoon", "cloud1", "cloud2", "cloud3", "cloudhilit" };
+    unsigned i;
+    if (!texture) return G3S_BLEND_NONE;
+    for (i = 0; i < sizeof add / sizeof *add; i++)
+        if (!strcasecmp(texture, add[i])) return G3S_BLEND_ADD;
+    return !strcasecmp(texture, "cloudmasked") ? G3S_BLEND_ALPHA : G3S_BLEND_NONE;
+}
+
+void g3s_low_clouds(const g3s_row_t *r, float foggy, float cover, float rgb[3])
+{
+    float k;
+    int i;
+    if (isnan(foggy)) foggy = 0.0f;
+    if (isnan(cover)) cover = 0.0f;
+    k = 1.0f - (foggy > cover ? foggy : cover);
+    k = k < 0.0f ? 0.0f : k > 1.0f ? 1.0f : k;
+    for (i = 0; i < 3; i++) {
+        float v = r ? r->c[G3S_LOW_CLOUDS + i] / 255.0f * k : 0.0f;
+        rgb[i] = !(v > 0.0f) ? 0.0f : v > 1.0f ? 1.0f : v;
+    }
+}
+
 /* ---- the night ------------------------------------------------------------ */
 
 int g3s_night(float hour)

@@ -139,6 +139,21 @@ float v3d_sky_grad(float y, float horizon);
 #define V3D_MOON_SIZE 9.0f
 /* The ring of clouds: this many quads at V3D_SKY_DIST, 30 degrees apart, 4 to 10 degrees up. */
 #define V3D_CLOUDS 12
+/* A low cloud's half sides in blocks at V3D_SKY_DIST: re3's low cloud is a sprite of half sides 320 by 40 GTA III units
+ * at 800 to 900 units away (CClouds::Render), about 21 by 2.7 degrees; at V3D_SKY_DIST that is 58 by 7.5 blocks. */
+#define V3D_CLOUD_HALF_W 58.0f
+#define V3D_CLOUD_HALF_H 7.5f
+
+/* How GTA III blends a sky sprite's texture (re3's CClouds::Render, the moon, stars and sun in CCoronas): */
+enum { G3S_BLEND_NONE, G3S_BLEND_ADD, G3S_BLEND_ALPHA };
+/* G3S_BLEND_ADD (ONE, ONE) for corona, coronastar, coronamoon, cloud1, cloud2, cloud3 and cloudhilit: their textures
+ * have no alpha and are black where there is nothing, so they can only be added (drawn over the sky with alpha, the
+ * black of a low cloud's quad darkens it, a grey-black box); G3S_BLEND_ALPHA (SRCALPHA, INVSRCALPHA) for cloudmasked,
+ * the fluffy clouds' white with alpha; G3S_BLEND_NONE for anything else or NULL. Any case. */
+int g3s_sky_blend(const char *texture);
+/* The low clouds' colour, added over the sky (re3's CClouds::Render): LowClouds / 255 x (1 - max(foggy, cover)), each
+ * clamped to 0..1, foggy the FOGGY weight and cover the CLOUDY plus RAINY weights (a NaN counts 0); 0 when r is NULL. */
+void g3s_low_clouds(const g3s_row_t *r, float foggy, float cover, float rgb[3]);
 
 /* The sun's direction, a unit vector: its horizontal part along the cars' fixed sun (-0.4, -0.3) normalized, its
  * elevation 90 degrees x sin(pi (hour - 6) / 12), positive from 6:00 to 18:00 (the hour is taken modulo 24). */

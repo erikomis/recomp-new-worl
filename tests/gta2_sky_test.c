@@ -643,6 +643,44 @@ static void test_night_sky(void)
     }
 }
 
+/* The clouds as GTA III draws them (re3's CClouds::Render): cloud1-3 have no alpha and are black around the cloud, so
+ * they are added, never laid over the sky with alpha (that made grey-black boxes in the daytime sky); the fluffy
+ * clouds' cloudmasked is the alpha one. */
+static void test_sky_blend(void)
+{
+    static const char *const add[] = { "cloud1", "cloud2", "cloud3", "cloudhilit", "corona", "coronastar", "coronamoon",
+                                       "CLOUD1", "Corona" };
+    for (unsigned i = 0; i < sizeof add / sizeof *add; i++) {
+        if (g3s_sky_blend(add[i]) != G3S_BLEND_ADD) printf("sky_blend: %s is not added\n", add[i]);
+        CHECK(g3s_sky_blend(add[i]) == G3S_BLEND_ADD);
+    }
+    CHECK(g3s_sky_blend("cloudmasked") == G3S_BLEND_ALPHA && g3s_sky_blend("CloudMasked") == G3S_BLEND_ALPHA);
+    CHECK(g3s_sky_blend("raindrop1") == G3S_BLEND_NONE && g3s_sky_blend("") == G3S_BLEND_NONE && g3s_sky_blend(NULL) == G3S_BLEND_NONE);
+}
+
+/* LowClouds / 255 x (1 - max(foggy, cover)), clamped */
+static void test_low_clouds(void)
+{
+    g3s_row_t r;
+    float c[3];
+    memset(&r, 0, sizeof r);
+    r.c[G3S_LOW_CLOUDS] = 120, r.c[G3S_LOW_CLOUDS + 1] = 100, r.c[G3S_LOW_CLOUDS + 2] = 100;   /* the sunny noon's */
+    r.c[G3S_BOTTOM_CLOUD] = r.c[G3S_BOTTOM_CLOUD + 1] = r.c[G3S_BOTTOM_CLOUD + 2] = 10;       /* not read */
+    g3s_low_clouds(&r, 0, 0, c);
+    CHECK(NEAR(c[0], 120 / 255.0, 1e-5) && NEAR(c[1], 100 / 255.0, 1e-5) && NEAR(c[2], 100 / 255.0, 1e-5));
+    g3s_low_clouds(&r, 0.25f, 0.5f, c);              /* the larger of the two */
+    CHECK(NEAR(c[0], 60 / 255.0, 1e-5) && NEAR(c[1], 50 / 255.0, 1e-5));
+    g3s_low_clouds(&r, 1, 0, c);
+    CHECK(c[0] == 0 && c[1] == 0 && c[2] == 0);
+    g3s_low_clouds(&r, NAN, NAN, c);
+    CHECK(NEAR(c[0], 120 / 255.0, 1e-5));
+    r.c[G3S_LOW_CLOUDS] = 300, r.c[G3S_LOW_CLOUDS + 1] = -5;
+    g3s_low_clouds(&r, 0, 0, c);
+    CHECK(c[0] == 1 && c[1] == 0);
+    g3s_low_clouds(NULL, 0, 0, c);
+    CHECK(c[0] == 0 && c[1] == 0 && c[2] == 0);
+}
+
 /* ---- the night: lamps, coronas and pools (Task 6) ------------------------- */
 
 /* re3's night: whole hours from 19:00 to 6:59, no fade */
@@ -818,6 +856,8 @@ int main(int argc, char **argv)
     test_fog_blocks();
     test_sun_dir();
     test_night_sky();
+    test_sky_blend();
+    test_low_clouds();
     test_night();
     test_lamp_on();
     test_seed();
