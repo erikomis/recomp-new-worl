@@ -49,8 +49,10 @@ typedef struct {
 /* GTA III's camera: on foot a tether (a rope of the distance, nothing chases the
  * heading), in a car a chase with the player's turn that springs back after
  * 1.5 s. Same snap and dt <= 0 rules as v3d_cam_update, which stays as it is;
- * the caller sets c->gta3 = 0 whenever it uses that one. After it c->yaw is the
- * heading of the shown look - eye, horizontally. Returns 1 on a snap. */
+ * the caller sets c->gta3 = 0 whenever it uses that one. After it c->yaw is,
+ * on foot or with the boom shortened by a wall, the boom's own heading (the
+ * smoothed look - eye can point backwards there); otherwise the heading of the
+ * shown look - eye, horizontally. Returns 1 on a snap. */
 int   v3d_cam_update_gta3(v3d_cam_t *c, const v3d_target_t *t, const v3d_cam_in_t *in, double dt_s, v3d_solid_fn solid, void *ctx);
 /* Column-major, for Metal: clip x right, y up, z in 0..1 (near 0.05, far 200 blocks). */
 void  v3d_cam_matrices(const v3d_cam_t *c, float aspect, float fovy_deg, float view[16], float proj[16]);

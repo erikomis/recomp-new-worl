@@ -545,6 +545,35 @@ static void test_gta3_framerate_independent(void) {
     }
 }
 
+static void test_gta3_wall_and_sideways_no_spin(void) {
+    /* Walking away from a wall right behind the ped: collide clamps eye to piv
+     * while smoothed look lags behind piv, so c->look - c->eye points south;
+     * c->yaw must stay 0 (north), never flipping 180 deg. */
+    v3d_cam_t c; v3d_target_t t = { 10, 10, 2, 0, 0, 0 };
+    v3d_cam_in_t in = { 0 }; in.dist = 1;
+    gsettle(&c, &t, &in, behind, NULL);
+    for (int i = 0; i < 60; i++) {
+        t.y -= 1.0f / 16.0f;
+        v3d_cam_update_gta3(&c, &t, &in, 1.0 / 30, behind, NULL);
+        CHECK(near_(c.yaw, 0, 1e-4f) && near_(c.base, 0, 1e-4f), "wall behind step %d: yaw %g base %g", i, c.yaw, c.base);
+    }
+    /* Walking sideways on foot: the tether turns the camera by the rope, a little a step, and the yaw the
+     * controls walk by is the rope's own, never the lagging look - eye's (no 180-degree flip). */
+    t = (v3d_target_t){ 10, 10, 2, 3 * PI / 2, 0, 0 };
+    in.set_yaw = 1; in.yaw = 0;
+    gsettle(&c, &t, &in, NULL, NULL);
+    in.set_yaw = 0;
+    float last = c.yaw;
+    for (int i = 0; i < 120; i++) {
+        t.x -= 1.0f / 16.0f;
+        v3d_cam_update_gta3(&c, &t, &in, 1.0 / 30, NULL, NULL);
+        float step = fabsf(remainderf(c.yaw - last, 2 * PI));
+        CHECK(near_(c.yaw, c.base, 1e-4f) && step < 0.1f, "sideways step %d: yaw %g base %g, turned %g", i, c.yaw, c.base, step);
+        last = c.yaw;
+    }
+    CHECK(remainderf(c.yaw, 2 * PI) < -0.5f, "the rope turned the camera toward the walk (west): yaw %g", c.yaw);
+}
+
 int main(void) {
     test_behind_on_foot(); test_car_speed_distance(); test_jump_snaps(); test_smooth_small_move(); test_yaw_wrap(); test_framerate_independent(); test_wall_appears();
     test_collision(); test_ang16(); test_behind_every_ang16(); test_matrices(); test_no_mirror(); test_wall_right_behind(); test_snap_reported();
@@ -552,6 +581,7 @@ int main(void) {
     test_ang16_inverse(); test_gta3_tether_distance(); test_gta3_tether_no_chase(); test_gta3_orbit_and_pitch(); test_gta3_car_spring_back();
     test_gta3_car_look(); test_gta3_distance_steps(); test_gta3_centre_and_set_yaw(); test_gta3_snap_resets(); test_gta3_dt0_holds();
     test_gta3_switch_back(); test_gta3_alley(); test_gta3_low_ceiling(); test_gta3_no_mirror_orbit(); test_gta3_framerate_independent();
+    test_gta3_wall_and_sideways_no_spin();
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     puts("gta2_view3d_cam: all passed");
     return 0;

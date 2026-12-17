@@ -200,9 +200,13 @@ int v3d_cam_update_gta3(v3d_cam_t *c, const v3d_target_t *t, const v3d_cam_in_t 
         float a = (float)(1.0 - exp(-dt_s / TAU_POS));
         for (int i = 0; i < 3; i++) { c->eye[i] += (eye[i] - c->eye[i]) * a; c->look[i] += (lk[i] - c->look[i]) * a; }
     }
-    collide(piv, c->eye, solid, ctx);
+    float k2 = collide(piv, c->eye, solid, ctx);
     float hx = c->look[0] - c->eye[0], hy = c->look[1] - c->eye[1];
-    c->yaw = hx * hx + hy * hy > 1e-6f ? atan2f(hx, -hy) : vy;
+    /* The view's yaw, which the controls translator walks by: vy, the boom's own direction, on foot and whenever
+     * a wall shortens the boom (k, k2 under a quarter). There the smoothed look can lag behind a target the
+     * collision pulled the eye up to, and c->look - c->eye then points backwards: a yaw read off it flipped by
+     * 180 degrees and spun the walking. In a car, past those, the shown direction as before. */
+    c->yaw = (!t->in_car || k < 0.25f || k2 < 0.25f || hx * hx + hy * hy <= 0.25f) ? vy : atan2f(hx, -hy);
     c->lookmode = look;
     c->tgt[0] = t->x; c->tgt[1] = t->y; c->tgt[2] = t->z;
     c->have = 1;
