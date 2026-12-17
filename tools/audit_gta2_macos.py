@@ -196,7 +196,7 @@ def main():
                         help="the GTA III sky's weather (into the session's gta2-macos.ini)")
     parser.add_argument("--controls3d", choices=("gta3", "gta2"),
                         help="the 3D view's controls: GTA III's camera (mouse, right stick) or GTA2's own "
-                             "(the binary's --controls3d; without it the session's ini says, GTA 2 by default)")
+                             "(the binary's --controls3d; without it the session's ini says, GTA III by default)")
     parser.add_argument("--eager-locks", action="store_true",
                         help="read GPU pixels back at every DirectDraw lock (the earlier behaviour), for comparison")
     args = parser.parse_args()

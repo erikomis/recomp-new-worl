@@ -364,10 +364,13 @@ int main(void) {
         CHECK(gta_menu_gta2_sky3d_dir(got, sizeof got) && !strcmp(got, "/tmp/s")); }
     remove(g_ini);
 
-    /* GTA2 in 3D's controls: "3D controls" GTA III / GTA 2, right after "3D weather", GTA 2 ticked with no ini (ids 938
-     * and 939, C1); GTA III saved as [game] controls3d=gta3, with cam3d_mouse, cam3d_stick and cam3d_invert_y, and read
-     * back; a bad value is GTA 2, said; the camera's settings 0.15 degrees a pixel, 180 a second and not inverted by
+    /* GTA2 in 3D's controls: "3D controls" GTA III / GTA 2, right after "3D weather", GTA III by default with no
+     * controls3d in the ini (GTA 2's arrows turn the ped on the spot, the 3D view spinning with it), GTA 2 ticked when
+     * set (ids 938 and 939, C1); GTA III saved as [game] controls3d=gta3, with cam3d_mouse, cam3d_stick and
+     * cam3d_invert_y, and read back; a bad value is GTA III, said; the camera's settings 0.15 degrees a pixel, 180 a second and not inverted by
      * default, out of range (0.01..2, 30..720, 0 or 1) the default, said; the key script's toggle flips it and saves */
+    gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_controls3d() == 1);            /* no controls3d in the ini: GTA III, the default */
     gta_menu_gta2_set_controls3d(0);
     gta_menu_start_gta2(), gta_menu_open();
     CHECK(gta_menu_gta2_controls3d() == 0);
@@ -392,13 +395,13 @@ int main(void) {
     choose("3D controls", 1);
     CHECK(gta_menu_gta2_controls3d() == 0 && ticked("3D controls") == 1
           && strstr(ini_now(saved, sizeof saved), "controls3d=gta2\n") != NULL);
-    gta_menu_gta2_set_controls3d(1);
+    gta_menu_gta2_set_controls3d(0);
     ini_is("[game]\ncontrols3d=x\n"), gta_menu_start_gta2();
-    CHECK(gta_menu_gta2_controls3d() == 0);            /* not gta3 or gta2: GTA 2, said */
-    gta_menu_gta2_toggle_controls3d();
-    CHECK(gta_menu_gta2_controls3d() == 1 && strstr(ini_now(saved, sizeof saved), "controls3d=gta3\n") != NULL);
+    CHECK(gta_menu_gta2_controls3d() == 1);            /* not gta3 or gta2: GTA III, said */
     gta_menu_gta2_toggle_controls3d();
     CHECK(gta_menu_gta2_controls3d() == 0 && strstr(ini_now(saved, sizeof saved), "controls3d=gta2\n") != NULL);
+    gta_menu_gta2_toggle_controls3d();
+    CHECK(gta_menu_gta2_controls3d() == 1 && strstr(ini_now(saved, sizeof saved), "controls3d=gta3\n") != NULL);
     {   float m = 0, st = 0;
         int inv = -1;
         ini_is("[game]\ncam3d_mouse=0.5\ncam3d_stick=360\ncam3d_invert_y=1\n"), gta_menu_start_gta2();

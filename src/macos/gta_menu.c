@@ -174,9 +174,11 @@ static const char *const k_sky_weather[4] = { "sunny", "cloudy", "rain", "fog" }
 static const char *const k_sky_weather_label[4] = { "Sunny", "Cloudy", "Rain", "Fog" };
 static hle_menu_item_t g_sky3dm[2], g_skytimem[4], g_skyhourm[24], g_skyweatherm[4];
 /* GTA2 in 3D: GTA III's controls (gta2_controls3d_host.c), at once: its camera turned by the mouse and the right stick,
- * and on foot the screen's direction walked; or GTA2's own (0, the default). The camera's settings: degrees a game pixel
- * of the mouse, degrees a second of the right stick at full tilt, and the mouse's and stick's up and down inverted. */
-static int g_controls3d, g_cam3d_invert_y;
+ * and on foot the screen's direction walked (1, the default: with GTA2's own the arrows turn the ped where it stands,
+ * and the camera behind turns with it, so the 3D view seems to spin); or GTA2's own (0). The camera's settings: degrees
+ * a game pixel of the mouse, degrees a second of the right stick at full tilt, and the mouse's and stick's up and down
+ * inverted. */
+static int g_controls3d = 1, g_cam3d_invert_y;
 static float g_cam3d_mouse = 0.15f, g_cam3d_stick = 180.0f;
 static hle_menu_item_t g_controls3dm[2];
 static char g_skyhour_label[24][8];
@@ -763,8 +765,8 @@ void gta_menu_start(void) {
             if (!strcasecmp(v, "gta2")) g_controls3d = 0;
             else if (!strcasecmp(v, "gta3")) g_controls3d = 1;
             else {
-                fprintf(stderr, "[3d] controls: controls3d=%s is not gta3 or gta2; using gta2\n", v);
-                g_controls3d = 0;
+                fprintf(stderr, "[3d] controls: controls3d=%s is not gta3 or gta2; using gta3\n", v);
+                g_controls3d = 1;
             }
         }
         if (g_gta2 && ini_get("game", "cam3d_mouse", v, sizeof v)) {
