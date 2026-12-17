@@ -24,7 +24,7 @@
 #include "gta_mixer.h"
 #include "../remaster/remaster.h"      /* g_rm */
 
-enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_PEDS3D = 967, ID_PROPS3D = 930, ID_MARKS3D = 932, ID_RADAR = 934, ID_WATER3D = 936, ID_SKY3D = 610, ID_SKY3D_TIME = 612, ID_SKY3D_WEATHER = 616, ID_SKY3D_HOUR = 620, ID_CONTROLS3D = 938, ID_DIST3D = 650, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
+enum { ID_SCALE = 100, ID_FULL = 200, ID_RES = 300, ID_VIEW = 400, ID_SOUND = 500, ID_WIDE = 600, ID_FPS = 700, ID_PIC = 800, ID_AA = 900, ID_HUDF = 940, ID_HUDT = 945, ID_SCL = 950, ID_GVIEW = 960, ID_3D = 975, ID_CARS3D = 977, ID_FX3D = 965, ID_PEDS3D = 967, ID_PROPS3D = 930, ID_MARKS3D = 932, ID_RADAR = 934, ID_WATER3D = 936, ID_SKY3D = 610, ID_SKY3D_TIME = 612, ID_SKY3D_WEATHER = 616, ID_SKY3D_HOUR = 620, ID_CONTROLS3D = 938, ID_DIST3D = 650, ID_WALK2D = 942, ID_GPU = 970, ID_FILT = 980, ID_BLOOM = 985, ID_HUD = 990, ID_GAMMA = 995, ID_SCALE_BASE = 1000 };
 
 static const char *const k_scale[] = { "sharp", "smooth", "crt", "nearest", "integer" };
 static const char *const k_scale_label[] = { "Sharp (default)", "Smooth", "CRT", "Nearest", "Whole pixels" };
@@ -187,6 +187,11 @@ static int g_dist3d = 1;
 static const char *const k_dist3d[3] = { "near", "far", "farther" };
 static const char *const k_dist3d_label[3] = { "Near (as before)", "Far", "Farther" };
 static hle_menu_item_t g_dist3dm[3];
+/* GTA2's 2D view (the 3D view not drawn), on foot: the arrows, the dpad and the left stick walk the screen's direction,
+ * through the 3D controls' translator with the 2D view's fixed yaw (1, the default; gta2_controls3d.h's c3_walk_view);
+ * or GTA2's own, up forward and the sides turning the ped where it stands (0). In a car GTA2's own either way. */
+static int g_walk2d = 1;
+static hle_menu_item_t g_walk2dm[2];
 static char g_skyhour_label[24][8];
 static char g_gview_label[4][32];
 int gta_menu_gta2_view(void) { return g_gta2 ? g_gview : 100; }
@@ -253,6 +258,7 @@ void gta_menu_gta2_toggle_controls3d(void) {  /* the "3D controls" item flipped 
     g_controls3d = !g_controls3d;
     save_all();
 }
+int gta_menu_gta2_walk2d(void) { return g_gta2 && g_walk2d; }
 void gta_menu_gta2_cam3d(float *mouse_deg, float *stick_deg_s, int *invert_y) {
     *mouse_deg = g_cam3d_mouse, *stick_deg_s = g_cam3d_stick, *invert_y = g_cam3d_invert_y;
 }
@@ -388,6 +394,7 @@ static void save_all(void) {
     if (g_gta2) {
         ini_set("game", "dist3d", k_dist3d[g_dist3d]);
         ini_set("game", "controls3d", g_controls3d ? "gta3" : "gta2");
+        ini_set("game", "walk2d", g_walk2d ? "screen" : "original");
         snprintf(v, sizeof v, "%g", (double)g_cam3d_mouse);
         ini_set("game", "cam3d_mouse", v);
         snprintf(v, sizeof v, "%g", (double)g_cam3d_stick);
@@ -447,6 +454,7 @@ static void menu_chosen(int id) {
     else if (id >= ID_SKY3D_HOUR && id < ID_SKY3D_HOUR + 24) g_sky3d_hour = id - ID_SKY3D_HOUR;
     else if (id == ID_CONTROLS3D || id == ID_CONTROLS3D + 1) g_controls3d = id - ID_CONTROLS3D == 0;
     else if (id >= ID_DIST3D && id < ID_DIST3D + 3) g_dist3d = id - ID_DIST3D;
+    else if (id == ID_WALK2D || id == ID_WALK2D + 1) g_walk2d = id - ID_WALK2D == 0;
     else if (id >= ID_GVIEW && id < ID_GVIEW + 4) g_gview = k_gview[id - ID_GVIEW];
     else if (id >= ID_FPS && id < ID_FPS + 3) g_fps = k_fps[id - ID_FPS];
     else if (id >= ID_PIC && id < ID_PIC + 3) g_pic = id - ID_PIC;
@@ -613,6 +621,10 @@ static void menu_open(void) {
         g_main[n].label = "3D distance"; g_main[n].hint = "with the 3D view";   /* how far the 3D view sees before its fog */
         g_main[n].sub = g_dist3dm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
 #endif
+        g_walk2dm[0].label = "Screen direction", g_walk2dm[0].id = ID_WALK2D, g_walk2dm[0].checked = g_walk2d;
+        g_walk2dm[1].label = "GTA 2 (original)", g_walk2dm[1].id = ID_WALK2D + 1, g_walk2dm[1].checked = !g_walk2d;
+        g_main[n].label = "2D walking"; g_main[n].hint = "without the 3D view";   /* on foot; a car drives as GTA2's */
+        g_main[n].sub = g_walk2dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
         for (int k = 0; k < 4; k++) {   /* more of the city around the player; like Widescreen, more counts as on screen */
             snprintf(g_gview_label[k], sizeof g_gview_label[k], k ? "%d%%" : "%d%% (original)", k_gview[k]);
             g_gviewm[k].label = g_gview_label[k], g_gviewm[k].id = ID_GVIEW + k, g_gviewm[k].checked = g_gview == k_gview[k];
@@ -788,6 +800,14 @@ void gta_menu_start(void) {
             else {
                 fprintf(stderr, "[3d] controls: controls3d=%s is not gta3 or gta2; using gta3\n", v);
                 g_controls3d = 1;
+            }
+        }
+        if (g_gta2 && ini_get("game", "walk2d", v, sizeof v)) {
+            if (!strcasecmp(v, "original")) g_walk2d = 0;
+            else if (!strcasecmp(v, "screen")) g_walk2d = 1;
+            else {
+                fprintf(stderr, "[controls] walk2d=%s is not screen or original; using screen\n", v);
+                g_walk2d = 1;
             }
         }
         if (g_gta2 && ini_get("game", "cam3d_mouse", v, sizeof v)) {

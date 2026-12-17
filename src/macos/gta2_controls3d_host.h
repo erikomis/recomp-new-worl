@@ -12,7 +12,10 @@
  * foot, the arrows, the free W A S D, the left stick, the dpad and the tick
  * script's mc-* ask for a direction on the screen, which the translator
  * (gta2_controls3d.h) walks with GTA2's own up, left and right keys. With
- * "GTA 2" every hook tests the flag and returns.
+ * "GTA 2" every hook tests the flag and returns. Without the 3D view drawn,
+ * F10's "2D walking" at "Screen direction" (the default) has the translator
+ * walk the 2D view's screen directions the same way, by its fixed yaw
+ * (c3_walk_view); the camera's keys, mouse and stick stay the 3D view's.
  *
  * Stage 0 (a recon): with GTA2_3D_CTRL_LOG set, the game's own 12 key
  * bindings are logged once per game. Guest memory is only read.

@@ -48,6 +48,7 @@ int gta_menu_gta2_controls3d(void);
 void gta_menu_gta2_set_controls3d(int on), gta_menu_gta2_toggle_controls3d(void);
 void gta_menu_gta2_cam3d(float *mouse_deg, float *stick_deg_s, int *invert_y);
 int gta_menu_gta2_dist3d(void);
+int gta_menu_gta2_walk2d(void);
 
 static const hle_menu_item_t *item(const char *label) {
     for (int i = 0; i < g_n; i++) if (!strcmp(g_items[i].label, label)) return &g_items[i];
@@ -196,11 +197,13 @@ int main(void) {
     CHECK(!item("3D controls"));
     CHECK(gta_menu_gta2_controls3d() == 0);            /* not GTA2: no GTA III controls */
     CHECK(!item("3D distance") && gta_menu_gta2_dist3d() == 0);   /* not GTA2: no 3D distance */
+    CHECK(!item("2D walking"));
+    CHECK(gta_menu_gta2_walk2d() == 0);                /* not GTA2: GTA1's and London's own walking */
     CHECK(g_n == 16);                                  /* GTA1's items */
     {   char gta1[4096];                               /* GTA1's saved ini has none of GTA2's controls (C12) */
         g_chosen(0);
         ini_now(gta1, sizeof gta1);
-        CHECK(gta1[0] && !strstr(gta1, "controls3d") && !strstr(gta1, "cam3d_")); }
+        CHECK(gta1[0] && !strstr(gta1, "controls3d") && !strstr(gta1, "cam3d_") && !strstr(gta1, "walk2d")); }
     gta_menu_start_gta2();
     snprintf(g_ini, sizeof g_ini, "%s/gta2-macos.ini", d);
     remove(g_ini);
@@ -428,8 +431,36 @@ int main(void) {
         ini_is("[game]\ncam3d_mouse=0.2x\ncam3d_stick=nan\n"), gta_menu_start_gta2();
         gta_menu_gta2_cam3d(&m, &st, &inv);
         CHECK(fabsf(m - 0.15f) < 1e-6f && st == 180.0f); }        /* not a number: the defaults */
+
+    /* GTA2's 2D walking: "2D walking" Screen direction / GTA 2 (original), after "3D distance" (after "3D controls" where that is hidden), the screen's
+     * direction by default with no walk2d in the ini (ids 942 and 943); saved as [game] walk2d=screen or original and
+     * read back; a bad value is the screen's direction, said */
+    remove(g_ini);
+    gta_menu_start_gta2(), gta_menu_open();
+    CHECK(gta_menu_gta2_walk2d() == 1);                /* no walk2d in the ini: the screen's direction, the default */
+    CHECK(item("2D walking") && item("2D walking")->nsub == 2 && ticked("2D walking") == 0);
+    CHECK(item("2D walking") && !strcmp(item("2D walking")->sub[0].label, "Screen direction")
+          && !strcmp(item("2D walking")->sub[1].label, "GTA 2 (original)") && item("2D walking")->hint
+          && !strcmp(item("2D walking")->hint, "without the 3D view"));
+    CHECK(item("3D distance") && item("2D walking") == item("3D distance") + 1);   /* after "3D distance" (Mac) */
+    CHECK(item("2D walking") && item("2D walking")->sub[0].id == 942 && item("2D walking")->sub[1].id == 943);
+    choose("2D walking", 1);
+    CHECK(gta_menu_gta2_walk2d() == 0 && ticked("2D walking") == 1
+          && strstr(ini_now(saved, sizeof saved), "walk2d=original\n") != NULL);
+    gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_walk2d() == 0);                /* walk2d=original read back */
+    choose("2D walking", 0);
+    CHECK(gta_menu_gta2_walk2d() == 1 && ticked("2D walking") == 0
+          && strstr(ini_now(saved, sizeof saved), "walk2d=screen\n") != NULL);
+    ini_is("[game]\nwalk2d=original\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_walk2d() == 0);
+    ini_is("[game]\nwalk2d=screen\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_walk2d() == 1);
+    ini_is("[game]\nwalk2d=original\n"), gta_menu_start_gta2();
+    ini_is("[game]\nwalk2d=sideways\n"), gta_menu_start_gta2();
+    CHECK(gta_menu_gta2_walk2d() == 1);                /* not screen or original: the screen's direction, said */
     gta_menu_open();
-    CHECK(g_n == 24 && g_n <= 28);                     /* GTA2's items, within g_main's room */
+    CHECK(g_n == 25 && g_n <= 28);                     /* GTA2's items, within g_main's room */
     remove(g_ini);
 
     /* GTA2 in 3D's distance: "3D distance" Near (as before) / Far / Farther right after "3D controls", ids 650..652;
@@ -463,6 +494,6 @@ int main(void) {
     remove(g_ini);
     rmdir(d);
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
-    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water, 3D markers, Radar, 3D sky, 3D controls and 3D distance chosen, saved and read back\n");
+    printf("gta_menu: Bloom, HUD size, HUD filter, HUD text, Gamma, GTA2 3D view, 3D water, 3D markers, Radar, 3D sky, 3D controls, 3D distance and 2D walking chosen, saved and read back\n");
     return 0;
 }

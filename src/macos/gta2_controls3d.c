@@ -198,3 +198,15 @@ int c3_cam_still(c3_still_t *s, int moving, uint32_t now_ms) {
     if (moving || !s->seen) { s->since = now_ms; s->seen = 1; }
     return !moving && now_ms - s->since > C3_STILL_MS;   /* unsigned: across the clock's wrap */
 }
+
+int c3_walk_view(int drawn, int controls3d, int cam_ok, float cam_yaw, int walk2d, float *yaw, const char **why) {
+    if (drawn) {
+        if (!controls3d) { *why = "the 3D controls are GTA 2's"; return 0; }
+        if (!cam_ok) { *why = "no GTA III camera on the ped on foot"; return 0; }
+        *yaw = cam_yaw;
+        return 1;
+    }
+    if (!walk2d) { *why = "2D walking is GTA 2's"; return 0; }
+    *yaw = C3_YAW_2D;
+    return 1;
+}

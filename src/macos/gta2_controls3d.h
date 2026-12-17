@@ -115,5 +115,15 @@ typedef struct { uint32_t since; int seen; } c3_still_t;   /* since: the host's 
  * it waiting (standing). */
 int      c3_cam_still(c3_still_t *s, int moving, uint32_t now_ms);
 int      c3_step(int run);                         /* the turn step after `run` ticks held: 20, 40, then 48; 0 for run 0 */
+/* GTA2's own top-down view (the 2D view) never turns: the screen's up is north (-y) and its right east (+x), so its
+ * yaw is 0 in gta2_view3d_cam.h's headings. Measured in the game (the church garden, the original controls): the ped
+ * walking 2.1 blocks south (+y) and 0.3 east (+x) scrolled the city 320 pixels up the 1080-line screen and a little
+ * left (docs/macos.md, "2D walking"). */
+#define C3_YAW_2D 0.0f
+/* The option that walks the ped on foot, and the camera's yaw it walks by. With the 3D view drawn (`drawn`), "3D
+ * controls" governs: `controls3d` GTA III, and GTA III's camera on the ped (`cam_ok`, its yaw `cam_yaw`). Without
+ * it, "2D walking": `walk2d` the screen's direction, by C3_YAW_2D. 1 and *yaw: the translator may walk the ped;
+ * 0 and *why: the game's own controls. */
+int      c3_walk_view(int drawn, int controls3d, int cam_ok, float cam_yaw, int walk2d, float *yaw, const char **why);
 
 #endif

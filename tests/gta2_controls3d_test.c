@@ -670,6 +670,72 @@ static void test_hold_directions(void) {
     }
 }
 
+/* GTA2's 2D view with "2D walking" at the screen's direction: the translator walks by the 2D view's fixed yaw
+ * (c3_walk_view, C3_YAW_2D), with no camera at all. Each of the 8 directions held for 10 s on the arrows walks a
+ * straight line the way it points on the screen (up north, right east, the diagonals between) to within the
+ * translator's settle, turning once at the start and never spinning. With the option at GTA 2 (original) the translator lets the arrows through: left held
+ * turns the ped where it stands, as GTA2 always has; and with the 3D view drawn "3D controls" governs instead. */
+static void hold_2d(int walk2d, unsigned dir, double *ang_off, double *path, double *net, int *turned, int *up) {
+    c3_t c = { 0 };
+    game_t g;
+    g_init(&g, 720, 1);
+    g.x = g.y = 100;
+    float yaw = NAN;
+    const char *why = NULL;
+    int may = c3_walk_view(0, 1, 0, 0, walk2d, &yaw, &why);
+    for (int t = 0; t < 30; t++) tick(&c, &g, may, yaw);   /* a second standing */
+    for (unsigned b = C3_UP; b <= C3_RIGHT; b <<= 1)
+        if (dir & b) hand(&c, &g, b, b, 1);                 /* the arrows themselves: a direction and GTA2's control */
+    double x0 = g.x, y0 = g.y;
+    int last = g.a;
+    *path = 0, *turned = 0, *up = 0;
+    for (int t = 0; t < 300; t++) {
+        double px = g.x, py = g.y;
+        tick(&c, &g, may, yaw);
+        *up += (g.keys & C3_UP) != 0;
+        *path += hypot(g.x - px, g.y - py);
+        *turned += wrap(g.a - last);
+        last = g.a;
+    }
+    double dx = g.x - x0, dy = g.y - y0;
+    *net = hypot(dx, dy);
+    int sx = !!(dir & C3_RIGHT) - !!(dir & C3_LEFT), sy = !!(dir & C3_UP) - !!(dir & C3_DOWN);
+    double want = C3_YAW_2D + atan2(sx, sy), got = atan2(dx, -dy);   /* headings: 0 north (-y), clockwise */
+    *ang_off = fabs(remainder(got - want, 2 * 3.14159265358979)) * 180 / 3.14159265358979;
+}
+
+static void test_walk_2d(void) {
+    static const struct { unsigned dir; const char *name; } k[] = {
+        { C3_UP, "up" }, { C3_DOWN, "down" }, { C3_LEFT, "left" }, { C3_RIGHT, "right" },
+        { C3_UP | C3_LEFT, "up-left" }, { C3_UP | C3_RIGHT, "up-right" },
+        { C3_DOWN | C3_LEFT, "down-left" }, { C3_DOWN | C3_RIGHT, "down-right" },
+    };
+    float yaw = NAN;
+    const char *why = NULL;
+    CHECK(c3_walk_view(0, 0, 0, 0, 1, &yaw, &why) == 1 && yaw == C3_YAW_2D, "2D, screen: the 2D view's yaw");
+    CHECK(c3_walk_view(0, 1, 1, 1.0f, 0, &yaw, &why) == 0 && why, "2D, original: GTA2's own, whatever the 3D option");
+    CHECK(c3_walk_view(1, 1, 1, 1.25f, 0, &yaw, &why) == 1 && yaw == 1.25f, "3D drawn, GTA III: the camera's yaw");
+    CHECK(c3_walk_view(1, 0, 1, 1.25f, 1, &yaw, &why) == 0 && why, "3D drawn, GTA 2: GTA2's own, whatever the 2D option");
+    CHECK(c3_walk_view(1, 1, 0, 0, 1, &yaw, &why) == 0 && why, "3D drawn, no camera on the ped: GTA2's own");
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        double off, path, net;
+        int turned, up;
+        hold_2d(1, k[i].dir, &off, &path, &net, &turned, &up);
+        printf("2D held %-10s 10 s: path %.2f, net %.2f, %.1f deg off the screen's direction, UP %d/300, turned %d deg\n",
+               k[i].name, path, net, off, up, turned / 4);
+        CHECK(up >= 270 && path >= 0.9 * 300 / 16.0, "%s: walked %.2f blocks, UP %d of 300 ticks", k[i].name, path, up);
+        CHECK(net >= 0.95 * path && abs(turned) <= 720 + 2 * C3_STEP3, "%s: curved or spun, net %.2f of %.2f, turned %d",
+              k[i].name, net, path, turned);
+        /* the translator lets the turn key go within C3_SETTLE (6 degrees), as in the 3D view; the first turn's arc adds a little */
+        CHECK(off <= C3_SETTLE / 4.0 + 1.0, "%s: walked %.1f degrees off the screen's direction", k[i].name, off);
+    }
+    {   double off, path, net;   /* the original: left turns on the spot */
+        int turned, up;
+        hold_2d(0, C3_LEFT, &off, &path, &net, &turned, &up);
+        printf("2D original, left held 10 s: path %.2f, UP %d/300, turned %d deg\n", path, up, turned / 4);
+        CHECK(up == 0 && path == 0 && turned >= 300 * C3_STEP3 - 2 * C3_STEP3, "original left: path %.2f, turned %d", path, turned); }
+}
+
 /* The camera keys the host took, after F10's menu closed or focus came back (Task 5, I1): a key let go while the hook
  * could not see it is let go, none is added but Caps Lock, which follows its lock: kept or added while locked when the
  * host may take it and the game has no down of it, and let go when unlocked. */
@@ -740,7 +806,7 @@ static void test_error(void) {
 int main(void) {
     test_step(); test_intent(); test_reach_every_heading(); test_half_turn_one_side(); test_walk_rule();
     test_intent_zero_releases(); test_release_on_every_change(); test_hand_keys_back(); test_no_double_key();
-    test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_wrap_band(); test_acting_shape(); test_tether_circle(); test_hold_directions(); test_cam_resync();
+    test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_wrap_band(); test_acting_shape(); test_tether_circle(); test_hold_directions(); test_walk_2d(); test_cam_resync();
     test_cam_still(); test_error();
     if (fails) { printf("gta2_controls3d: %d failures\n", fails); return 1; }
     printf("gta2_controls3d: all passed\n");

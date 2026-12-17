@@ -962,6 +962,20 @@ car does not fire its special until it is let go. F10 (fn+F10, Cmd+M): scaling, 
 resolution (taken as the game starts) and sound, remembered in
 `gta2-macos.ini` beside the program.
 
+2D walking (GTA2 only): F10's "2D walking", `[game] walk2d=screen|original`.
+With "Screen direction" (the default) the 2D view walks the ped on foot the
+way the arrows, W A S D (when GTA2's controls leave them free), the dpad and
+the left stick point on the screen: left walks screen-left, the diagonals
+walk the diagonals, as the 3D view with GTA III's controls. It is the 3D
+controls' translator (`gta2_controls3d.c`) with the 2D view's yaw fixed at
+`C3_YAW_2D`: GTA2's top-down view never turns, screen up is north (-y) and
+screen right east (+x), measured in the game (the ped walking south scrolls
+the city up the screen). "GTA 2 (original)" keeps GTA2's own: up forward,
+down back, left and right turn the ped where it stands. In a car, and in
+anything but on foot, GTA2's own controls either way. With the 3D view
+drawn, "3D controls" governs and this option does nothing; it acts only
+while the 3D view is not drawn. A bad value is the screen's direction, said.
+
 Bring-up levers, both hosts: `GTA_KEYS="15:enter,19:enter,40:up*3"` plays a
 key script (seconds from launch, `*S` holds a key S seconds; `--autotap S`
 is one Enter), `GTA_SHOTS=DIR` writes each sampled frame as a PPM,

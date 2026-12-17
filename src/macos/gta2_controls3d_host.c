@@ -71,6 +71,7 @@
 #define CAM_KEYS        (1u << C3K_Q | 1u << C3K_E | 1u << C3K_R | 1u << C3K_C | 1u << C3K_HOME | 1u << C3K_CAPS)
 
 int  gta_menu_gta2_controls3d(void);                                          /* gta_menu.c */
+int  gta_menu_gta2_walk2d(void);
 void gta_menu_gta2_cam3d(float *mouse_deg, float *stick_deg_s, int *invert_y);
 extern void (*gta_pad_cam_hook)(int16_t rx, int16_t ry, unsigned buttons);   /* gta_pad.c */
 
@@ -78,6 +79,7 @@ static int g_log = -1;                   /* GTA2_3D_CTRL_LOG, read at the first 
 static uint32_t g_last = ~0u;            /* the last tick seen */
 static int g_audit;                      /* GTA2_SCRIPTED_INPUT_ONLY: the script's input alone, focus or not */
 static int g_want_seen = -1;             /* the option as last logged */
+static int g_walk_seen = -1;             /* move_wanted() as last logged */
 
 /* GTA2's bindings, read at the first tick of each game the option is on in. */
 static int g_bind_read, g_bind_ok;
@@ -134,6 +136,9 @@ static unsigned g_arrows, g_wasd;        /* the directions the hand's arrows and
 static unsigned g_wasd_taken, g_wasd_passed;   /* C3K_W..C3K_D: the downs the key hook took, and passed */
 
 int gta2_controls3d_wanted(void) { return gta_menu_gta2_controls3d(); }
+/* The translator holds the movement keys: with the 3D view drawn while "3D controls" is GTA III, without it while
+ * "2D walking" is the screen's direction (c3_walk_view). */
+static int move_wanted(void) { return gta2_view3d_drawn() ? gta2_controls3d_wanted() : gta_menu_gta2_walk2d(); }
 static int active(void) { return gta2_controls3d_wanted() && gta2_view3d_drawn(); }   /* mode C */
 
 static void rel_send(void) { if (g_rel_saved) g_rel_saved(g_rel_game || g_rel_host); }
@@ -211,7 +216,7 @@ static void move_resync(void) {
 }
 /* The option went off: c3's keys handed back before anyone else sends one (C8). */
 static void move_off(void) {
-    if (!g_on || gta2_controls3d_wanted()) return;
+    if (!g_on || move_wanted()) return;
     /* What the game has down, and the hand's arrows: SDL's now, so one let go in
      * F10's menu goes up. With the menu open, the key hook's own record
      * instead: the menu eats downs and ups alike, and an arrow pressed there
@@ -223,7 +228,7 @@ static void move_off(void) {
     int n = c3_off(&g_c3, out);
     send_keys(out, n);
     g_on = 0;
-    if (g_act_seen > 0) log_act(0, g_last, "the option is GTA 2");
+    if (g_act_seen > 0) log_act(0, g_last, gta2_view3d_drawn() ? "the 3D controls are GTA 2's" : "2D walking is GTA 2's");
 }
 /* The option is on and F10's menu closed: c3 takes the keys' state from the
  * keyboard and the game (after gta_pad's first hooked pump sent its ups). */
@@ -283,8 +288,13 @@ static const char *may_act(uint16_t *a, int *have_a, float *yaw) {
     *yaw = NAN, *have_a = 0;
     uint32_t game = 0, player = 0, mode = 0, ped = 0, car = 0, phys = 0;
     uint8_t prompt = 0;
-    if (!gta2_controls3d_wanted()) return "the option is GTA 2";
-    if (!gta2_view3d_cam_yaw(yaw)) { *yaw = NAN; return "no GTA III camera on the ped on foot"; }
+    float cam = 0;
+    const char *why = NULL;
+    int cam_ok = gta2_view3d_cam_yaw(&cam);
+    if (!c3_walk_view(gta2_view3d_drawn(), gta2_controls3d_wanted(), cam_ok, cam, gta_menu_gta2_walk2d(), yaw, &why)) {
+        *yaw = NAN;
+        return why;
+    }
     if (!gta2_replay_read_at(GAME_VA, 0, &game, 4) || !gta2_replay_read_at(game, PLAYER_OFF, &player, 4)
         || !gta2_replay_read_at(player, MODE_OFF, &mode, 4))
         return "the player is unreadable";
@@ -313,10 +323,11 @@ static void move_tick(uint32_t tick) {
     if (g_log) {                                  /* the state the decision starts from; "-" for what is not known */
         float ang = 0;
         char si[16] = "-", sy[16] = "-", sa[16] = "-", sr[16] = "-", se[16] = "-";
-        if (c3_intent(&g_c3, &ang)) snprintf(si, sizeof si, "%.3f", (double)ang);
+        int intent = c3_intent(&g_c3, &ang);
+        if (intent) snprintf(si, sizeof si, "%.3f", (double)ang);
         if (!isnan(yaw)) snprintf(sy, sizeof sy, "%.4f", (double)yaw);
         if (have_a) snprintf(sa, sizeof sa, "%u", (unsigned)a);
-        if (act && si[0] != '-') {                /* c3_tick's own error, before its wrap band */
+        if (act && intent) {                      /* c3_tick's own error, before its wrap band (a left intent is negative) */
             int req, e = c3_error(&g_c3, a, yaw, ang, &req);
             snprintf(sr, sizeof sr, "%d", req), snprintf(se, sizeof se, "%d", e);
         }
@@ -332,13 +343,13 @@ static void move_tick(uint32_t tick) {
 void gta2_controls3d_tick(uint32_t tick) {
     if (g_log < 0) g_log = getenv("GTA2_3D_CTRL_LOG") != NULL;
     move_off();
-    if (!g_log && !gta2_controls3d_wanted()) return;
+    if (!g_log && !move_wanted() && !gta2_controls3d_wanted()) return;
     if (tick == g_last) return;
     int new_game = g_last == ~0u || tick < g_last;   /* the counter restarted */
     g_last = tick;
     if (new_game) g_bind_read = 0;
     if (g_log && new_game) log_bindings();
-    if (gta2_controls3d_wanted() && !g_bind_read) read_bindings();
+    if ((move_wanted() || gta2_controls3d_wanted()) && !g_bind_read) read_bindings();
     g_tick_ms = hle_ticks_ms();
     if (g_on) move_tick(tick);
 }
@@ -471,7 +482,7 @@ static void pad_cam(int16_t rx, int16_t ry, unsigned buttons) {
  * (move_on) starts c3 from what the game then has down (C8). */
 static int pad_move(int16_t lx, int16_t ly, unsigned dpad) {
     move_off();
-    if (!g_keys_ok || !gta2_controls3d_wanted()) return 0;   /* no keys to send: gta_pad keeps its own */
+    if (!g_keys_ok || !move_wanted()) return 0;   /* no keys to send: gta_pad keeps its own */
     if (g_on) {
         c3_key_t out[8];
         int n = c3_pad(&g_c3, lx, ly, dpad, out);
@@ -597,7 +608,7 @@ static void move_guard(void) {
 }
 
 void gta2_controls3d_frame(void) {
-    int want = gta2_controls3d_wanted();
+    int want = gta2_controls3d_wanted(), walk = move_wanted();
     move_off();
     if (want != g_want_seen) {
         g_want_seen = want;
@@ -605,12 +616,18 @@ void gta2_controls3d_frame(void) {
         if (want) g_bind_read = 0;               /* read again at the next tick: the controls may have changed while off */
         g_menu_was = 1, g_focus_was = 0;          /* turned on: the keys read at the first pump the menu is closed */
     }
-    if (want && !g_audit) {
+    if (walk != g_walk_seen) {                    /* the 3D view shown or hidden, or either option changed */
+        fprintf(stderr, "[controls] on foot: %s (%s view)\n", walk ? "the screen's direction" : "GTA 2's",
+                gta2_view3d_drawn() ? "3D" : "2D");
+        g_walk_seen = walk;
+        if (walk) g_bind_read = 0, g_menu_was = 1, g_focus_was = 0;
+    }
+    if ((want || walk) && !g_audit) {
         int menu = hle_screen_menu_open(), focus = focused();
         if (!menu && (g_menu_was || (focus && !g_focus_was))) keys_resync();
         g_menu_was = menu, g_focus_was = focus;
     }
-    if (want && g_keys_ok && !g_on && (g_audit || !hle_screen_menu_open())) move_on();
+    if (walk && g_keys_ok && !g_on && (g_audit || !hle_screen_menu_open())) move_on();
     move_guard();
     int live = want && gta2_view3d_drawn() && !hle_screen_menu_open() && !paused();
     if (live != g_rel_host) g_rel_host = live, rel_send();
