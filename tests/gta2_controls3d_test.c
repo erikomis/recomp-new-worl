@@ -619,6 +619,57 @@ static void test_tether_circle(void) {
     CHECK(worst <= 0.15f, "the camera's distance off by %.3f", worst);
 }
 
+/* Every direction held for 10 s on foot, through the translator and GTA III's camera together, as the arrows, the
+ * dpad or a stick pushed straight would ask: up and down walk a straight line (down after its half turn), the sides and the diagonals walk the
+ * tether's wide circle round the camera (test_tether_circle), and none of them stands and spins. A yaw fed back from
+ * the ped's own heading (the spin the tether fixed) turns ~3600 degrees on the spot here, at a radius of 0.3 block. */
+static void test_hold_directions(void) {
+    static const struct { unsigned dir; const char *name; int straight; } k[] = {
+        { C3_UP, "up", 1 }, { C3_DOWN, "down", 1 }, { C3_LEFT, "left", 0 }, { C3_RIGHT, "right", 0 },
+        { C3_UP | C3_LEFT, "up-left", 0 }, { C3_UP | C3_RIGHT, "up-right", 0 },
+        { C3_DOWN | C3_LEFT, "down-left", 0 }, { C3_DOWN | C3_RIGHT, "down-right", 0 },
+    };
+    const float D = 2.0f;   /* CAM3_FOOT[1] */
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        c3_t c = { 0 };
+        game_t g;
+        g_init(&g, 720, 1);
+        g.x = g.y = 100;
+        v3d_cam_t cam;
+        memset(&cam, 0, sizeof cam);
+        v3d_cam_in_t in;
+        memset(&in, 0, sizeof in);
+        in.dist = 1;
+        v3d_target_t tg = { (float)g.x, (float)g.y, 2, v3d_heading_of_ang16((uint16_t)g.a), 0, 0 };
+        v3d_cam_update_gta3(&cam, &tg, &in, 1.0 / 30, NULL, NULL);
+        for (int t = 0; t < 30; t++) {   /* a second standing: the camera settles behind */
+            tick(&c, &g, 1, cam.yaw);
+            v3d_cam_update_gta3(&cam, &tg, &in, 1.0 / 30, NULL, NULL);
+        }
+        hand(&c, &g, k[i].dir, 0, 1);
+        double x0 = g.x, y0 = g.y, path = 0;
+        int turned = 0, last = g.a, up = 0;
+        for (int t = 0; t < 300; t++) {
+            double px = g.x, py = g.y;
+            tick(&c, &g, 1, cam.yaw);
+            up += (g.keys & C3_UP) != 0;
+            tg.x = (float)g.x; tg.y = (float)g.y; tg.heading = v3d_heading_of_ang16((uint16_t)g.a);
+            v3d_cam_update_gta3(&cam, &tg, &in, 1.0 / 30, NULL, NULL);
+            path += hypot(g.x - px, g.y - py);
+            turned += wrap(g.a - last);
+            last = g.a;
+        }
+        double net = hypot(g.x - x0, g.y - y0), radius = turned ? path / (abs(turned) * UNIT) : 1e9;
+        printf("held %-10s 10 s: path %.2f, net %.2f, UP %d/300, turned %d deg, radius %.2f\n",
+               k[i].name, path, net, up, turned / 4, radius);
+        CHECK(up >= 270 && path >= 0.9 * 300 / 16.0, "%s: walked %.2f blocks, UP %d of 300 ticks", k[i].name, path, up);
+        if (k[i].straight)
+            CHECK(net >= 0.95 * path && abs(turned) <= 720 + 2 * C3_STEP3, "%s: curved, net %.2f of %.2f, turned %d", k[i].name, net, path, turned);
+        else
+            CHECK(radius >= 0.8 * D, "%s: a circle of %.2f blocks, the rope %.2f", k[i].name, radius, D);
+    }
+}
+
 /* The camera keys the host took, after F10's menu closed or focus came back (Task 5, I1): a key let go while the hook
  * could not see it is let go, none is added but Caps Lock, which follows its lock: kept or added while locked when the
  * host may take it and the game has no down of it, and let go when unlocked. */
@@ -689,7 +740,7 @@ static void test_error(void) {
 int main(void) {
     test_step(); test_intent(); test_reach_every_heading(); test_half_turn_one_side(); test_walk_rule();
     test_intent_zero_releases(); test_release_on_every_change(); test_hand_keys_back(); test_no_double_key();
-    test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_wrap_band(); test_acting_shape(); test_tether_circle(); test_cam_resync();
+    test_pad_today_rule(); test_bindings(); test_resync_releases(); test_wrap_and_reverse(); test_wrap_band(); test_acting_shape(); test_tether_circle(); test_hold_directions(); test_cam_resync();
     test_cam_still(); test_error();
     if (fails) { printf("gta2_controls3d: %d failures\n", fails); return 1; }
     printf("gta2_controls3d: all passed\n");
