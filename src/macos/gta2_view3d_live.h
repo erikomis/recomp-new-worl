@@ -81,6 +81,22 @@ typedef struct { uint32_t va, seen; float x, y; double t0; } v3d_appear_slot_t;
 typedef struct { v3d_appear_slot_t s[V3D_APPEAR_N]; uint32_t frame; } v3d_appear_t;
 void  v3d_appear_frame(v3d_appear_t *a);
 float v3d_appear_alpha(v3d_appear_t *a, uint32_t va, float x, float y, float out, double t, float edge_in, float jump, float fade_s);
+/* One car's or ped's live fade, as both 3D views draw it (gta2_view3d.m and src/android/gta2_view3d_vk.c): the smaller
+ * of v3d_live_alpha with the kind's ring and v3d_appear_alpha, at x, y (blocks), for the sprite at guest address va,
+ * against the game's own view rectangle (v3d_rect_game, not widened), at the game time t (s). The rings, from the
+ * measurement in gta2_view3d.m (fade_sprites): a ped whole up to 0.5 block inside the view's edge and gone 1 block
+ * past it; a car whole up to 5 blocks past it and gone at 8. Both fade in over V3D_LIVE_FADE_IN_S when they come
+ * within V3D_LIVE_EDGE_IN of the edge (or outside it); a move of V3D_LIVE_JUMP blocks between two draws is another
+ * sprite in the slot. Any other kind: 1. v3d_appear_frame before each draw's sprites, as for v3d_appear_alpha. */
+enum { V3D_LIVE_OTHER, V3D_LIVE_CAR, V3D_LIVE_PED };
+#define V3D_LIVE_FADE_IN_S 0.5f
+#define V3D_LIVE_EDGE_IN 1.5f
+#define V3D_LIVE_JUMP 3.0f
+float v3d_live_fade(v3d_appear_t *a, int kind, uint32_t va, const float view[4], float x, float y, double t);
+/* The game's own rectangles (blocks, x0, x1, y0, y1), as it left them before the widening: the hold's saved words while
+ * it holds, else the words of the camera at host pointer cam (its first word, as v3d_rect_hold takes it). view or
+ * margin may be NULL. Returns 0 (and writes nothing) with no hold and no cam. */
+int   v3d_rect_game(const v3d_rect_hold_t *h, const uint32_t *cam, float view[4], float margin[4]);
 
 /* ---- how far the view sees ----
  * The city's fog (start, end, blocks) for F10's "3D distance" step: 0 Near, 20 to 40 (the view's first fog); 1 Far,

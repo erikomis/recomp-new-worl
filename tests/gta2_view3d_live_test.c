@@ -158,6 +158,46 @@ static void test_appear(void) {
     CHECK(v3d_appear_alpha(&a, 0, 100, 49, 5, 11.35, 1.5f, 3, 0.5f) == 1, "no address: whole");
 }
 
+/* The one live fade both views draw (gta2_view3d.m, src/android/gta2_view3d_vk.c): the kinds' rings, the fade-in, objects whole */
+static void test_live_fade(void) {
+    static v3d_appear_t a;                            /* zeroed */
+    float r[4] = { 90, 110, 40, 60 };
+    v3d_appear_frame(&a);
+    CHECK(v3d_live_fade(&a, V3D_LIVE_OTHER, 0x10, r, 120, 50, 1.0) == 1, "an object: whole, even far out");
+    CHECK(v3d_live_fade(&a, V3D_LIVE_PED, 0x20, r, 100, 50, 1.0) == 1, "a ped deep inside: whole at once");
+    CHECK(v3d_live_fade(&a, V3D_LIVE_PED, 0x30, r, 110.5f, 50, 1.0) == 0, "a ped made 0.5 past the edge: from 0");
+    CHECK(v3d_live_fade(&a, V3D_LIVE_CAR, 0x40, r, 100, 50, 1.0) == 1, "a car deep inside: whole");
+    CHECK(v3d_live_fade(&a, V3D_LIVE_CAR, 0x50, r, 114.5f, 50, 1.0) == 0, "a car made 4.5 past the edge: fades in, from 0");
+    v3d_appear_frame(&a);
+    CHECK(near_(v3d_live_fade(&a, V3D_LIVE_PED, 0x30, r, 110.0f, 50, 1.25), 0.5f, 1e-6f), "the ped at the edge a quarter second on: half (fade-in)");
+    CHECK(near_(v3d_live_fade(&a, V3D_LIVE_CAR, 0x50, r, 114.5f, 50, 1.25), 0.5f, 1e-6f), "the car a quarter second on: half");
+    v3d_appear_frame(&a);
+    CHECK(v3d_live_fade(&a, V3D_LIVE_CAR, 0x50, r, 115.0f, 50, 2.0) == 1, "a car 5 past the edge, faded in: whole");
+    CHECK(near_(v3d_live_fade(&a, V3D_LIVE_CAR, 0x50, r, 116.5f, 50, 2.0), 0.5f, 1e-6f), "6.5 past: half (ring 8, band 3)");
+    CHECK(v3d_live_fade(&a, V3D_LIVE_CAR, 0x50, r, 118.0f, 50, 2.0) == 0, "8 past: gone");
+    CHECK(near_(v3d_live_fade(&a, V3D_LIVE_PED, 0x30, r, 110.25f, 50, 2.0), 0.5f, 1e-6f), "the ped, faded in, 0.25 past: half (ring 1, band 1.5)");
+    CHECK(v3d_live_fade(&a, V3D_LIVE_PED, 0x30, r, 111.0f, 50, 2.0) == 0, "a ped 1 past: gone");
+}
+
+/* The game's own rectangles: the hold's saved words while it holds (the camera's are widened then), else the camera's */
+static void test_rect_game(void) {
+    uint32_t c[0x30];
+    memset(c, 0, sizeof c);
+    int32_t w[8] = { Q(95), Q(105), Q(46.25), Q(53.75), Q(94), Q(106), Q(45.25), Q(54.75) };
+    for (int i = 0; i < 8; i++) c[v3d_rect_off[i] / 4] = (uint32_t)w[i];
+    v3d_rect_hold_t h;
+    memset(&h, 0, sizeof h);
+    float v[4], m[4];
+    CHECK(v3d_rect_game(&h, NULL, v, m) == 0, "no hold, no camera: nothing");
+    CHECK(v3d_rect_game(&h, c, v, m) == 1 && v[0] == 95 && v[1] == 105 && v[2] == 46.25f && v[3] == 53.75f && m[0] == 94 && m[3] == 54.75f,
+          "not held: the camera's, %g %g %g %g", v[0], v[1], v[2], v[3]);
+    CHECK(v3d_rect_hold(&h, c, 2.0f, 0, Q(255)) == 1, "held");
+    CHECK((int32_t)c[0x78 / 4] == Q(90), "the camera's words widened");
+    CHECK(v3d_rect_game(&h, c, v, NULL) == 1 && v[0] == 95 && v[1] == 105, "held: the game's own, not the widened %g %g", v[0], v[1]);
+    CHECK(v3d_rect_game(&h, NULL, NULL, m) == 1 && m[0] == 94 && m[1] == 106, "held, no camera needed: margin %g %g", m[0], m[1]);
+    v3d_rect_release(&h);
+}
+
 static void test_dist(void) {
     float f[2];
     v3d_dist_fog(0, f);
@@ -263,7 +303,7 @@ static void test_game_time(void) {
 }
 
 int main(void) {
-    test_widen(); test_hold_release(); test_toggle_mid_frame(); test_fade(); test_live(); test_appear(); test_dist(); test_pick(); test_speed(); test_game_time();
+    test_widen(); test_hold_release(); test_toggle_mid_frame(); test_fade(); test_live(); test_appear(); test_live_fade(); test_rect_game(); test_dist(); test_pick(); test_speed(); test_game_time();
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }
     puts("gta2_view3d_live: all passed");
     return 0;

@@ -615,12 +615,10 @@ static void menu_open(void) {
         g_controls3dm[1].label = "GTA 2", g_controls3dm[1].id = ID_CONTROLS3D + 1, g_controls3dm[1].checked = !g_controls3d;
         g_main[n].label = "3D controls"; g_main[n].hint = "with the 3D view";   /* GTA III's camera, mouse and right stick */
         g_main[n].sub = g_controls3dm, g_main[n].nsub = 2, g_main[n].id = 0, n++;
-#ifndef __ANDROID__   /* the Vulkan view (src/android) keeps its own fog, 20 to 40 blocks: no item that would do nothing there */
-        for (int k = 0; k < 3; k++)
+        for (int k = 0; k < 3; k++)   /* both views: the Mac's (gta2_view3d.m) and the tablet's Vulkan one (src/android) */
             g_dist3dm[k].label = k_dist3d_label[k], g_dist3dm[k].id = ID_DIST3D + k, g_dist3dm[k].checked = g_dist3d == k;
         g_main[n].label = "3D distance"; g_main[n].hint = "with the 3D view";   /* how far the 3D view sees before its fog */
         g_main[n].sub = g_dist3dm, g_main[n].nsub = 3, g_main[n].id = 0, n++;
-#endif
         g_walk2dm[0].label = "Screen direction", g_walk2dm[0].id = ID_WALK2D, g_walk2dm[0].checked = g_walk2d;
         g_walk2dm[1].label = "GTA 2 (original)", g_walk2dm[1].id = ID_WALK2D + 1, g_walk2dm[1].checked = !g_walk2d;
         g_main[n].label = "2D walking"; g_main[n].hint = "without the 3D view";   /* on foot; a car drives as GTA2's */

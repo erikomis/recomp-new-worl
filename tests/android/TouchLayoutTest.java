@@ -21,26 +21,29 @@ public final class TouchLayoutTest {
         if (!java.util.Arrays.equals(names, want)) fail("NAMES is " + java.util.Arrays.toString(names));
 
         // The table's nine triples at the owner's tablet, 3504x2190.
-        int[][] exact = { { 482, 1664, 372 }, { 3022, 1927, 164 }, { 3285, 1664, 164 }, { 2759, 1664, 164 },
-                          { 3022, 1402, 164 }, { 2759, 1095, 131 }, { 3285, 1095, 131 }, { 1949, 153, 110 },
-                          { 1555, 153, 110 } };
+        int[][] exact = { { 876, 1314, 372 }, { 3022, 1927, 164 }, { 3285, 1664, 164 }, { 2759, 1664, 164 },
+                          { 3022, 1402, 164 }, { 2759, 1095, 131 }, { 3285, 1095, 131 }, { 3055, 504, 110 },
+                          { 2792, 504, 110 } };
         int[][] got = TouchLayout.compute(3504, 2190);
         if (got.length != names.length) fail(got.length + " controls at 3504x2190, not " + names.length);
         for (int i = 0; i < names.length; i++)
             if (!java.util.Arrays.equals(got[i], exact[i]))
                 fail(names[i] + " at 3504x2190 is " + triple(got[i]) + ", not " + triple(exact[i]));
 
-        // Every size: inside the view, apart from each other, large enough.
+        // Every size: inside the view, apart from each other, large enough (the Cam button too).
+        names = java.util.Arrays.copyOf(names, names.length + 1);
+        names[names.length - 1] = "cam";
         int[][] sizes = { { 3504, 2190 }, { 2190, 2190 }, { 1920, 1080 }, { 1280, 800 } };
         for (int[] wh : sizes) {
             int w = wh[0], h = wh[1], s = Math.min(w, h);
             String at = " at " + w + "x" + h;
-            int[][] c = TouchLayout.compute(w, h);
+            int[][] c0 = TouchLayout.compute(w, h), c = java.util.Arrays.copyOf(c0, c0.length + 1);
+            c[c0.length] = TouchLayout.cam(w, h);         // the Cam button with them
             for (int i = 0; i < c.length; i++) {
                 int x = c[i][0], y = c[i][1], r = c[i][2];
                 if (x - r < 0 || y - r < 0 || x + r > w || y + r > h)
                     fail(names[i] + at + " (" + triple(c[i]) + ") is not inside the view");
-                if (TouchLayout.buttonBit(i) != 0 || names[i].equals("f10"))
+                if (TouchLayout.buttonBit(i) != 0 || names[i].equals("f10") || names[i].equals("cam"))
                     if (2.0 * r + 1e-9 < 0.10 * s) fail(names[i] + at + " has diameter " + 2 * r + ", under 0.10s = " + 0.10 * s);
                 for (int j = i + 1; j < c.length; j++) {
                     double gap = Math.hypot(c[i][0] - c[j][0], c[i][1] - c[j][1]) - c[i][2] - c[j][2];
@@ -57,8 +60,8 @@ public final class TouchLayoutTest {
                 fail("buttonBit(" + i + ") (" + names[i] + ") is 0x" + Integer.toHexString(TouchLayout.buttonBit(i)));
 
         String d = TouchLayout.describe(3504, 2190, 0, 0);
-        String wantD = "layout 3504x2190 at 0,0: stick=482,1664,372 a=3022,1927,164 b=3285,1664,164 x=2759,1664,164 "
-                + "y=3022,1402,164 lb=2759,1095,131 rb=3285,1095,131 start=1949,153,110 f10=1555,153,110";
+        String wantD = "layout 3504x2190 at 0,0: stick=876,1314,372 a=3022,1927,164 b=3285,1664,164 x=2759,1664,164 "
+                + "y=3022,1402,164 lb=2759,1095,131 rb=3285,1095,131 start=3055,504,110 f10=2792,504,110 cam=3318,504,110";
         if (!d.equals(wantD)) fail("describe gives '" + d + "', not '" + wantD + "'");
         // In screen coordinates: a view placed at 10,20 moves every centre, not the radii.
         String moved = TouchLayout.describe(1280, 800, 10, 20);
@@ -83,8 +86,8 @@ public final class TouchLayoutTest {
             for (float[] p : new float[][] { a, b })
                 if (p[0] - st[2] < 0 || p[1] - st[2] < 0 || p[0] + st[2] > w || p[1] + st[2] > h || p[0] > w * 0.46f || p[1] < h * 0.30f)
                     fail("the stick anchored at " + p[0] + "," + p[1] + " leaves its corner at " + w + "x" + h);
-            float[] mid = TouchLayout.anchorStick(w, h, st[2], w * 0.3f, h * 0.7f);
-            if (Math.abs(mid[0] - w * 0.3f) > 0.5f || Math.abs(mid[1] - h * 0.7f) > 0.5f) fail("a thumb inside the corner moved the stick at " + w + "x" + h);
+            float[] mid = TouchLayout.anchorStick(w, h, st[2], w * 0.3f, h * 0.55f);
+            if (Math.abs(mid[0] - w * 0.3f) > 0.5f || Math.abs(mid[1] - h * 0.55f) > 0.5f) fail("a thumb inside the corner moved the stick at " + w + "x" + h);
         }
 
         // In a car: every control inside the view and large enough; the pedals and the steering keep their round
@@ -143,7 +146,57 @@ public final class TouchLayoutTest {
         if (!dc.startsWith("car layout 3504x2190 at 0,0: left=") || !dc.contains(" exit=") || !dc.contains(" fire="))
             fail("describeCar gives '" + dc + "'");
 
+        // The game's HUD: no control covers the 3D view's radar, the cash, multiplier, lives and hearts, the wanted level
+        // or the respect bars, on foot (the stick at rest, the buttons, Cam) or in a car (the steering, the pedals, the
+        // round buttons, F10 and Esc), at the tablet and other screens, with Widescreen on (push_data.sh's ini) and off.
+        // A thumb anywhere in the stick's corner anchors its ring off the radar.
+        int[][] screens = { { 3504, 2190 }, { 1168, 730 }, { 1920, 1080 }, { 2400, 1080 }, { 2048, 1536 }, { 2560, 1600 }, { 2190, 2190 } };
+        float[][] tablet = TouchLayout.hud(3504, 2190, true);   // the tablet's, as measured (sky4.png)
+        if (Math.abs(tablet[TouchLayout.HUD_RADAR][2] - 525.6f) > 0.5f || Math.abs(tablet[TouchLayout.HUD_RIGHT][0] - (3504 - 661.6f)) > 0.5f
+            || Math.abs(tablet[TouchLayout.HUD_RIGHT][3] - 209.9f) > 0.5f)
+            fail("the HUD at 3504x2190: radar to x " + tablet[TouchLayout.HUD_RADAR][2] + ", the right group from x "
+                 + tablet[TouchLayout.HUD_RIGHT][0] + " down to y " + tablet[TouchLayout.HUD_RIGHT][3]);
+        int hudChecks = 0;
+        for (int[] wh : screens) {
+            int w = wh[0], h = wh[1], s = Math.min(w, h);
+            for (boolean ws : new boolean[] { true, false }) {
+                String at = " at " + w + "x" + h + (ws ? " (widescreen)" : " (no widescreen)");
+                float[][] hud = TouchLayout.hud(w, h, ws);
+                int[][] foot = TouchLayout.compute(w, h);
+                TouchLayout.Car car = TouchLayout.car(w, h);
+                for (int k = 0; k < TouchLayout.HUD_COUNT; k++) {
+                    String part = TouchLayout.HUD_NAMES[k];
+                    for (int i = 0; i < foot.length; i++, hudChecks++)
+                        if (TouchLayout.circleGap(hud[k], foot[i][0], foot[i][1], foot[i][2]) < 0)
+                            fail(names[i] + at + " covers the " + part);
+                    int[] cam = TouchLayout.cam(w, h);
+                    hudChecks++;
+                    if (TouchLayout.circleGap(hud[k], cam[0], cam[1], cam[2]) < 0) fail("cam" + at + " covers the " + part);
+                    for (int i = 0; i < TouchLayout.CAR_DRIFT; i++, hudChecks++)
+                        if (TouchLayout.rectGap(car.rect[i], hud[k]) < 0) fail(carNames[i] + at + " covers the " + part);
+                    for (int i = TouchLayout.CAR_DRIFT; i < TouchLayout.CAR_COUNT; i++, hudChecks++)
+                        if (TouchLayout.circleGap(hud[k], car.circle[i][0], car.circle[i][1], car.circle[i][2]) < 0)
+                            fail(carNames[i] + at + " covers the " + part);
+                }
+                // the steering's buttons drawn clear of DRIFT (in a narrow view they go above the radar)
+                for (int i = 0; i < TouchLayout.CAR_GAS; i++)
+                    if (TouchLayout.circleGap(car.rect[i], car.circle[TouchLayout.CAR_DRIFT][0], car.circle[TouchLayout.CAR_DRIFT][1],
+                                              car.circle[TouchLayout.CAR_DRIFT][2]) < 0.015 * s)
+                        fail(carNames[i] + " and drift" + at + " touch");
+            }
+            int r = TouchLayout.compute(w, h)[TouchLayout.STICK][2];
+            float[] radar = TouchLayout.radar(w, h);
+            for (float y = 0; y <= h; y += h / 40f)
+                for (float x = 0; x <= w * 0.5f; x += w / 80f) {
+                    float[] p = TouchLayout.anchorStick(w, h, r, x, y);
+                    hudChecks++;
+                    if (TouchLayout.circleGap(radar, p[0], p[1], r) < 0)
+                        fail("a thumb at " + x + "," + y + " at " + w + "x" + h + " anchors the stick at " + p[0] + "," + p[1] + " over the radar");
+                }
+        }
+
         System.out.println("touch layout: " + sizes.length + " sizes, every control inside, apart and large enough; "
-                           + "the car's pedals and steering never press a round button");
+                           + "the car's pedals and steering never press a round button; " + hudChecks + " checks that no "
+                           + "control covers the radar, cash, hearts, wanted level or respect bars at " + screens.length + " screens");
     }
 }

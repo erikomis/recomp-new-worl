@@ -432,7 +432,7 @@ int main(void) {
         gta_menu_gta2_cam3d(&m, &st, &inv);
         CHECK(fabsf(m - 0.15f) < 1e-6f && st == 180.0f); }        /* not a number: the defaults */
 
-    /* GTA2's 2D walking: "2D walking" Screen direction / GTA 2 (original), after "3D distance" (after "3D controls" where that is hidden), the screen's
+    /* GTA2's 2D walking: "2D walking" Screen direction / GTA 2 (original), after "3D distance", the screen's
      * direction by default with no walk2d in the ini (ids 942 and 943); saved as [game] walk2d=screen or original and
      * read back; a bad value is the screen's direction, said */
     remove(g_ini);
@@ -442,7 +442,7 @@ int main(void) {
     CHECK(item("2D walking") && !strcmp(item("2D walking")->sub[0].label, "Screen direction")
           && !strcmp(item("2D walking")->sub[1].label, "GTA 2 (original)") && item("2D walking")->hint
           && !strcmp(item("2D walking")->hint, "without the 3D view"));
-    CHECK(item("3D distance") && item("2D walking") == item("3D distance") + 1);   /* after "3D distance" (Mac) */
+    CHECK(item("3D distance") && item("2D walking") == item("3D distance") + 1);   /* after "3D distance" */
     CHECK(item("2D walking") && item("2D walking")->sub[0].id == 942 && item("2D walking")->sub[1].id == 943);
     choose("2D walking", 1);
     CHECK(gta_menu_gta2_walk2d() == 0 && ticked("2D walking") == 1

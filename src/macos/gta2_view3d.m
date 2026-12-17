@@ -1709,26 +1709,19 @@ static void pop_log(const float eye[3], float fx, float fy) {
  * the owner's settings (camera 150, widescreen), on foot and in a van at speed, in blocks past the view's edge
  * (v3d_live_out): people made at -0.5..+0.8, removed at 0..4 on foot and 2..11 behind a moving car; cars made at
  * 4..5.5, removed at 8..23. So a car or a ped (their sprites: the GTA III models take the same alpha) fades in over
- * LIVE_FADE_IN_S of the game's time when it comes at that edge (v3d_appear_alpha), and fades out toward where the game
+ * V3D_LIVE_FADE_IN_S of the game's time when it comes at that edge (v3d_appear_alpha), and fades out toward where the game
  * removes it: a ped whole up to 0.5 block inside the view's edge and gone 1 block past it, a car whole up to 5 blocks
  * past it and gone at 8. What is made inside the view (a ped out of a car, the player put back) shows at once, as the
  * game shows it. GTA2_3D_LIVE_FADE=0 leaves it out (a measurement lever). */
-#define LIVE_FADE_IN_S 0.5f
-#define LIVE_EDGE_IN 1.5f                            /* blocks inside the view's edge that still count as its edge */
-#define LIVE_JUMP 3.0f                               /* blocks moved between two draws: another sprite in the slot */
-static const float k_live_ring[K_KINDS][2] = { { 0, 0 }, { 8.0f, 3.0f }, { 1.0f, 1.5f } };   /* edge, band: objects none, cars, people */
 static v3d_appear_t g_appear;
 static int live_fade_on(void) {
     static int on = -1;
     if (on < 0) on = !(getenv("GTA2_3D_LIVE_FADE") && !strcmp(getenv("GTA2_3D_LIVE_FADE"), "0"));
     return on;
 }
-static float live_alpha(const v3d_sprite_t *s) {
+static float live_alpha(const v3d_sprite_t *s) {   /* v3d_live_fade, the one copy the Vulkan view shares */
     if ((s->kind != K_CAR && s->kind != K_PED) || !g_draw_rect_ok || !live_fade_on()) return 1.0f;
-    float out = v3d_live_out(g_game_view, s->pos[0], s->pos[1]);
-    float a = v3d_live_alpha(g_game_view, s->pos[0], s->pos[1], k_live_ring[s->kind][0], k_live_ring[s->kind][1]);
-    float in = v3d_appear_alpha(&g_appear, s->va, s->pos[0], s->pos[1], out, g_game_t, LIVE_EDGE_IN, LIVE_JUMP, LIVE_FADE_IN_S);
-    return fminf(a, in);
+    return v3d_live_fade(&g_appear, s->kind == K_CAR ? V3D_LIVE_CAR : V3D_LIVE_PED, s->va, g_game_view, s->pos[0], s->pos[1], g_game_t);
 }
 static void fade_sprites(const float eye[3]) {
     float fx = g_cam.look[0] - eye[0], fy = g_cam.look[1] - eye[1];
@@ -2606,10 +2599,7 @@ static void live_begin(void) {
     /* kept inside the map's bounds as sub_0041E7A0 keeps it ([0x5E3DC8] and [0x5E3E30], 0x0041E854..0x0041E889) */
     v3d_rect_frame_begin(&g_rect, 1, (uint32_t *)(void *)&MEM32(cam), rect_f(), (int32_t)MEM32(0x005E3DC8u), (int32_t)MEM32(0x005E3E30u));
     for (int i = 0; i < 4; i++) g_draw_rect[i] = (float)(int32_t)MEM32(cam + v3d_rect_off[i]) / 16384.0f;
-    for (int i = 0; i < 4; i++) {                    /* the game's own: as saved by the hold, else as they are (not widened) */
-        g_game_view[i] = (float)(int32_t)(g_rect.held ? g_rect.saved[i] : MEM32(cam + v3d_rect_off[i])) / 16384.0f;
-        g_game_margin[i] = (float)(int32_t)(g_rect.held ? g_rect.saved[4 + i] : MEM32(cam + v3d_rect_off[4 + i])) / 16384.0f;
-    }
+    v3d_rect_game(&g_rect, (uint32_t *)(void *)&MEM32(cam), g_game_view, g_game_margin);   /* the game's own (not widened) */
     g_draw_rect_ok = 1;
 }
 /* At the world's end (0x0045A619), whatever the option says now. */

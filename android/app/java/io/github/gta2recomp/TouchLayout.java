@@ -10,15 +10,21 @@ package io.github.gta2recomp;
  * the screen; the owner may redraw it later. Each control is {cx, cy, r} in the
  * view's pixels, rounded with Math.round:
  *
- *   stick  0.22s,      h-0.24s  0.17s     the movement stick
+ *   stick  0.40s,      h-0.40s  0.17s     the movement stick (above and right of the 3D view's radar)
  *   a      w-0.22s,    h-0.12s  0.075s    Car (enter/exit the vehicle)
  *   b      w-0.10s,    h-0.24s  0.075s    Fire (attack)
  *   x      w-0.34s,    h-0.24s  0.075s    Jump (brake)
  *   y      w-0.22s,    h-0.36s  0.075s    Special
  *   lb     w-0.34s,    h-0.50s  0.06s     the previous weapon
  *   rb     w-0.10s,    h-0.50s  0.06s     the next weapon
- *   start  w/2+0.09s,  0.07s    0.05s     Esc
- *   f10    w/2-0.09s,  0.07s    0.05s     the F10 menu (a key, not a pad button)
+ *   start  w-0.205s,   0.23s    0.05s     Esc
+ *   f10    w-0.325s,   0.23s    0.05s     the F10 menu (a key, not a pad button)
+ * and cam(), the 3D view's Cam button, w-0.085s, 0.23s, 0.05s.
+ *
+ * None of them covers the game's HUD (hud(): the 3D view's radar in the lower left, the cash, multiplier, lives and
+ * hearts in the top right, the wanted level in the top middle, the respect bars in the top left): Esc, F10 and Cam
+ * sit in a row under the top-right group, the stick above and right of the radar, the car's steering right of it
+ * (or above it in a view too narrow for that).
  */
 final class TouchLayout {
     static final String[] NAMES = { "stick", "a", "b", "x", "y", "lb", "rb", "start", "f10" };
@@ -37,15 +43,15 @@ final class TouchLayout {
     static int[][] compute(int w, int h) {
         double s = Math.min(w, h);
         double[][] c = {
-            { 0.22 * s, h - 0.24 * s, 0.17 * s },
+            { 0.40 * s, h - 0.40 * s, 0.17 * s },
             { w - 0.22 * s, h - 0.12 * s, 0.075 * s },
             { w - 0.10 * s, h - 0.24 * s, 0.075 * s },
             { w - 0.34 * s, h - 0.24 * s, 0.075 * s },
             { w - 0.22 * s, h - 0.36 * s, 0.075 * s },
             { w - 0.34 * s, h - 0.50 * s, 0.06 * s },
             { w - 0.10 * s, h - 0.50 * s, 0.06 * s },
-            { w / 2.0 + 0.09 * s, 0.07 * s, 0.05 * s },
-            { w / 2.0 - 0.09 * s, 0.07 * s, 0.05 * s },
+            { w - 0.205 * s, 0.23 * s, 0.05 * s },
+            { w - 0.325 * s, 0.23 * s, 0.05 * s },
         };
         int[][] out = new int[c.length][3];
         for (int i = 0; i < c.length; i++)
@@ -53,10 +59,56 @@ final class TouchLayout {
         return out;
     }
 
+    /** The 3D view's Cam button (GTA III controls), {cx, cy, r}: right of Esc, in the row under the top-right HUD. */
+    static int[] cam(int w, int h) {
+        double s = Math.min(w, h);
+        return new int[] { (int) Math.round(w - 0.085 * s), (int) Math.round(0.23 * s), (int) Math.round(0.05 * s) };
+    }
+
+    // ---- the game's HUD, which no control may cover ---------------------------------------------------
+    //
+    // In a w x h view that the game's picture fills (the tablet: 1168x730 drawn 3x at 3504x2190). The HUD is GTA2's own,
+    // laid out on a virtual 640x480 screen times a scale: with Widescreen (Hor+, push_data.sh's ini) and a view wider
+    // than 4:3, h / 480, each part anchored to the real left, middle or right (src/macos/gta2_widescreen.c's k_anchor);
+    // else w / 640. The parts' extents in virtual pixels, measured on the tablet (scratch fix-3d-device sky-after/sky4.png,
+    // 3504x2190, h / 480 = 4.5625) and rounded up: the respect bars 99 x 76 from the top left; the cash, the multiplier,
+    // the lives and the hearts 139 x 41 from the top right. The wanted level's heads (anchored to the middle) are given
+    // 224 x 48 around the top middle, a margin over GTA2's row of up to six heads (not measured). The 3D view's radar is
+    // gta2_view3d_radar.h's disc: diameter 0.20h, 0.04h from the left and bottom edges (the HUD scale 1).
+    static final String[] HUD_NAMES = { "radar", "cash, multiplier, lives and hearts", "wanted level", "respect bars" };
+    static final int HUD_RADAR = 0, HUD_RIGHT = 1, HUD_WANTED = 2, HUD_RESPECT = 3, HUD_COUNT = 4;
+
+    /** The HUD's rectangles {left, top, right, bottom} in a w x h view, HUD_NAMES' order. */
+    static float[][] hud(int w, int h, boolean widescreen) {
+        float sc = widescreen && (long) w * 3 > (long) h * 4 ? h / 480f : w / 640f;
+        float m = 0.04f * h, d = 0.20f * h;
+        return new float[][] {
+            { m, h - m - d, m + d, h - m },
+            { w - 145 * sc, 0, w, 46 * sc },
+            { w / 2f - 112 * sc, 0, w / 2f + 112 * sc, 48 * sc },
+            { 0, 0, 104 * sc, 80 * sc },
+        };
+    }
+
+    /** The radar's rectangle in a w x h view (hud's first), which the stick and the car's steering keep clear of. */
+    static float[] radar(int w, int h) { return hud(w, h, true)[HUD_RADAR]; }
+
+    /** How far the circle cx, cy, r keeps from the rectangle {l, t, r, b}, edge to edge (negative: they overlap). */
+    static double circleGap(float[] rect, double cx, double cy, double r) {
+        double px = Math.max(rect[0], Math.min(rect[2], cx)), py = Math.max(rect[1], Math.min(rect[3], cy));
+        boolean in = cx >= rect[0] && cx <= rect[2] && cy >= rect[1] && cy <= rect[3];
+        return in ? -r : Math.hypot(cx - px, cy - py) - r;
+    }
+
+    /** How far two rectangles keep apart (the larger of the x and y gaps; negative: they overlap). */
+    static double rectGap(float[] a, float[] b) {
+        return Math.max(Math.max(a[0] - b[2], b[0] - a[2]), Math.max(a[1] - b[3], b[1] - a[3]));
+    }
+
     /** The pad button control i presses: its bit in nativeState's mask; 0 for the stick and F10. */
     static int buttonBit(int i) { return i >= 0 && i < BITS.length ? BITS[i] : 0; }
 
-    /** "layout WxH at OX,OY: stick=cx,cy,r a=... f10=...", the centres in screen coordinates (the view at OX,OY). */
+    /** "layout WxH at OX,OY: stick=cx,cy,r a=... f10=... cam=...", the centres in screen coordinates (the view at OX,OY). */
     static String describe(int w, int h, int ox, int oy) {
         int[][] c = compute(w, h);
         StringBuilder b = new StringBuilder("layout ").append(w).append('x').append(h).append(" at ").append(ox)
@@ -64,6 +116,8 @@ final class TouchLayout {
         for (int i = 0; i < c.length; i++)
             b.append(' ').append(NAMES[i]).append('=').append(c[i][0] + ox).append(',').append(c[i][1] + oy)
                     .append(',').append(c[i][2]);
+        int[] k = cam(w, h);
+        b.append(" cam=").append(k[0] + ox).append(',').append(k[1] + oy).append(',').append(k[2]);
         return b.toString();
     }
 
@@ -78,18 +132,39 @@ final class TouchLayout {
     }
 
     /** Where the stick's centre goes for a thumb landing at x, y: there, kept a ring's width inside the view's
-     *  lower-left (x up to 0.46w less 0.6r, y from 0.30h). {cx, cy}. */
+     *  lower-left (x up to 0.46w less 0.6r, y from 0.30h), then moved out from the radar (hud) until its ring keeps
+     *  RADAR_GAP x s from it, x up to 0.46w. {cx, cy}. */
+    static final float RADAR_GAP = 0.03f;
     static float[] anchorStick(int w, int h, int r, float x, float y) {
         float minX = r * 1.05f, maxX = Math.max(minX, w * 0.46f - r * 0.6f);
         float minY = Math.max(r * 1.05f, h * 0.30f), maxY = Math.max(minY, h - r * 1.05f);
-        return new float[] { Math.max(minX, Math.min(maxX, x)), Math.max(minY, Math.min(maxY, y)) };
+        float cx = Math.max(minX, Math.min(maxX, x)), cy = Math.max(minY, Math.min(maxY, y));
+        float[] rad = radar(w, h);
+        double want = r + RADAR_GAP * Math.min(w, h);
+        if (circleGap(rad, cx, cy, 0) < want) {
+            /* out along the line from the radar's centre (up and right when the thumb is on its centre) */
+            double ox = 0.5 * (rad[0] + rad[2]), oy = 0.5 * (rad[1] + rad[3]), ux = cx - ox, uy = cy - oy, l = Math.hypot(ux, uy);
+            if (l < 1e-3) { ux = Math.sqrt(0.5); uy = -Math.sqrt(0.5); } else { ux /= l; uy /= l; }
+            double lo = l < 1e-3 ? 0 : l, hi = lo + 2.0 * Math.max(w, h);
+            for (int i = 0; i < 40; i++) {                 /* the nearest distance along it that keeps the gap */
+                double t = 0.5 * (lo + hi);
+                if (circleGap(rad, ox + ux * t, oy + uy * t, 0) >= want) hi = t; else lo = t;
+            }
+            cx = (float) (ox + ux * hi);
+            cy = (float) (oy + uy * hi);
+            cx = Math.max(minX, Math.min(Math.max(minX, w * 0.46f), cx));
+            cy = Math.max(r * 1.05f, Math.min(maxY, cy));
+        }
+        return new float[] { cx, cy };
     }
 
     // ---- in a car: GTA III Mobile's driving layout ---------------------------------------------------
     //
     // Shown only in a car with the 3D view on and the "3D controls" option on "GTA III" (TouchPad.drivingHud):
     // with the option on "GTA 2", or in 2D, a car keeps the on-foot layout above. Sizes are shares of s:
-    //   left, right   0.19s x 0.21s each, 0.025s apart, from 0.045s in, 0.065s up from the bottom (dpad left, right)
+    //   left, right   0.19s x 0.21s each, 0.025s apart, 0.065s up from the bottom, from RADAR_GAP x s right of the
+    //                 radar (hud); in a view too narrow for that (the steer zone would reach DRIFT), 0.045s in and
+    //                 RADAR_GAP x s above the radar (dpad left, right)
     //   gas           0.155s x 0.29s, 0.045s in from the right, 0.055s up (dpad up)
     //   brake         0.145s x 0.23s, 0.028s left of gas, the same bottom (dpad down)
     //   drift         r 0.068s, 0.035s left of brake (X: the handbrake)
@@ -121,8 +196,15 @@ final class TouchLayout {
         Car c = new Car();
         float s = Math.min(w, h);
         c.cornerR = 0.030f * s;
-        float steerW = 0.19f * s, steerH = 0.21f * s, steerGap = 0.025f * s, steerLeft = 0.045f * s;
-        float steerBottom = h - 0.065f * s, steerTop = steerBottom - steerH;
+        float steerW = 0.19f * s, steerH = 0.21f * s, steerGap = 0.025f * s;
+        float[] rad = radar(w, h);
+        float steerLeft = rad[2] + RADAR_GAP * s, steerBottom = h - 0.065f * s;
+        /* DRIFT's left edge (below): w less 0.544s; the steer zone ends 0.04s past the right button, and keeps 0.02s */
+        if (steerLeft + 2f * steerW + steerGap + 0.04f * s + 0.02f * s > w - 0.544f * s) {
+            steerLeft = 0.045f * s;
+            steerBottom = rad[1] - RADAR_GAP * s;
+        }
+        float steerTop = steerBottom - steerH;
         set(c.rect[CAR_LEFT], steerLeft, steerTop, steerLeft + steerW, steerBottom);
         set(c.rect[CAR_RIGHT], steerLeft + steerW + steerGap, steerTop, steerLeft + 2f * steerW + steerGap, steerBottom);
         set(c.steerZone, c.rect[CAR_LEFT][0] - 0.04f * s, steerTop - 0.06f * s, c.rect[CAR_RIGHT][2] + 0.04f * s,

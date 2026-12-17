@@ -102,6 +102,26 @@ float v3d_appear_alpha(v3d_appear_t *a, uint32_t va, float x, float y, float out
     return f >= 1 ? 1.0f : f <= 0 ? 0.0f : (float)f;
 }
 
+float v3d_live_fade(v3d_appear_t *a, int kind, uint32_t va, const float view[4], float x, float y, double t) {
+    static const float ring[3][2] = { { 0, 0 }, { 8.0f, 3.0f }, { 1.0f, 1.5f } };   /* edge, band: other, cars, people */
+    if (kind != V3D_LIVE_CAR && kind != V3D_LIVE_PED) return 1.0f;
+    float out = v3d_live_out(view, x, y);
+    float al = v3d_live_alpha(view, x, y, ring[kind][0], ring[kind][1]);
+    float in = v3d_appear_alpha(a, va, x, y, out, t, V3D_LIVE_EDGE_IN, V3D_LIVE_JUMP, V3D_LIVE_FADE_IN_S);
+    return fminf(al, in);
+}
+
+int v3d_rect_game(const v3d_rect_hold_t *h, const uint32_t *cam, float view[4], float margin[4]) {
+    if (!h->held && !cam) return 0;
+    for (int i = 0; i < 4; i++) {
+        uint32_t v = h->held ? h->saved[i] : cam[v3d_rect_off[i] / 4];
+        uint32_t m = h->held ? h->saved[4 + i] : cam[v3d_rect_off[4 + i] / 4];
+        if (view) view[i] = (float)(int32_t)v / 16384.0f;
+        if (margin) margin[i] = (float)(int32_t)m / 16384.0f;
+    }
+    return 1;
+}
+
 const char *const v3d_src_name[7] = { "none", "the player's ped", "the player's car", "the aux camera's ped",
                                       "the aux camera's ped's car", "the aux camera's object", "the render camera's centre" };
 

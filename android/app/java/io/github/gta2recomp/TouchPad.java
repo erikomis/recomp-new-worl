@@ -89,7 +89,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
 
     private final int n = TouchLayout.NAMES.length;
     private int[][] layout = new int[n][3];
-    private final int[] camBtn = new int[3];             // top-right Cam button {cx, cy, r}
+    private final int[] camBtn = new int[3];             // Cam button (TouchLayout.cam) {cx, cy, r}
     private final int[] owner = new int[n];              // pointer id holding each on-foot/top TouchLayout control
     private final long[] downAt = new long[n];
     private final Runnable[] lingerEnd = new Runnable[n];
@@ -118,7 +118,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
     private long lookDownAt, lastOpenTapAt;
     private boolean lookDragged;
 
-    /* Top-right Cam button (tap = cycle distance, hold = look behind). */
+    /* The Cam button, TouchLayout.cam (tap = cycle distance, hold = look behind). */
     private int camOwner = -1;
     private boolean camLookingBehind;
 
@@ -340,9 +340,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
         stickCx = layout[TouchLayout.STICK][0];
         stickCy = layout[TouchLayout.STICK][1];
         int s = Math.min(w, h);
-        camBtn[0] = (int) Math.round(w - 0.085 * s);
-        camBtn[1] = (int) Math.round(0.07 * s);
-        camBtn[2] = (int) Math.round(0.05 * s);
+        System.arraycopy(TouchLayout.cam(w, h), 0, camBtn, 0, 3);
         releaseAll();
         ring.setStrokeWidth(Math.max(2.5f, 0.0044f * s));
         text.setTextSize(0.031f * s);
@@ -488,7 +486,7 @@ public class TouchPad extends View implements InputManager.InputDeviceListener {
             drawCircleButton(c, car.circle[id][0], car.circle[id][1], car.circle[id][2], col, down, labels[k]);
         }
 
-        /* Top bar: F10 and Esc keep their exact TouchLayout coordinates. */
+        /* F10 and Esc keep their TouchLayout coordinates in a car too. */
         int[] topIds = { IDX_START, TouchLayout.F10 };
         for (int id : topIds) {
             boolean down = owner[id] >= 0 || lingerBit[id] != 0;
