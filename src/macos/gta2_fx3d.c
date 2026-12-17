@@ -15,6 +15,7 @@ static const struct { int lo, hi, kind; } ranges[] = {
     { 0x60, 0x6E, G3FX_SMOKE },
     { 0x7F, 0x82, G3FX_SPARK },
     { 0x93, 0xA2, G3FX_FIRE },
+    { 0xA3, 0xAE, G3FX_SMOKE },     /* the rocket's trail (sub_0048DFC0), drawn as GTA III's smoke */
     { 0xAF, 0xBE, G3FX_ELECTRO },
     { 0xC6, 0xC8, G3FX_FLASH },
 };

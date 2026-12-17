@@ -72,3 +72,60 @@ int v3d_shadow_mesh(const v3d_dmap_t *m, float cx, float cy, float z, float head
         }
     return n;
 }
+
+int v3d_skid_kind(int obj_model) {
+    switch (obj_model) {
+    case 117: case 120: case 250: case 147: return V3D_SKID_RUBBER;
+    case 118: case 121: case 253: case 144: return V3D_SKID_OIL;
+    case 116: case 119: case 249: case 146: return V3D_SKID_BLOOD;
+    case 126: case 125: case 124: case 145: return V3D_SKID_MUD;
+    default: return V3D_SKID_NONE;
+    }
+}
+
+void v3d_skid_style(int skid_kind, float rgb[3], float *alpha) {
+    switch (skid_kind) {
+    case V3D_SKID_OIL:
+        rgb[0] = 0.06f, rgb[1] = 0.06f, rgb[2] = 0.09f;
+        *alpha = 0.56f;
+        break;
+    case V3D_SKID_BLOOD:
+        rgb[0] = 0.42f, rgb[1] = 0.03f, rgb[2] = 0.03f;
+        *alpha = 0.68f;
+        break;
+    case V3D_SKID_MUD:
+        rgb[0] = 0.20f, rgb[1] = 0.14f, rgb[2] = 0.08f;
+        *alpha = 0.56f;
+        break;
+    default: /* V3D_SKID_RUBBER */
+        rgb[0] = 0.04f, rgb[1] = 0.04f, rgb[2] = 0.04f;
+        *alpha = 0.64f;
+        break;
+    }
+}
+
+void v3d_skid_tex_fill(uint8_t *rgba, int w, int h) {
+    for (int y = 0; y < h; y++) {
+        float v = ((float)y + 0.5f) / (float)h;
+        /* Soft end-cap feather so chained segments blend into one continuous tyre ribbon. */
+        float ev = v < 0.14f ? v / 0.14f : v > 0.86f ? (1.0f - v) / 0.14f : 1.0f;
+        ev = ev * ev * (3.0f - 2.0f * ev);
+        for (int x = 0; x < w; x++) {
+            float u = ((float)x + 0.5f) / (float)w;
+            float dx = fabsf(u - 0.5f) * 2.0f; /* 0 at centre, 1 at outer edge */
+            float edge = 1.0f - dx;
+            edge = edge <= 0.0f ? 0.0f : edge < 0.35f ? (edge / 0.35f) : 1.0f;
+            edge = edge * edge * (3.0f - 2.0f * edge);
+            /* Subtle dual tyre-tread grooves + fine rubber stipple grain. */
+            float groove = 0.82f + 0.18f * cosf(dx * 3.14159265f * 3.0f);
+            uint32_t hash = ((uint32_t)x * 374761393u + (uint32_t)y * 668265263u) ^ 0x5BF03635u;
+            hash = (hash ^ (hash >> 13)) * 1274126177u;
+            float grain = 0.88f + 0.12f * (float)((hash >> 16) & 255u) / 255.0f;
+            float a = edge * ev * groove * grain;
+            if (a < 0.0f) a = 0.0f;
+            if (a > 1.0f) a = 1.0f;
+            uint8_t *p = &rgba[(y * w + x) * 4];
+            p[0] = 255, p[1] = 255, p[2] = 255, p[3] = (uint8_t)(a * 255.0f + 0.5f);
+        }
+    }
+}

@@ -222,6 +222,32 @@ static void test_shadow_no_ground(void) {
     CHECK(v3d_shadow_mesh(&map, 10.5f, 10.5f, 1.0f, NAN, 0.4f, 0.2f, v, CAP) == 0);
 }
 
+static void test_skid_helpers(void) {
+    /* All 16 GTA2 skidmark object IDs (sub_0049E100) map to their 4 surface kinds; non-skids return NONE. */
+    static const int rubber[4] = { 117, 120, 250, 147 };
+    static const int oil[4] = { 118, 121, 253, 144 };
+    static const int blood[4] = { 116, 119, 249, 146 };
+    static const int mud[4] = { 126, 125, 124, 145 };
+    for (int i = 0; i < 4; i++) {
+        CHECK(v3d_skid_kind(rubber[i]) == V3D_SKID_RUBBER);
+        CHECK(v3d_skid_kind(oil[i]) == V3D_SKID_OIL);
+        CHECK(v3d_skid_kind(blood[i]) == V3D_SKID_BLOOD);
+        CHECK(v3d_skid_kind(mud[i]) == V3D_SKID_MUD);
+    }
+    CHECK(v3d_skid_kind(0) == V3D_SKID_NONE && v3d_skid_kind(254) == V3D_SKID_NONE && v3d_skid_kind(265) == V3D_SKID_NONE);
+    float rgb[3], a = 0;
+    v3d_skid_style(V3D_SKID_RUBBER, rgb, &a);
+    CHECK(rgb[0] < 0.1f && a > 0.5f);
+    v3d_skid_style(V3D_SKID_BLOOD, rgb, &a);
+    CHECK(rgb[0] > rgb[1] * 3.0f && a > 0.5f);
+    uint8_t px[64 * 64 * 4];
+    v3d_skid_tex_fill(px, 64, 64);
+    /* Centre is opaque tread; outer horizontal edge (x=0) and end-cap edge (y=0) are softly feathered. */
+    CHECK(px[(32 * 64 + 32) * 4 + 3] > 160);
+    CHECK(px[(32 * 64 + 0) * 4 + 3] < 40);
+    CHECK(px[(0 * 64 + 32) * 4 + 3] < 40);
+}
+
 int main(void) {
     test_shadow_flat();
     test_shadow_slope();
@@ -230,6 +256,7 @@ int main(void) {
     test_shadow_crest_2block();
     test_shadow_step();
     test_shadow_no_ground();
+    test_skid_helpers();
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     return 0;
 }

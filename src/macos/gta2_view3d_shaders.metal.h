@@ -525,6 +525,10 @@ V3D_MSL_FOG
 "    float4 x = t.sample(s, in.uv);\n"
 "    float k = x.a * dot(x.rgb, float3(0.299, 0.587, 0.114)) * in.c.a * (1 - v3d_fog(in.dist, u));\n"
 "    return float4(in.c.rgb * k, 1);\n"
+"}\n"
+"fragment float4 v3d_skid_fs(GLO in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant U &u [[buffer(0)]]) {\n"
+"    float4 x = t.sample(s, in.uv);\n"
+"    return float4(in.c.rgb, x.a * in.c.a * (1 - v3d_fog(in.dist, u)));\n"
 "}\n";
 
 /* The coronas (gta2_view3d_corona.m): an instance (v3d_corona_t, 32 bytes) a camera-facing quad of 4

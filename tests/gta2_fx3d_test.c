@@ -34,7 +34,7 @@ static void test_classify_base(void)
         { 0x6F, G3FX_NONE, 0, 0 },
         { 0x92, G3FX_NONE, 0, 0 },
         { 0x93, G3FX_FIRE, 0, 16 },       { 0x94, G3FX_FIRE, 1, 16 },       { 0xA2, G3FX_FIRE, 15, 16 },
-        { 0xA3, G3FX_NONE, 0, 0 },
+        { 0xA3, G3FX_SMOKE, 0, 12 },      /* the rocket's trail (test_classify_trail) */
         { 0x00, G3FX_NONE, 0, 0 },        { 0x10, G3FX_NONE, 0, 0 },        { 0x7F, G3FX_SPARK, 0, 4 },
         { 0xC5, G3FX_NONE, 0, 0 },        { 0xC6, G3FX_FLASH, 0, 3 },       { 0xC7, G3FX_FLASH, 1, 3 },
         { 0xC8, G3FX_FLASH, 2, 3 },       { 0xC9, G3FX_NONE, 0, 0 },        { -1, G3FX_NONE, 0, 0 },          { 0x114, G3FX_NONE, 0, 0 },
@@ -80,7 +80,7 @@ static void test_classify_jet_electro(void)
     CHECK(classify(0x49, &phase, &len) == G3FX_JET && phase == 0 && len == 16);
     CHECK(classify(0x58, &phase, &len) == G3FX_JET && phase == 15 && len == 16);
     CHECK(classify(0x59, &phase, &len) == G3FX_NONE && phase == 0 && len == 0);
-    CHECK(classify(0xAE, &phase, &len) == G3FX_NONE);
+    CHECK(classify(0xAE, &phase, &len) == G3FX_SMOKE);   /* the rocket's trail's last frame (test_classify_trail) */
     CHECK(classify(0xAF, &phase, &len) == G3FX_ELECTRO && phase == 0 && len == 16);
     CHECK(classify(0xBE, &phase, &len) == G3FX_ELECTRO && phase == 15 && len == 16);
     CHECK(classify(0xBF, &phase, &len) == G3FX_NONE);
@@ -203,6 +203,23 @@ static void test_classify_spark(void)
     CHECK(classify(0x83, &phase, &len) == G3FX_NONE && phase == 0 && len == 0);
 }
 
+/* The rocket's flight trail (0xA3..0xAE, sub_0048DFC0's frames; fx2 research): GTA III's smoke, phase and len over its
+ * 12 frames, and its neighbours the fire's last frame and the electro gun's first, unchanged. These two edges were
+ * NONE before the trail was drawn: the 2D card was kept for it until then. */
+static void test_classify_trail(void)
+{
+    int rel, phase, len;
+    for (rel = 0xA3; rel <= 0xAE; rel++) {
+        CHECK(classify(rel, &phase, &len) == G3FX_SMOKE);
+        CHECK(phase == rel - 0xA3 && len == 12);
+    }
+    CHECK(classify(0xA2, &phase, &len) == G3FX_FIRE && phase == 15 && len == 16);
+    CHECK(classify(0xAF, &phase, &len) == G3FX_ELECTRO && phase == 0);
+    /* not smoke: the car's splash (0x84..0x92, the water spec) and the fire's sparks (0x03..0x11) stay GTA2's */
+    for (rel = 0x83; rel <= 0x92; rel++) CHECK(classify(rel, &phase, &len) != G3FX_SMOKE);
+    for (rel = 0x03; rel <= 0x11; rel++) CHECK(classify(rel, &phase, &len) == G3FX_NONE);
+}
+
 int main(void)
 {
     test_classify_base();
@@ -210,6 +227,7 @@ int main(void)
     test_classify_flash();
     test_classify_ring();
     test_classify_jet_electro();
+    test_classify_trail();
     test_pool_cap();
     test_pool_step();
     test_emit_rate();

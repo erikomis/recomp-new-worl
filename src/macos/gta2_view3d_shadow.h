@@ -74,6 +74,19 @@ enum { V3D_GLOW_POOL, V3D_GLOW_BEAM };
 /* The textures a shadow can use: GTA III's car blob and its person blob. */
 enum { V3D_SHADOW_TEX_CAR = 0, V3D_SHADOW_TEX_PED = 1 };
 
+/* GTA2's 16 tyre skidmark code objects. sub_0049E100 picks one of four sets by a name it compares (the
+ * three cities and the rest) and, within a set, one of four by its argument 0..3 (the jump tables at
+ * 0x49E200..0x49E230 of gta2.exe): argument 0 is 117/120/250/147, 1 is 118/121/253/144, 2 is
+ * 116/119/249/146, 3 is 126/125/124/145 (v3d_skid_kind's four kinds). Which surface each argument
+ * stands for (rubber, oil, blood, mud) is not proven from the code, nor are v3d_skid_style's colours
+ * the game's: a reading, which a wrong guess only tints. Drawn as strips laid on the ground ("3D effects"). */
+enum { V3D_SKID_NONE = 0, V3D_SKID_RUBBER = 1, V3D_SKID_OIL = 2, V3D_SKID_BLOOD = 3, V3D_SKID_MUD = 4 };
+int v3d_skid_kind(int obj_model);
+void v3d_skid_style(int skid_kind, float rgb[3], float *alpha);
+/* Fills a w x h RGBA8 tread texture for the strips: white, its alpha soft at the sides and the ends (so chained marks
+ * join) with two grooves and a fixed grain. Drawn here, not GTA III's: the converted caches carry no skid texture. */
+void v3d_skid_tex_fill(uint8_t *rgba, int w, int h);
+
 #ifdef __OBJC__
 #import <Metal/Metal.h>
 /* Once a pass, after gta2_view3d_cars_frame: the option and the cache's two textures (looked up by
@@ -104,6 +117,12 @@ void gta2_view3d_shadow_glow_textures(id<MTLTexture> pool, id<MTLTexture> beam);
  * (12288 vertices a kind) counted and said once. */
 void gta2_view3d_shadow_glow(float cx, float cy, float z, float heading, float half_len, float half_wid, const float rgb[3],
                              float alpha, int kind);
+/* A skidmark, queued as a glow is (same rectangle, laid on the ground near z), drawn alpha-blended with the skid texture
+ * before the dark shadows. Returns 1 when the strip stands for the card now (queued, or faded to nothing) and the card is left
+ * out; 0 when the card must stay: "3D effects" off, no live map, the pipeline not made, no ground under it, or the
+ * frame's room (12288 vertices) full. */
+int gta2_view3d_shadow_skid(float cx, float cy, float z, float heading, float half_len, float half_wid, const float rgb[3],
+                            float alpha);
 /* Draws what is queued, depth tested and not written (under the models' pixels the depth test
  * hides them): the dark shadows, then the glows (ONE, ONE: rgb x alpha x the texture's alpha x its
  * luminance, thinned by the fog; no tone). Ends the frame: nothing more is queued until the next

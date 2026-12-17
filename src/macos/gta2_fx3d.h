@@ -14,7 +14,11 @@
  * run time; 305 in wil, ste and bil). The ranges, from the runtime log
  * (.superpowers/sdd/2026-12-10-gta2-3d-fire-wrecks-gta3/task-1-fire-log.md),
  * with the research's tolerant edges:
- *   SMOKE      0x60..0x6E  (stage-3 cars emit 0x61..0x66)
+ *   SMOKE      0x60..0x6E  (stage-3 cars emit 0x61..0x66), and
+ *              0xA3..0xAE  (the rocket's flight trail: its spawner sub_0048DFC0's
+ *                           frames, 0xA4..0xA8 seen in the rocket runs; the
+ *                           fx2 research, .superpowers/sdd/fx2-research/fx2.md,
+ *                           which plans GTA III's smokeII for it)
  *   FIRE       0x93..0xA2  (stage-4 cars and burning wrecks emit 0x94..0xA2)
  *   EXPLOSION  0x14..0x24  (the fireballs, 0x14..0x23 seen),
  *              0x29..0x37 and 0x38..0x48 (not seen in play; kept for tolerance)

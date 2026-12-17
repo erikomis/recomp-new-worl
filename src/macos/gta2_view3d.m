@@ -114,6 +114,7 @@
 #define GAME_VA 0x005EB4FCu                  /* nonzero in a game */
 
 void gta_menu_gta2_toggle_3d(void);   /* gta_menu.c owns g_gta2_3d_want and the toggle */
+int gta_menu_gta2_fx3d(void);         /* gta_menu.c: "3D effects" 1 GTA III, 0 the game's sprites */
 
 int gta2_view3d_on(void) {
     if (!g_gta2_3d_want) return 0;
@@ -1810,6 +1811,26 @@ static void draw_sprites(id<MTLRenderCommandEncoder> e, const float view[16], co
             int r = gta2_view3d_props_signal_lamp(e, &l, at);
             if (r == 2) model[i] = 1, gta2_view3d_night_signal(at, l.frame, l.alpha);
             else if (r == 1) memcpy(s->pos, at, sizeof at);
+        }
+    }
+    /* GTA2's tyre marks (v3d_skid_kind), laid on the ground as strips with "3D effects" (gta2_view3d_shadow_skid; the
+     * card stays when its strip cannot be drawn, and with "3D effects" on sprites). The strip is the card's rectangle
+     * (g3sh_axis), a little over half its size each way so that marks laid one after another join. No age is read
+     * for a mark: it fades as its card does (g_fade), and goes when the game removes it. */
+    if (gta_menu_gta2_fx3d()) {
+        for (int i = 0; i < g_nspr; i++) {
+            v3d_sprite_t *s = &g_spr[i];
+            int sk = !model[i] && s->kind == K_OBJECT && s->obj && s->obj_model >= 0 ? v3d_skid_kind(s->obj_model) : V3D_SKID_NONE;
+            if (!sk) continue;
+            float axis[3], len = 0, wid = 0, rgb[3], alpha = 0;
+            int ok = g3sh_axis(s->corner, axis, &len, &wid) == 0;
+            float heading = ok ? atan2f(axis[0], -axis[1]) : s->heading;
+            float cx = 0.25f * (s->corner[0][0] + s->corner[1][0] + s->corner[2][0] + s->corner[3][0]);
+            float cy = 0.25f * (s->corner[0][1] + s->corner[1][1] + s->corner[2][1] + s->corner[3][1]);
+            v3d_skid_style(sk, rgb, &alpha);
+            if (gta2_view3d_shadow_skid(cx, cy, s->pos[2], heading, fmaxf(len * 0.56f, 0.055f), fmaxf(wid * 0.68f, 0.042f), rgb,
+                                        alpha * g_fade[i]))
+                model[i] = 1;
         }
     }
     /* the night's light on the ground (gta2_view3d_night.h): the lamps' pools, then the beams of the headlights the cars
