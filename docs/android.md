@@ -173,9 +173,9 @@ the same options. It needs Direct3D on Vulkan; with the software rasteriser
 it logs `[3d] the software renderer has no 3D view; shown in 2D` once and the
 2D picture stays. Not in it yet, each said once in the log: ambient occlusion
 (`[3d] ambient occlusion: not in the Vulkan 3D view yet; corners off`) and HD
-tiles (the style's own tiles are drawn). **It has not been run on the tablet
-yet**: it builds, its symbols are checked (`check_gpu_symbols.py`, the
-`view3d_vk` group), and it is unverified until a device run says otherwise.
+tiles (the style's own tiles are drawn). It builds, its symbols are checked
+(`check_gpu_symbols.py`, the `view3d_vk` group), and it has run on the tablet
+(first results under "Not verified on purpose").
 - **Bink movies:** `[android] Bink movies: no decoder in this build (stage 1): no
   picture, a key ends each`. **AN7:** the intro movie never ends by itself (the
   Bink header offsets of pcrecomp's `bink.c` do not match GTA2's older files), so
@@ -225,10 +225,22 @@ Press the ENTER key to quit play. / Press the ESC key to resume play."
 
 - The **3D view on the tablet** (stage 3), first run 2026-12-17 (Adreno 825):
   the city is drawn in 3D behind the player, with GTA III's people, the HUD,
-  the radar and the touch overlay, no crash and no vkh bug. Open: a teal band
-  across the top of the picture (a HUD panel drawn wrongly), and walking in
-  3D on the tablet not yet shown (the scripted run stayed in the walled
-  start corner). Cars, sky and shadows were not in view in that run.
+  the radar and the touch overlay, no crash and no vkh bug. Cars, sky and
+  shadows were not in view in that run. Two things it seemed to show, looked
+  into on the Mac with the same camera (`--3d --controls3d gta3`):
+  - The teal band across the top is no HUD panel and no Vulkan fault: it is
+    GTA2's own "JESUS SAVES" neon sign (wil's tiles 742 and 743, the south
+    faces of the partial blocks at x 159-160, y 138, z 3), a storey over the
+    player's head 1.5 blocks north of the start. GTA III's low camera sees it
+    from just under and in front, so it fills the top of the picture; the Mac
+    draws it the same (with "3D controls" at GTA 2 the camera looks down from
+    high and never sees it that way).
+  - The player did walk: the state log has him 2.3 blocks north, 1.5 east,
+    then pressing into the start yard's walls. The yard (about x 156-164,
+    y 137.2-139.8) is walled but for its east end, where a walkway goes
+    north; GTA III's controls walk out of it (Mac, the tick script's
+    `mc-right*45, mc-up*120, mc-left*45, mc-up*240`: 16 blocks east and 11
+    north).
 - A **physical gamepad**: by hand only. The owner's DualSense goes through the
   same SDL path as the virtual pad, but it was not run.
 - **Background and resume** (stage 1).
