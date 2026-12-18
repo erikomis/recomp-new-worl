@@ -154,7 +154,18 @@ a driving layout replaces the on-foot one (steering, GAS and BRAKE a thumb
 slides across, DRIFT, EXIT, HORN, FIRE). With "3D controls" at GTA 2, or in 2D,
 the on-foot layout stays in a car too. What it does goes to the game's log as
 `[touch] ...` lines (the layout, `car layout: on/off`, the camera's actions).
-The driving layout and the camera have not been run on the tablet yet.
+
+None of the controls covers the game's HUD: Esc, F10 and Cam sit in a row under
+the top-right group (the cash, multiplier, lives and hearts), left of the
+weapon's picture and ammo count under the hearts, clear of the wanted level at
+the top middle and the respect bars at the top left; the stick
+rests above and right of the 3D view's radar (bottom left), and a thumb that
+lands on the radar anchors it beside it; in a car the steering sits right of
+the radar (above it in a view too narrow for that). `TouchLayout.hud` models
+those rectangles (the right group, the weapon and the respect bars measured on the tablet,
+the wanted level's band a margin around GTA2's row of heads, not measured), and
+`TouchLayoutTest` checks every control against them at seven screens, with
+Widescreen on and off.
 
 ## What is off, and why
 
@@ -169,7 +180,25 @@ F10's "3D view" and F9 turn it on as on the Mac (`docs/macos.md`, GTA2 in 3D).
 It is the Mac's view drawn on Vulkan (`src/android/gta2_view3d*_vk.c`, shaders
 in `src/android/shaders/v3d_*`): the same shared C decides what is drawn, so
 the city, cars, people, props, markers, sky, rain, lights and effects follow
-the same options. It needs Direct3D on Vulkan; with the software rasteriser
+the same options. Like the Mac's, it fades a car or a person in where the
+game makes it and out toward where the game removes it, at the edge of the
+game's own view rectangle (`v3d_live_fade`, shared; `GTA2_3D_LIVE_FADE=0` in
+`env.txt` leaves it out), and its fog, chunks and props follow F10's "3D
+distance" (Near 20-40 blocks, Far 28-56, the default, Farther 40-80). With
+`fps` 60 the frames between ticks carry a car's corners to its blended place
+(`v3d_spr_follow`, as on the Mac); `tests/android/view3d_shared_test.py` checks
+that both views call these shared helpers.
+
+Seen on the tablet (TB390FU, 1168x730 drawn 3x, `fps=60`, December 2026): the
+touch stick walks out of the start yard to the street without spinning; Car
+gets into a van and GAS, BRAKE and the steering drive it; F10 lists "3D
+distance" and "2D walking", and Farther takes effect (the game saves
+`dist3d=farther`). Standing in the same street, Far showed 59 frames a second
+and Farther 40; driving while the screen was being recorded, about 35 and 28.
+So at `fps=60` Farther does not hold 60; at `fps=30` it was not measured. F9 to 2D:
+the stick walks the screen's way (up north, right east, down south) and a car
+drives. PSS stayed between 517 and 594 MB and no low-memory kill touched the
+app. It needs Direct3D on Vulkan; with the software rasteriser
 it logs `[3d] the software renderer has no 3D view; shown in 2D` once and the
 2D picture stays. Not in it yet, each said once in the log: ambient occlusion
 (`[3d] ambient occlusion: not in the Vulkan 3D view yet; corners off`) and HD
