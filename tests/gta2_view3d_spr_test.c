@@ -135,7 +135,37 @@ static void test_part(void) {
           "part uv %g %g .. %g %g", ouv[0][0], ouv[0][1], ouv[2][0], ouv[2][1]);
 }
 
+/* v3d_spr_follow: the tick's corners carried to the place and angle drawn. */
+static void test_follow(void) {
+    /* a car facing north (heading 0) at (10, 20), 1 wide and 2 long: front corners at y 19 */
+    const float base[4][3] = { { 9.5f, 19, 2 }, { 10.5f, 19, 2 }, { 10.5f, 21, 2 }, { 9.5f, 21, 2 } };
+    float c[4][3], tick[2] = { 10, 20 };
+    memcpy(c, base, sizeof c);
+    float moved[2] = { 10, 19.7f };                  /* blended 0.3 back towards the tick before (driving north) */
+    v3d_spr_follow(c, tick, 0, moved, 0);
+    for (int k = 0; k < 4; k++)
+        CHECK(near_(c[k][0], base[k][0], 1e-5f) && near_(c[k][1], base[k][1] - 0.3f, 1e-5f) && c[k][2] == 2, "carried, corner %d: %g %g %g",
+              k, c[k][0], c[k][1], c[k][2]);
+    /* a quarter turn clockwise (heading 0 -> pi/2: facing east): the front's middle (10, 19) goes to (11, 20) */
+    memcpy(c, base, sizeof c);
+    v3d_spr_follow(c, tick, 0, tick, (float)M_PI / 2);
+    float fx = 0.5f * (c[0][0] + c[1][0]), fy = 0.5f * (c[0][1] + c[1][1]);
+    CHECK(near_(fx, 11, 1e-5f) && near_(fy, 20, 1e-5f), "turned: the front at %g %g, not 11 20", fx, fy);
+    CHECK(near_(c[0][0], 11, 1e-5f) && near_(c[0][1], 19.5f, 1e-5f), "turned: front-left at %g %g, not 11 19.5", c[0][0], c[0][1]);
+    /* the drive's police car at tick 983 (work: mac-flicker hr-drive4, the tick's own draw, blend 0): the corners'
+     * middle at the tick's place 169.2177, 152.9930, the sprite drawn at 168.9329, 152.9247; afterwards the corners'
+     * middle is the place drawn, their size kept */
+    float pc[4][3] = { { 169.0f, 152.5f, 2 }, { 169.4354f, 152.5f, 2 }, { 169.4354f, 153.486f, 2 }, { 169.0f, 153.486f, 2 } };
+    float ptick[2] = { 169.2177f, 152.993f }, pdrawn[2] = { 168.9329f, 152.9247f };
+    float w0 = hypotf(pc[1][0] - pc[0][0], pc[1][1] - pc[0][1]);
+    v3d_spr_follow(pc, ptick, 1.0f, pdrawn, 0.98f);
+    float mx = 0.25f * (pc[0][0] + pc[1][0] + pc[2][0] + pc[3][0]), my = 0.25f * (pc[0][1] + pc[1][1] + pc[2][1] + pc[3][1]);
+    CHECK(near_(mx, 168.9329f, 2e-4f) && near_(my, 152.9247f, 2e-4f), "the police car's middle at %g %g", mx, my);
+    CHECK(near_(hypotf(pc[1][0] - pc[0][0], pc[1][1] - pc[0][1]), w0, 1e-4f), "the police car's width changed");
+}
+
 int main(void) {
+    test_follow();
     test_part();
     test_box_top();
     test_box_sides();

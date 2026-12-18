@@ -75,3 +75,12 @@ int v3d_spr_ground(v3d_svert_t *o, const float c[4][3], float z, float grow, con
         q[k][0] = c[k][0] + su[k] * eu[0] + sv[k] * ev[0], q[k][1] = c[k][1] + su[k] * eu[1] + sv[k] * ev[1], q[k][2] = z;
     return (int)(quad(o, q, t, rect, rgba, info | V3D_SPR_FLAT) - o);
 }
+
+void v3d_spr_follow(float c[4][3], const float tick_pos[2], float tick_heading, const float pos[2], float heading) {
+    float d = heading - tick_heading, cs = cosf(d), sn = sinf(d);
+    for (int k = 0; k < 4; k++) {
+        float x = c[k][0] - tick_pos[0], y = c[k][1] - tick_pos[1];
+        c[k][0] = pos[0] + x * cs - y * sn;
+        c[k][1] = pos[1] + x * sn + y * cs;
+    }
+}

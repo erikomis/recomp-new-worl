@@ -66,6 +66,15 @@ int v3d_spr_billboard(v3d_svert_t *o, const float pos[3], float w, float h, cons
  * its image that shows, not on the image's see-through margins. */
 void v3d_spr_part(const float c[4][3], const float uv[4][2], const float f[4], float oc[4][3], float ouv[4][2]);
 
+/* The corners moved with their sprite for a blended frame (--fps 60 and 120). The game keeps a sprite's world corners
+ * [[sprite+4]+0x0C + 8k] at its tick's place and angle; gta2_fps.c blends only the place (+0x14..) and the angle (+0)
+ * for the draw, so corners read at the draw stand where the tick left them, up to a tick ahead of the blended place
+ * (a car at speed, a third of a block): the 3D view's cars and whatever else stands on corners moved once a tick,
+ * held still between, against a camera and a world that move every frame. Here the corners c (x, y; z is left alone)
+ * are turned about tick_pos by heading - tick_heading (gta2_view3d_cam.h's headings: 0 north, clockwise, x east,
+ * y south) and carried from tick_pos to pos: the tick's shape at the place and angle drawn. */
+void v3d_spr_follow(float c[4][3], const float tick_pos[2], float tick_heading, const float pos[2], float heading);
+
 /* An untextured quad on corners c's x, y at height z (a car's shadow), grown
  * by `grow` blocks past them along both of their edges' directions (the box
  * covers its own footprint). Returns 6. */

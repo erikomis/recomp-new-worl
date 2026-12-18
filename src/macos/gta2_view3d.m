@@ -467,6 +467,7 @@ static int atlas_put(const rstate_t *st, const rvert_t *a, const rvert_t *b, con
     return 0;
 }
 
+int gta2_fps_sprite_tick(uint32_t spr, int32_t pos[3], uint16_t *angle);   /* gta2_fps.c */
 static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, const rvert_t *c) {
     trace_edge(st, a, b, c);
     if (g_nspr == MAX_SPRITES) { g_full = 1, g_ck_skipped++; return; }
@@ -494,6 +495,13 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
         s->corner[k][0] = (float)(int32_t)MEM32(shape + 0x0C + 8u * (uint32_t)k) / 16384.0f;
         s->corner[k][1] = (float)(int32_t)MEM32(shape + 0x10 + 8u * (uint32_t)k) / 16384.0f;
         s->corner[k][2] = z;
+    }
+    /* With --fps the place and angle are blended for this draw, the corners not: they go with the sprite (v3d_spr_follow) */
+    int32_t tick_q[3];
+    uint16_t tick_ang;
+    if (gta2_fps_sprite_tick(g_pend_va, tick_q, &tick_ang)) {
+        const float tick_pos[2] = { (float)tick_q[0] / 16384.0f, (float)tick_q[1] / 16384.0f };
+        v3d_spr_follow(s->corner, tick_pos, v3d_heading_of_ang16(tick_ang), s->pos, s->heading);
     }
     g_spr_bilinear = st->bilinear;
     corner_check(s, a, b, c);

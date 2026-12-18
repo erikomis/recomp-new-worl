@@ -138,6 +138,22 @@ void gta2_fps_sprite(void) {
     }
 }
 
+/* The sprite gta2_fps_sprite moved for this draw: its place (+0x14, Q14)
+ * and angle (+0x00) as the tick left them, which it puts back after the
+ * draw. 1, else 0 (not moved: what it holds is the tick's). The sprite's
+ * world corners ([[spr+4]+0x0C]) stay the tick's; the 3D view carries them
+ * along (v3d_spr_follow). Read only. */
+int gta2_fps_sprite_tick(uint32_t spr, int32_t pos[3], uint16_t *angle) {
+    if (!g_lerp) return 0;
+    for (int i = g_nsaved - 1; i >= 0; i--)          /* the sprite being drawn is the last one moved */
+        if (g_saved[i].spr == spr) {
+            for (int k = 0; k < 3; k++) pos[k] = g_saved[i].v[k];
+            *angle = g_saved[i].angle;
+            return 1;
+        }
+    return 0;
+}
+
 /* This draw's blend, 0..1 from the tick before the last to the last (1
  * without --fps): GTA2 in 3D's camera runs on the same time as the sprites. */
 float gta2_fps_alpha(void) { return g_alpha; }
