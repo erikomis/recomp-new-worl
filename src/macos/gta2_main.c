@@ -961,9 +961,10 @@ int main(int argc, char **argv) {
         snprintf(v, sizeof v, "%d", g_gta2_fps);
         setenv("HLE_MAX_FPS", v, 1);
         fprintf(stderr, "[fps] %d frames a second, the logic at 30: extra frames blended between ticks\n", g_gta2_fps);
-        /* A frame is 16 or 8 ms here: the presenter shows the newest frame
-         * that is ready rather than waiting for the GPU (at 30 it waits, for
-         * the frame of the tick itself). */
+        /* A frame is 16 or 8 ms here: the presenter shows each flip the
+         * frame flipped before it, a steady frame late, rather than waiting
+         * for the GPU (gta2_present_pick.h; at 30 it waits, for the frame of
+         * the tick itself). */
         hle_metal_wait_latest = 0;
     }
     if (!getenv("GTA2_SOFTWARE_D3D")) hle_d3d_metal_enable();

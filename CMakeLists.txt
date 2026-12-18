@@ -314,6 +314,10 @@ if(APPLE)
             add_executable(gta2_fps_angle_test tests/gta2_fps_angle_test.c)
             target_include_directories(gta2_fps_angle_test PRIVATE src/macos)
             add_test(NAME gta2_fps_angle COMMAND gta2_fps_angle_test)
+            # The presenter's frame at 60 and 120: each flip's frame drawn once, in order, a flip late.
+            add_executable(gta2_present_pick_test tests/gta2_present_pick_test.c)
+            target_include_directories(gta2_present_pick_test PRIVATE src/macos)
+            add_test(NAME gta2_present_pick COMMAND gta2_present_pick_test)
             # GTA2 in 3D's city mesh from a DMAP; the real part reads the user's maps from GTA2_DATA.
             add_executable(gta2_view3d_map_test tests/gta2_view3d_map_test.c src/macos/gta2_view3d_map.c)
             target_include_directories(gta2_view3d_map_test PRIVATE src/macos)

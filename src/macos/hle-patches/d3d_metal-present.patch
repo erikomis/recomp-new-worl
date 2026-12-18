@@ -1,6 +1,6 @@
 --- a/d3d_metal.m
 +++ b/d3d_metal.m
-@@ -29,15 +29,20 @@
+@@ -29,15 +29,21 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
@@ -11,6 +11,7 @@
  #include "win32hle.h"
  #include "d3d_gpu.h"
 +#include "gta2_hle_extensions.h"
++#include "gta2_present_pick.h"
  
  /* ---- the shaders ---- */
  static const char *g_src =
@@ -23,7 +24,7 @@
  "vertex VO vs(uint vid [[vertex_id]], const device GV *v [[buffer(0)]], constant float2 &size [[buffer(1)]]) {\n"
  "    GV g = v[vid];\n"
  "    float rhw = g.p[3];\n"
-@@ -46,6 +51,7 @@
+@@ -46,6 +52,7 @@
  "    VO o;\n"
  "    o.pos = float4(nx * w, ny * w, g.p[2] * w, w);\n"
  "    o.dif = float4(g.dif), o.spec = float4(g.spec), o.uv = float2(g.uv), o.psize = 1;\n"
@@ -31,7 +32,7 @@
  "    return o;\n"
  "}\n"
  /* What a draw is shaded with: rstate_t's per-pixel part. */
-@@ -73,10 +79,62 @@
+@@ -73,10 +80,62 @@
  "    }\n"
  "}\n"
  "static int wrap(int i, int n, bool w) { if (w) { i %= n; return i < 0 ? i + n : i; } return clamp(i, 0, n - 1); }\n"
@@ -96,7 +97,7 @@
  "    if (has) {\n"
  "        int w = int(tx.get_width()), h = int(tx.get_height());\n"
  "        bool wu = u.a.w != 0, wv = u.b.x != 0;\n"
-@@ -85,18 +143,35 @@
+@@ -85,18 +144,35 @@
  "            tex = tx.read(p);\n"
  "            if (ck && kt.read(p).x != 0) discard_fragment();\n"
  "        } else {\n"
@@ -141,7 +142,7 @@
  "            if (ck && kw > 0.5f) discard_fragment();\n"
  "            tex = acc;\n"
  "        }\n"
-@@ -108,13 +183,27 @@
+@@ -108,13 +184,27 @@
  "    if (u.d.z != 0) { float f = clamp(in.spec.w, 0.0f, 1.0f); col.xyz = col.xyz * f + u.fogc.xyz * (1 - f); }\n"
  "    return col;\n"
  "}\n"
@@ -170,7 +171,7 @@
  "    int x = int(in.pos.x) - u.d.x, y = int(in.pos.y) - u.d.y;\n"
  "    if (x < 0 || y < 0 || x >= u.d.z || y >= u.d.w) discard_fragment();\n"
  "    int sx = u.s.x + x * u.s.z / u.d.z, sy = u.s.y + y * u.s.w / u.d.w;\n"
-@@ -127,6 +216,12 @@
+@@ -127,6 +217,12 @@
  "    }\n"
  "    return c;\n"
  "}\n"
@@ -183,7 +184,7 @@
  /* Between a texture and a surface's pixels, in its own format: each
   * channel's shift and width; bpp 16 or 32; rows `pitch` bytes apart. */
  "struct PK { uint4 dim; uint4 sh; uint4 bits; };\n"
-@@ -147,10 +242,32 @@
+@@ -147,10 +243,32 @@
  "    float4 c;\n"
  "    for (int i = 0; i < 4; i++) c[i] = k.bits[i] ? float((v >> k.sh[i]) & ((1u << k.bits[i]) - 1)) / float((1u << k.bits[i]) - 1) : 1.0f;\n"
  "    t.write(c, g);\n"
@@ -217,7 +218,7 @@
  typedef struct { int32_t a[4], b[4], c[4], d[4]; float tf[4], fogc[4]; } gu_t;   /* ...and U */
  typedef struct { uint32_t dim[4], sh[4], bits[4]; } gpk_t;               /* ...and PK */
  typedef struct { int32_t d[4], s[4]; uint32_t key[4], sh[4], bits[4]; } gbu_t;   /* ...and BU */
-@@ -169,13 +286,25 @@
+@@ -169,13 +287,25 @@
      uint32_t epoch;                      /* passes begun on it */
      id<MTLCommandBuffer> pending;        /* a download under way, of the colour as it was at epoch... */
      uint32_t pending_epoch;              /* ...this */
@@ -244,7 +245,7 @@
  static id<MTLRenderPipelineState> g_blit_pipe[2][2];              /* [depth?][alpha?] */
  static id<MTLDepthStencilState> g_ds[2][2][9];                    /* [enabled][write][func] */
  static id<MTLTexture> g_blank, g_blank_key;                       /* bound when a draw has no texture */
-@@ -185,6 +314,7 @@
+@@ -185,6 +315,7 @@
  static id<MTLCommandBuffer> g_last;                               /* the last committed */
  static id<MTLRenderCommandEncoder> g_enc;
  static surf_t *g_ts, *g_zs;                                       /* the pass's target and z-buffer */
@@ -252,7 +253,7 @@
  
  static grec_t **g_dirty;
  static int g_ndirty, g_cap_dirty;
-@@ -206,6 +336,72 @@
+@@ -206,6 +337,72 @@
  
  static int g_trace = -1;
  static int trace(void) { if (g_trace < 0) g_trace = getenv("HLE_METALTRACE") != NULL; return g_trace; }
@@ -325,7 +326,7 @@
  
  /* ---- records ---- */
  static grec_t *rec(surf_t *s) {
-@@ -219,6 +415,7 @@
+@@ -219,6 +416,7 @@
  static void rec_free(grec_t *r) {
      [r->pending release];
      [r->color release], [r->depth release], [r->tex release], [r->key release], [r->xfer release];
@@ -333,7 +334,7 @@
      free(r);
  }
  static void add_dirty(grec_t *r) {
-@@ -256,8 +453,11 @@
+@@ -256,8 +454,11 @@
  
  /* ---- command buffers ---- */
  static void end_pass(void);
@@ -345,7 +346,7 @@
      return g_cb;
  }
  static void commit(int wait) {
-@@ -279,6 +479,7 @@
+@@ -279,6 +480,7 @@
              free(back);
          }];
      }
@@ -353,7 +354,7 @@
      [g_cb commit];
      [g_last release];
      g_last = g_cb, g_cb = nil;
-@@ -335,29 +536,39 @@
+@@ -335,29 +537,39 @@
          ensure_xfer(r);
          memcpy(r->xfer.contents, r->s->px, (size_t)r->s->pitch * (size_t)r->s->h);
          dispatch(g_unpack, r->color, r->xfer, &k);
@@ -404,7 +405,7 @@
      }
      return r;
  }
-@@ -365,10 +576,11 @@
+@@ -365,10 +577,11 @@
  /* ---- passes ---- */
  static void flush_batch(void);
  static void end_pass(void) {
@@ -417,7 +418,7 @@
  }
  /* A pass drawing into t (and its z-buffer): its pixels go up first if
   * memory has newer ones, unless `whole` - all of it is about to be cleared. */
-@@ -383,6 +595,19 @@
+@@ -383,6 +596,19 @@
      pd.colorAttachments[0].texture = r->color;
      pd.colorAttachments[0].loadAction = MTLLoadActionLoad;
      pd.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -437,7 +438,7 @@
      if (z) {
          grec_t *zr = zbuffer(z);
          pd.depthAttachment.texture = zr->depth;
-@@ -416,8 +641,23 @@
+@@ -416,8 +642,23 @@
      default: return MTLBlendFactorOne;
      }
  }
@@ -461,7 +462,7 @@
      d.vertexFunction = g_vs, d.fragmentFunction = fs;
      d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
      d.colorAttachments[0].writeMask = !write ? MTLColorWriteMaskNone
-@@ -440,16 +680,27 @@
+@@ -440,16 +681,27 @@
  static id<MTLRenderPipelineState> pipe_for(const rstate_t *st) {
      int depth = st->target->zbuf != NULL, alpha = has_alpha(st->target);
      int blend = st->blend, src = blend ? st->srcblend : 0, dst = blend ? st->dstblend : 0;
@@ -491,7 +492,7 @@
  static id<MTLDepthStencilState> make_ds(int enabled, int write, int func) {
      static const MTLCompareFunction f[9] = { MTLCompareFunctionAlways, MTLCompareFunctionNever, MTLCompareFunctionLess,
          MTLCompareFunctionEqual, MTLCompareFunctionLessEqual, MTLCompareFunctionGreater, MTLCompareFunctionNotEqual,
-@@ -485,7 +736,23 @@
+@@ -485,7 +737,23 @@
      o->dif[0] = col->r, o->dif[1] = col->g, o->dif[2] = col->b, o->dif[3] = col->a;
      o->spec[0] = col->sr, o->spec[1] = col->sg, o->spec[2] = col->sb, o->spec[3] = v->fog;
      o->uv[0] = v->u, o->uv[1] = v->v;
@@ -515,7 +516,7 @@
  
  static void flush_batch(void) {
      if (g_bkind < 0 || !g_bcount) { g_bkind = -1; return; }
-@@ -506,13 +773,16 @@
+@@ -506,13 +774,16 @@
      gu_t u;
      memset(&u, 0, sizeof u);
      grec_t *tr = st->tex ? texture(st->tex) : NULL;
@@ -533,7 +534,7 @@
      [g_enc setFragmentTexture:tr ? tr->tex : g_blank atIndex:0];
      [g_enc setFragmentTexture:tr ? tr->key : g_blank_key atIndex:1];
      [g_enc setVertexBuffer:g_vb offset:0 atIndex:0];
-@@ -532,16 +802,43 @@
+@@ -532,16 +803,43 @@
  }
  
  /* ---- the renderer ---- */
@@ -577,7 +578,7 @@
      }
  }
  static void m_line(const rstate_t *st, const rvert_t *a, const rvert_t *b) {
-@@ -565,9 +862,10 @@
+@@ -565,9 +863,10 @@
          flush_batch();
          int depth = t->zbuf != NULL, colour = (flags & 1) != 0;
          if ((flags & 2) && !depth && !colour) return;
@@ -589,7 +590,7 @@
          [g_enc setRenderPipelineState:p];
          [g_enc setDepthStencilState:g_ds[depth && (flags & 2)][depth && (flags & 2)][8]];
          MTLScissorRect sr = { (NSUInteger)l, (NSUInteger)tp, (NSUInteger)(r - l), (NSUInteger)(b - tp) };
-@@ -600,13 +898,60 @@
+@@ -600,13 +899,60 @@
      ensure_xfer(r);
      dispatch(g_pack, r->color, r->xfer, &k);
      r->pending = [cb() retain], r->pending_epoch = r->epoch;
@@ -651,7 +652,7 @@
      r->gen = r->s->gen, r->stale = 0;
  }
  /* One surface's pixels into memory, now: DirectDraw is about to touch it. */
-@@ -614,17 +959,54 @@
+@@ -614,17 +960,54 @@
      @autoreleasepool {
          if (g_bkind >= 0 && (g_bst.tex == s || g_bst.target == s)) flush_batch();
          grec_t *r = (grec_t *)s->gpu;
@@ -706,7 +707,7 @@
  /* Every surface the GPU holds newer pixels of, into memory. */
  static void m_sync(void) {
      @autoreleasepool {
-@@ -636,6 +1018,7 @@
+@@ -636,6 +1019,7 @@
                  finish_download(g_dirty[i--]);           /* it may have left the list */
              }
          for (int i = 0; i < g_ndirty; i++) start_download(g_dirty[i]);
@@ -714,7 +715,7 @@
          commit(1);
          while (g_ndirty) {
              grec_t *r = g_dirty[0];
-@@ -651,19 +1034,224 @@
+@@ -651,19 +1035,230 @@
   * waits for the GPU. With none on its way (the first flip, or one after a
   * flip of pixels from memory), the flip waits for its own. The front stays newer on the GPU than in memory until
   * DirectDraw touches it. */
@@ -742,14 +743,19 @@
 -static void show_none(void) { g_show = g_coming = -1, g_show_s = NULL; }
 +static int g_gpu_frame = -1;                                      /* m_frame's choice, when on the GPU */
 +static int g_prev_show = -1;                                      /* the frame shown before g_show, done on the GPU */
++/* The ring entry of the last flip made on the GPU (-1: that flip was not),
++ * and during a flip the one before it: the frame of latency at 60 and 120
++ * (gta2_present_pick.h) is the flip before, also when the presenter lost
++ * its frame in between (a download of the front marks it written). */
++static int g_last_flip = -1, g_flip_chain = -1;
 +int hle_metal_direct;
 +/* Called after a flip's frame is copied into ring entry `slot`, with the
 + * command buffer that copies it (committed after): work there is done when
 + * the frame is (GTA2's bloom). */
 +void (*hle_metal_flip_hook)(void *cmdbuf, void *frame, int slot, const uint32_t bits[4]);
 +/* Direct presentation: wait for the newest frame's copy (1, the default:
-+ * the frame of its own tick on screen), or show the one before while the
-+ * newest is still on the GPU (0: no wait, a frame of latency - for 60 and
++ * the frame of its own tick on screen), or a steady frame of latency (0:
++ * on a flip the frame flipped before it, gta2_present_pick.h - for 60 and
 + * 120 frames a second, where a frame is 16 or 8 ms and a wait would hold
 + * the CPU and the GPU in turn). */
 +int hle_metal_wait_latest = 1;
@@ -908,11 +914,12 @@
 +void *hle_metal_frame(int take, int *w, int *h, uint32_t bits[4]) {
 +    if (g_gpu_frame < 0 || !g_ring_tex[g_gpu_frame]) return NULL;
 +    int i = g_gpu_frame, p = g_prev_show;
-+    if (!hle_metal_wait_latest && g_ring_cb[i] && g_ring_cb[i].status < MTLCommandBufferStatusCompleted &&
-+        p >= 0 && p != i && g_ring_on_gpu[p] && g_ring_tex[p] && g_ring_tex[p].width == g_ring_tex[i].width &&
-+        g_ring_tex[p].height == g_ring_tex[i].height &&
-+        (!g_ring_cb[p] || g_ring_cb[p].status >= MTLCommandBufferStatusCompleted)) {
-+        i = p;                                                    /* the newest is still being made: the one before */
++    /* At 60 and 120 a steady frame of latency: on a flip the frame flipped
++     * before it, each frame drawn once, in order (gta2_present_pick.h). */
++    int prev_ok = p >= 0 && p != i && g_ring_on_gpu[p] && g_ring_tex[p] && g_ring_tex[p].width == g_ring_tex[i].width &&
++                  g_ring_tex[p].height == g_ring_tex[i].height;
++    if (gta2_present_pick_prev(hle_metal_wait_latest, hle_dd_flipping(), prev_ok)) {
++        i = p;
 +        if (take) g_st_present_prev++;
 +    }
 +    if (w) *w = (int)g_ring_fmt[i].dim[0];
@@ -941,7 +948,7 @@
      if (busy) return NULL;
      busy = 1;
      for (int i = 0; i < g_ndirty; i++) {
-@@ -680,29 +1268,71 @@
+@@ -680,29 +1275,72 @@
      /* The game has stopped flipping: its last frame, once it is down. */
      if (g_coming >= 0 && g_coming != g_show && hle_ticks_ms() - g_flip_ms > 100 &&
          g_ring_cb[g_coming].status >= MTLCommandBufferStatusCompleted) g_show = g_coming;
@@ -952,7 +959,7 @@
 + * presentation none the presenter drew in its last `lag` frames. */
 +static int ring_free(void) {
 +    for (int i = 0; i < RING; i++) {
-+        if (i == g_show || i == g_prev_show) continue;      /* shown, or the fallback while g_show is made */
++        if (i == g_show || i == g_prev_show || i == g_flip_chain) continue;   /* shown, the fallback, the flip before */
 +        if (hle_metal_direct && g_ring_taken[i] && g_taken - g_ring_taken[i] <= (uint64_t)g_lag) continue;
 +        return i;
 +    }
@@ -999,7 +1006,8 @@
 +        if (hle_metal_flip_hook) hle_metal_flip_hook(cb(), g_ring_tex[i], i, k.bits);
 +        g_ring_on_gpu[i] = 1, g_ring_fmt[i] = k, g_ring_taken[i] = 0;
 +        g_st_direct++;
-+        if (g_show >= 0 && g_ring_on_gpu[g_show]) g_prev_show = g_show;   /* a fallback while i is made */
++        g_prev_show = g_flip_chain >= 0 && g_ring_on_gpu[g_flip_chain] ? g_flip_chain : -1;   /* the flip before: shown while i is made */
++        g_last_flip = i;
 +    } else {
 +        NSUInteger n = (NSUInteger)r->s->pitch * (NSUInteger)r->s->h;
 +        if (!g_ring[i] || g_ring[i].length < n) {
@@ -1021,7 +1029,7 @@
      if (g_show < 0 || g_show_s != r->s) {               /* nothing to show yet (memory's pixels are older): this one, now */
          [g_ring_cb[i] waitUntilCompleted];
          g_show = i, g_show_s = r->s, g_coming = -1;
-@@ -721,8 +1351,16 @@
+@@ -721,8 +1359,16 @@
  
  /* ---- DirectDraw's side ---- */
  static void m_free(surf_t *s) {
@@ -1038,11 +1046,11 @@
      grec_t *r = (grec_t *)s->gpu;
      if (!r) return;
      forget_dirty(r);
-@@ -745,8 +1383,11 @@
+@@ -745,8 +1391,11 @@
       * (gen + 1) after this. */
      if (b) b->s = front, b->gen = front->gen + 1, b->stale = !b_ok && !b->dirty;
      if (f) f->s = back, f->gen = back->gen, f->stale = !f_ok && !f->dirty;
-+    g_st_flips++;
++    g_st_flips++, g_flip_chain = g_last_flip, g_last_flip = -1;   /* a flip not made on the GPU breaks the chain */
 +    stats_flip();
 +    stats_tick();
      if (b && b->dirty) @autoreleasepool { show_flip(b); }
@@ -1051,7 +1059,7 @@
  }
  /* A blit on the GPU, when either end has newer pixels there: the
   * destination becomes the GPU's. Not for a surface onto itself, nor
-@@ -768,7 +1409,8 @@
+@@ -768,7 +1417,8 @@
          /* An empty destination is no pass at all: nothing changes. */
          if ((dl > d->w || dt > d->h || dr < 0 || db < 0)) return 1;
          begin_pass(d, 0);
@@ -1061,7 +1069,7 @@
          [g_enc setDepthStencilState:g_ds[0][0][8]];
          int l = dl < 0 ? 0 : dl, t = dt < 0 ? 0 : dt, r = dr > d->w ? d->w : dr, b = db > d->h ? d->h : db;
          if (l >= r || t >= b) return 1;
-@@ -796,6 +1438,36 @@
+@@ -796,6 +1446,36 @@
      return 1;
  }
  
@@ -1098,7 +1106,7 @@
  static const d3d_gpu_t g_metal = { "metal", m_triangle, m_line, m_clear, m_end_scene, m_sync };
  
  int hle_d3d_metal_enable(void) {
-@@ -812,11 +1484,17 @@
+@@ -812,11 +1492,17 @@
          g_vs = [lib newFunctionWithName:@"vs"], g_fs = [lib newFunctionWithName:@"fs"];
          g_fs_clear = [lib newFunctionWithName:@"fs_clear"];
          g_fs_blit = [lib newFunctionWithName:@"fs_blit"];
@@ -1117,7 +1125,7 @@
          for (int d = 0; d < 2; d++)
              for (int c = 0; c < 2; c++)
                  for (int a = 0; a < 2; a++) g_clear_pipe[d][c][a] = make_pipe(g_fs_clear, d, 0, 0, 0, c, a);
-@@ -826,6 +1504,7 @@
+@@ -826,6 +1512,7 @@
              for (int w = 0; w < 2; w++)
                  for (int f = 0; f < 9; f++) g_ds[e][w][f] = make_ds(e, w, f);
          g_pipes = [[NSMutableDictionary alloc] init];
@@ -1125,7 +1133,7 @@
          g_blank = new_tex(MTLPixelFormatBGRA8Unorm, 1, 1, MTLTextureUsageShaderRead, MTLStorageModeShared);
          g_blank_key = new_tex(MTLPixelFormatR8Uint, 1, 1, MTLTextureUsageShaderRead, MTLStorageModeShared);
          uint32_t white = 0xFFFFFFFFu;
-@@ -837,6 +1516,9 @@
+@@ -837,6 +1524,9 @@
          hle_dd_sync_hook = m_touch;
          hle_dd_blit_hook = m_blit;
          hle_dd_frame_hook = m_frame;
