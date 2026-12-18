@@ -29,6 +29,8 @@
 #     android/app/java/io/github/gta2recomp/TouchLayout.java, javac --release 11).
 # 13. The parity judge, tools/android/parity_check.py
 #     (tests/android/parity_check_test.py).
+# 14. The two 3D views call the same shared helpers (tests/android/view3d_shared_test.py):
+#     a helper the Mac's view calls and the tablet's does not is a gap.
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -504,6 +506,9 @@ C
 
 # The parity judge (tools/android/parity_check.py) against session folders made here.
 python3 -I "$REPO/tests/android/parity_check_test.py"
+
+# The Vulkan 3D view calls the shared helpers the Mac's Metal view calls.
+python3 -I "$REPO/tests/android/view3d_shared_test.py"
 
 # The 51 Mac GPU symbols: the checker against listings made here, then the last build's objects.
 python3 -I "$REPO/tests/android/check_gpu_symbols_test.py"

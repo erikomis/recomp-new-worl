@@ -53,6 +53,7 @@ int gta_menu_gta2_radar(void);
 int gta_menu_gta2_dist3d(void);                      /* gta_menu.c: F10's "3D distance", 0 near, 1 far, 2 farther */
 extern float gta2_light_ambient(void);
 extern float gta2_fps_alpha(void);
+extern int gta2_fps_sprite_tick(uint32_t spr, int32_t pos[3], uint16_t *angle);   /* gta2_fps.c */
 extern double gta2_ui_scale_applied(uint32_t w, uint32_t h);
 int gta2_hd_on(void);                                   /* gta2_hd.c: an HD tile pack is on (drawn in 2D only here) */
 
@@ -458,6 +459,13 @@ static void capture(const rstate_t *st, const rvert_t *a, const rvert_t *b, cons
         s->corner[k][0] = (float)(int32_t)MEM32(shape + 0x0C + 8u * (uint32_t)k) / 16384.0f;
         s->corner[k][1] = (float)(int32_t)MEM32(shape + 0x10 + 8u * (uint32_t)k) / 16384.0f;
         s->corner[k][2] = z;
+    }
+    /* With --fps the place and angle are blended for this draw, the corners not: they go with the sprite (v3d_spr_follow) */
+    int32_t tick_q[3];
+    uint16_t tick_ang;
+    if (gta2_fps_sprite_tick(g_pend_va, tick_q, &tick_ang)) {
+        const float tick_pos[2] = { (float)tick_q[0] / 16384.0f, (float)tick_q[1] / 16384.0f };
+        v3d_spr_follow(s->corner, tick_pos, v3d_heading_of_ang16(tick_ang), s->pos, s->heading);
     }
     g_spr_bilinear = st->bilinear;
 }

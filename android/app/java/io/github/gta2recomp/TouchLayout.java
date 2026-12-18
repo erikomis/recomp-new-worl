@@ -17,13 +17,14 @@ package io.github.gta2recomp;
  *   y      w-0.22s,    h-0.36s  0.075s    Special
  *   lb     w-0.34s,    h-0.50s  0.06s     the previous weapon
  *   rb     w-0.10s,    h-0.50s  0.06s     the next weapon
- *   start  w-0.205s,   0.23s    0.05s     Esc
- *   f10    w-0.325s,   0.23s    0.05s     the F10 menu (a key, not a pad button)
- * and cam(), the 3D view's Cam button, w-0.085s, 0.23s, 0.05s.
+ *   start  cam-0.12s,  0.23s    0.05s     Esc
+ *   f10    cam-0.24s,  0.23s    0.05s     the F10 menu (a key, not a pad button)
+ * and cam(), the 3D view's Cam button, 0.23s down, at w-0.18s or further left: 0.03s clear of the weapon and ammo
+ * at their widest (widescreen off, the HUD at w/640).
  *
  * None of them covers the game's HUD (hud(): the 3D view's radar in the lower left, the cash, multiplier, lives and
- * hearts in the top right, the wanted level in the top middle, the respect bars in the top left): Esc, F10 and Cam
- * sit in a row under the top-right group, the stick above and right of the radar, the car's steering right of it
+ * hearts in the top right with the weapon and its ammo under them, the wanted level in the top middle, the respect bars in the top left): Esc, F10 and Cam
+ * sit in a row under the top-right group, left of the weapon, the stick above and right of the radar, the car's steering right of it
  * (or above it in a view too narrow for that).
  */
 final class TouchLayout {
@@ -50,8 +51,8 @@ final class TouchLayout {
             { w - 0.22 * s, h - 0.36 * s, 0.075 * s },
             { w - 0.34 * s, h - 0.50 * s, 0.06 * s },
             { w - 0.10 * s, h - 0.50 * s, 0.06 * s },
-            { w - 0.205 * s, 0.23 * s, 0.05 * s },
-            { w - 0.325 * s, 0.23 * s, 0.05 * s },
+            { camX(w, h) - 0.12 * s, 0.23 * s, 0.05 * s },
+            { camX(w, h) - 0.24 * s, 0.23 * s, 0.05 * s },
         };
         int[][] out = new int[c.length][3];
         for (int i = 0; i < c.length; i++)
@@ -59,10 +60,17 @@ final class TouchLayout {
         return out;
     }
 
-    /** The 3D view's Cam button (GTA III controls), {cx, cy, r}: right of Esc, in the row under the top-right HUD. */
+    /** The 3D view's Cam button (GTA III controls), {cx, cy, r}: right of Esc, in the row under the top-right HUD, left of the weapon. */
     static int[] cam(int w, int h) {
         double s = Math.min(w, h);
-        return new int[] { (int) Math.round(w - 0.085 * s), (int) Math.round(0.23 * s), (int) Math.round(0.05 * s) };
+        return new int[] { (int) Math.round(camX(w, h)), (int) Math.round(0.23 * s), (int) Math.round(0.05 * s) };
+    }
+
+    /** The Cam button's x, the row's right end: w-0.18s, or further left to keep 0.03s from the weapon and ammo as wide as
+     *  hud() makes them with or without widescreen (the layout does not know the setting; w/640 is the wider scale). */
+    private static double camX(int w, int h) {
+        double s = Math.min(w, h), sc = Math.max(w / 640.0, (long) w * 3 > (long) h * 4 ? h / 480.0 : 0);
+        return Math.min(w - 0.18 * s, w - 56 * sc - 0.08 * s);
     }
 
     // ---- the game's HUD, which no control may cover ---------------------------------------------------
@@ -72,11 +80,13 @@ final class TouchLayout {
     // than 4:3, h / 480, each part anchored to the real left, middle or right (src/macos/gta2_widescreen.c's k_anchor);
     // else w / 640. The parts' extents in virtual pixels, measured on the tablet (scratch fix-3d-device sky-after/sky4.png,
     // 3504x2190, h / 480 = 4.5625) and rounded up: the respect bars 99 x 76 from the top left; the cash, the multiplier,
-    // the lives and the hearts 139 x 41 from the top right. The wanted level's heads (anchored to the middle) are given
+    // the lives and the hearts 139 x 41 from the top right; under them the weapon's picture and its ammo count, 51 x 103
+    // from the top right (scratch android-parity ctl1/g0.png, a machine pistol with 11, x 3274..3504, y to 470). The wanted level's heads (anchored to the middle) are given
     // 224 x 48 around the top middle, a margin over GTA2's row of up to six heads (not measured). The 3D view's radar is
     // gta2_view3d_radar.h's disc: diameter 0.20h, 0.04h from the left and bottom edges (the HUD scale 1).
-    static final String[] HUD_NAMES = { "radar", "cash, multiplier, lives and hearts", "wanted level", "respect bars" };
-    static final int HUD_RADAR = 0, HUD_RIGHT = 1, HUD_WANTED = 2, HUD_RESPECT = 3, HUD_COUNT = 4;
+    static final String[] HUD_NAMES = { "radar", "cash, multiplier, lives and hearts", "wanted level", "respect bars",
+                                        "weapon and ammo" };
+    static final int HUD_RADAR = 0, HUD_RIGHT = 1, HUD_WANTED = 2, HUD_RESPECT = 3, HUD_WEAPON = 4, HUD_COUNT = 5;
 
     /** The HUD's rectangles {left, top, right, bottom} in a w x h view, HUD_NAMES' order. */
     static float[][] hud(int w, int h, boolean widescreen) {
@@ -87,6 +97,7 @@ final class TouchLayout {
             { w - 145 * sc, 0, w, 46 * sc },
             { w / 2f - 112 * sc, 0, w / 2f + 112 * sc, 48 * sc },
             { 0, 0, 104 * sc, 80 * sc },
+            { w - 56 * sc, 0, w, 108 * sc },
         };
     }
 
