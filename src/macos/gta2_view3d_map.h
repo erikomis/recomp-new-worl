@@ -100,7 +100,7 @@ uint64_t v3d_chunk_hash(const v3d_dmap_t *m, int cx, int cy);   /* 64-bit xor-mu
 typedef struct { uint32_t tick; int have, next, draws, last_draws; } v3d_sweep_t;   /* zeroed: no round yet */
 int  v3d_sweep_next(v3d_sweep_t *s, uint32_t tick, int range[2][2]);   /* this draw's chunks: n ranges [from, to), n 0..2 */
 void v3d_sweep_done(v3d_sweep_t *s, uint32_t tick);                     /* all 256 checked at this draw (the map made whole) */
-int      v3d_solid(const v3d_dmap_t *m, float x, float y, float z);  /* 1: the camera stops here: a road, pavement or field block (a slope to its lid), or an air block's wall */
+int      v3d_solid(const v3d_dmap_t *m, float x, float y, float z);  /* 1: the camera stops here: a road, pavement or field block (a slope to its lid), an air block's wall, or the closed half of a drawn diagonal wall */
 /* A slope code's (1-44, the slope byte >> 2) direction (0 up, 1 down, 2 left,
  * 3 right) and its lid's heights at the low and the high edge (0..1 of the
  * block); -1 for any other code. The one formula block_faces, v3d_solid and

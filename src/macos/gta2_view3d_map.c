@@ -612,19 +612,54 @@ void v3d_sweep_done(v3d_sweep_t *s, uint32_t tick) {
  * block made the camera collapse onto the player wherever the player stood in
  * one. In an air block only a side that is a wall (bit 10) and not flat, with
  * a non-flat opposite, stops the camera, within WALL_BAND of its edge, so that
- * a ray across it (steps of 0.1) has a sample in the band. */
+ * a ray across it (steps of 0.1) has a sample in the band. A diagonal wall
+ * (45-48) whose diagonal face is drawn (a tile in its word, as block_faces
+ * takes it, and not flat) stops it in its closed half, and on that side within
+ * WALL_BAND of the face, past the block's own edges too: that face is drawn
+ * one-sided toward the open corner and nothing is drawn behind it, so an eye
+ * there saw the void past the city's faces, the sky's colour (wil's start
+ * yard: x 156 y 139 z 2, the eye in the closed half; x 157 y 138 z 2, a ray
+ * across the face 0.007 from its end, where the closed half is too thin for a
+ * sample, into the building behind it: a white wedge over the GTA III camera's
+ * view). */
 #define WALL_BAND 0.12f
+/* A drawn diagonal wall's closed side at (fx, fy), in the block's own units
+ * (outside 0..1 for a point in a neighbouring cell): its closed half, or the
+ * closed side within WALL_BAND of the face. */
+static int diag_closed(const uint8_t *b, float fx, float fy) {
+    int code = b[11] >> 2;
+    if ((b[11] & 3) || code < 45 || code > 48) return 0;   /* block_faces' mode 1: the open corner NW, NE, SW, SE; left word for 45, 47 */
+    unsigned d = rd16(b + 2 * (code == 45 || code == 47 ? L : R));
+    if (!has_tile(d) || (d & 0x1000)) return 0;
+    float ox = (code == 46 || code == 48), oy = (code >= 47);
+    float g = (ox ? 1 - fx : fx) + (oy ? 1 - fy : fy) - 1;  /* along the face's normal, toward the closed corner; 0 on the face */
+    if (g < 0) return 0;
+    if (fx >= 0 && fx < 1 && fy >= 0 && fy < 1) return 1;
+    float ax = 1 - ox, ay = oy, ux = ox - ax, uy = (1 - oy) - ay;   /* the face: from (ax, ay) along (ux, uy), |u|^2 = 2 */
+    float t = ((fx - ax) * ux + (fy - ay) * uy) * 0.5f;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    float qx = fx - ax - t * ux, qy = fy - ay - t * uy;
+    return qx * qx + qy * qy < WALL_BAND * WALL_BAND;
+}
 int v3d_solid(const v3d_dmap_t *m, float x, float y, float z) {
     if (z < 0) return 1;                                /* below the map: the ground */
     if (x < 0 || y < 0 || x >= 256 || y >= 256 || z >= 8) return 0;
-    const uint8_t *b = v3d_block(m, (int)x, (int)y, (int)z);
-    if (!b) return 0;
-    float fx = x - floorf(x), fy = y - floorf(y), fz = z - floorf(z);
-    int code = b[11] >> 2;
-    if (b[11] & 3) {
+    int ix = (int)x, iy = (int)y, iz = (int)z;
+    float fx = x - ix, fy = y - iy, fz = z - iz;
+    const uint8_t *b = v3d_block(m, ix, iy, iz);
+    if (b && (b[11] & 3)) {
+        int code = b[11] >> 2;
         if (code < 1 || code > 44) return 1;
         return fz < slope_at(code, fx, fy);         /* the heights as block_faces infers them */
     }
+    for (int dy = -1; dy <= 1; dy++)                /* this cell's diagonal wall, and a neighbour's within WALL_BAND */
+        for (int dx = -1; dx <= 1; dx++) {
+            if ((dx < 0 && fx >= WALL_BAND) || (dx > 0 && fx <= 1 - WALL_BAND) || (dy < 0 && fy >= WALL_BAND) ||
+                (dy > 0 && fy <= 1 - WALL_BAND)) continue;
+            const uint8_t *n = dx || dy ? v3d_block(m, ix + dx, iy + dy, iz) : b;
+            if (n && diag_closed(n, fx - dx, fy - dy)) return 1;
+        }
+    if (!b) return 0;
     for (int e = 0; e < 4; e++) {
         unsigned w = rd16(b + 2 * e), o = rd16(b + 2 * (e ^ 1));
         if (!has_tile(w) || !(w & 0x400) || (w & 0x1000) || (o & 0x1000)) continue;

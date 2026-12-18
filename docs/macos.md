@@ -1109,7 +1109,22 @@ r cos a)). The camera's own heading is 0 north and clockwise, so it takes
 π − a (`v3d_heading_of_ang16`). Until 10 December 2026 it took a itself,
 which is right east and west but turned north and south round: the camera
 sat in front of a player going north or south, looking back at them
-(`work/camfix/`).
+(`work/camfix/`). The ray is marched in steps of 0.1 and stops at
+`v3d_solid`: a road, pavement or field block up to its slope, an air block's
+wall within 0.12 of its side, and a drawn diagonal wall (slopes 45-48) on its
+closed side, in its closed half and within 0.12 of its face, past the block's
+own corners too. That face is drawn one-sided toward the open corner with
+nothing behind it. Until 18 December 2026 the ray went through it, and the
+eye stood in the void behind the city's faces: a flat white wedge, the day
+sky's colour, over part of the view. This showed in wil's start yard, seen
+once on the tablet. On the Mac a scripted turn reproduced it: the camera
+turned west at x 156 y 139 z 2 gave 16 of 700 frames. Turned north at
+x 157 y 138 z 2, it crossed the face 0.01 from its end, where the closed
+half is thinner than a step, and gave 10 of 1400 frames. Night shows the
+same place dark, not white. With the closed side counted, seven runs gave
+0 of 7300 frames, two of them at the second place. There the eye stops
+short of the wall and looks down at the player. `gta2_view3d_map_test`
+checks both rays on wil.
 
 **How far it sees.** While the 3D view draws, the game's render rectangle is
 widened 4 times about its centre (F = 4) for the frame's draw and put back

@@ -431,6 +431,55 @@ static void test_solid(void) {
     CHECK(v3d_solid(&S.m, 5.5f, 5.1f, 2.8f) && !v3d_solid(&S.m, 5.5f, 5.9f, 2.5f) && v3d_solid(&S.m, 5.5f, 5.9f, 2.05f), "slope");
 }
 
+/* A diagonal wall (45-48) in an air block: its face is drawn one-sided, toward the open corner, and nothing is drawn
+ * behind it, so the camera's ray stops in its closed half (wil's start yard, x 156 y 139 z 2: 48 with a tiled right word
+ * without the wall bit; the GTA III camera went through it and showed the void behind, the sky's colour, as a white
+ * wedge). The open half stays air; a flat diagonal (drawn both sides, a see-through fence) and an untiled one stop
+ * nothing. */
+static void test_solid_diagonal(void) {
+    /* 48, down-right: open SE, the diagonal from NE to SW in the right word */
+    reset(); blk(1, 0x0C00, 0x20AD, 0x0C00, 0, 0, 48); S.blk[12 + 11] = 48 << 2; put(5, 5, 2, 1);
+    CHECK(v3d_solid(&S.m, 5.2f, 5.2f, 2.5f) && v3d_solid(&S.m, 5.787f, 5.134f, 2.7f), "48: the closed NW half");
+    CHECK(!v3d_solid(&S.m, 5.9f, 5.9f, 2.5f) && !v3d_solid(&S.m, 5.887f, 5.134f, 2.7f), "48: the open SE half");
+    CHECK(!v3d_solid(&S.m, 5.2f, 5.2f, 3.5f), "48: not above the block");
+    /* past its end, on the closed side within the band: a ray across the face 0.007 from its NE end is in the closed
+     * half for 0.007 only, so the cells beyond (nothing in them here, as in wil's x 157 y 137 z 2) stop it there */
+    CHECK(v3d_solid(&S.m, 5.993f, 4.95f, 2.5f) && v3d_solid(&S.m, 6.03f, 4.9f, 2.5f), "48: the closed side past the NE end");
+    CHECK(v3d_solid(&S.m, 4.95f, 6.05f, 2.5f), "48: the closed side past the SW end");
+    CHECK(!v3d_solid(&S.m, 5.993f, 4.8f, 2.5f) && !v3d_solid(&S.m, 6.05f, 5.05f, 2.5f) && !v3d_solid(&S.m, 5.05f, 6.05f, 2.5f),
+          "48: beyond the band, or the open side, past the ends");
+    {   /* every ray across the face, at any place along it and any angle into the closed side, meets a sample 0.1
+         * apart (collide's march) that stops it */
+        int missed = 0;
+        for (int a = 0; a <= 100; a++)
+            for (int k = -8; k <= 8; k++) {
+                float cx = 6.0f - a / 100.0f, cy = 5.0f + a / 100.0f;           /* on the face */
+                float th = 0.785398f + k * 0.18f, dx = -cosf(th), dy = -sinf(th); /* into the closed NW side */
+                float o = (k * 37 + a * 13) % 10 / 100.0f;                        /* where the samples fall */
+                int hit = 0;
+                for (int i = 0; i < 12 && !hit; i++) {
+                    float s = o + i * 0.1f;
+                    hit = v3d_solid(&S.m, cx + dx * s, cy + dy * s, 2.5f);
+                }
+                missed += !hit;
+            }
+        CHECK(missed == 0, "48: %d rays across the face missed", missed);
+    }
+    /* 45, up-left: open NW, the left word */
+    reset(); blk(1, T, 0, 0, 0, 0, 45); S.blk[12 + 11] = 45 << 2; put(5, 5, 2, 1);
+    CHECK(v3d_solid(&S.m, 5.9f, 5.9f, 2.5f) && !v3d_solid(&S.m, 5.1f, 5.1f, 2.5f), "45: closed SE, open NW");
+    /* 46, up-right: open NE, the right word; 47, down-left: open SW, the left word */
+    reset(); blk(1, 0, T, 0, 0, 0, 46); S.blk[12 + 11] = 46 << 2; put(5, 5, 2, 1);
+    CHECK(v3d_solid(&S.m, 5.1f, 5.9f, 2.5f) && !v3d_solid(&S.m, 5.9f, 5.1f, 2.5f), "46: closed SW, open NE");
+    reset(); blk(1, T, 0, 0, 0, 0, 47); S.blk[12 + 11] = 47 << 2; put(5, 5, 2, 1);
+    CHECK(v3d_solid(&S.m, 5.9f, 5.1f, 2.5f) && !v3d_solid(&S.m, 5.1f, 5.9f, 2.5f), "47: closed NE, open SW");
+    /* the word that is not the diagonal's does not make it one; a flat or untiled diagonal is passed */
+    reset(); blk(1, T, 0, 0, 0, 0, 48); S.blk[12 + 11] = 48 << 2; put(5, 5, 2, 1);
+    CHECK(!v3d_solid(&S.m, 5.2f, 5.2f, 2.5f), "48 with only a left word: nothing drawn on the diagonal");
+    reset(); blk(1, 0, T | 0x1000, 0, 0, 0, 48); S.blk[12 + 11] = 48 << 2; put(5, 5, 2, 1);
+    CHECK(!v3d_solid(&S.m, 5.2f, 5.2f, 2.5f), "48 flat: drawn both sides, passed");
+}
+
 /* ---- ambient occlusion marks ---- */
 static void put_col(int x, int y, int z0, const int *blocks, int n) {   /* n blocks stacked from level z0 */
     S.base[y * 256 + x] = S.ncol;
@@ -699,6 +748,26 @@ static int real_maps(void) {
         for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) for (int z = 0; z < 8; z++) if (v3d_block(&m, x, y, z)) blocks++;
         CHECK(bad == 0, "%s: %zu corners/uv/tiles out of range", names[k], bad);
         CHECK(total > 0, "%s: no faces", names[k]);
+        if (k == 0) {
+            /* wil's start yard: the GTA III camera's ray (pivot 0.4 over the player at 157.89,139.13,2; the boom 2
+             * blocks west at 90 degrees) crosses the diagonal wall at (156,139,2); a sample in its closed half
+             * stops it before x 156, past which the map has no faces (the white wedge) */
+            int stop = 0;
+            for (int i = 1; i <= 20 && !stop; i++) {
+                float s = i / 20.0f;
+                stop = v3d_solid(&m, 157.887f - 2.0f * s, 139.134f, 2.4f + 0.536f * s) ? i : 0;
+            }
+            CHECK(stop > 0 && 157.887f - 2.0f * stop / 20.0f > 156.0f, "wil: the start yard's diagonal wall does not stop the camera's ray (%d)", stop);
+            /* the same yard, the player at 157.99,138.22 and the boom 2 blocks north at 180 degrees: the ray crosses
+             * the diagonal wall at (157,138,2) 0.01 from its NE end, into the building (x 157 y 137 z 2: no faces
+             * inside, its roof at z 4 and 5); it stops before y 138 */
+            stop = 0;
+            for (int i = 1; i <= 20 && !stop; i++) {
+                float s = i / 20.0f;
+                stop = v3d_solid(&m, 157.9897f, 138.2232f - 2.0f * s, 2.4f + 0.536f * s) ? i : 0;
+            }
+            CHECK(stop > 0 && 138.2232f - 2.0f * stop / 20.0f > 137.88f, "wil: the ray north past the diagonal wall's end is not stopped (%d)", stop);
+        }
         printf("%s: %zu faces (lid %zu, left %zu, right %zu, top %zu, bottom %zu) from %zu blocks in the grid, %u block types; "
                "the 256 chunks hashed in %.2f ms\n", names[k], total, counts[0], counts[1], counts[2], counts[3], counts[4], blocks,
                m.nblocks, best);
@@ -709,7 +778,7 @@ static int real_maps(void) {
 
 int main(void) {
     test_cube(); test_air_and_zero_faces(); test_flat_pair(); test_slope_26(); test_slope_7(); test_slope_45();
-    test_diagonal_wall_45(); test_diagonal_walls_46_48(); test_diagonal_slopes_49_52(); test_partial_53_61(); test_rotation_flip_uv(); test_chunk_hash_changes(); test_solid();
+    test_diagonal_wall_45(); test_diagonal_walls_46_48(); test_diagonal_slopes_49_52(); test_partial_53_61(); test_rotation_flip_uv(); test_chunk_hash_changes(); test_solid(); test_solid_diagonal();
     test_sweep_covers(); test_sweep_finds_change();
     test_ao_wall_on_floor(); test_ao_inner_corner(); test_ao_diagonal_corner(); test_ao_flat_fence(); test_ao_air_building();
     test_ao_across_chunks(); test_ao_slope_lid(); test_ao_out_faces(); test_ao_water_none(); test_chunks_grow(); test_ao_factor();
