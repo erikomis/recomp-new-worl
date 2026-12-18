@@ -706,9 +706,35 @@ uses against the game's own every frame (with the option off).
 between the game's 30 Hz ticks, with the camera and objects (position and
 rotation) blended between the last two ticks; the game itself still runs at 30 ticks a second, so its
 speed and behaviour are unchanged (the picture is up to a tick behind).
-At these rates the window shows the newest frame the GPU has finished rather
-than waiting for the one being made, so 4K holds 120 (one refresh of extra
-display latency); at 30 every tick shows its own frame, as before.
+At these rates the window shows, at each flip, the frame flipped before it
+rather than waiting for the one being made, so 4K holds 120 (a steady frame
+of extra display latency) and every frame is shown once, in order; at 30
+every tick shows its own frame, as before. (It showed the newest frame the
+GPU had finished: which one that was changed from flip to flip, so one frame
+in five to fifteen was shown twice and the next never, `src/macos/gta2_present_pick.h`.)
+In the 3D view, a car and anything else that stands on a sprite's world
+corners is carried to the blended place and angle with its sprite
+(`v3d_spr_follow`): the game keeps the corners at the tick, so those moved
+once a tick, a tick ahead of the camera, while the rest moved every frame.
+
+`GTA2_FRAME_DUMP=DIR:START_TICK:COUNT[:MAXW]` (a diagnostic; unset, nothing
+runs) writes every frame the window shows for a flip, from world tick
+START_TICK on, COUNT of them, to `DIR/frames.rgb` (raw RGB24, a box-filtered
+mip level of the shown picture no wider than MAXW, 960 by default), with a
+line per frame in `DIR/frames.txt`: its index, world tick, milliseconds since
+the first, width, height, the flipping draw's blend between ticks (at 60 and
+120 the frame shown is the draw before it), whether the present was a flip's,
+and an id of the texture shown. It draws on its own queue and
+writes from its own thread; a frame with all eight buffers busy is skipped
+and counted at the end. Encode and scan it for one-frame blinks:
+
+```sh
+ffmpeg -f rawvideo -pix_fmt rgb24 -s 640x360 -r 100 -i DIR/frames.rgb -c:v libx264rgb -qp 0 cap.mp4
+python3 flicker_scan.py cap.mp4      # /Users/Shared/r1sweep/tools/flicker_scan.py, needs numpy
+```
+
+Don't set `GTA_SHOTS` with it: that sends the frames through memory, and they
+are not shown from the GPU any more.
 
 Status saves are written to `plyslotN.svg.tmp` and renamed over the save once
 complete, so a crash or a full disk mid-save leaves the previous save as it

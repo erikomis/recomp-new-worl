@@ -20,6 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
+#include <unistd.h>
+#include <dispatch/dispatch.h>
 #include "win32hle.h"
 #include "gta2_hle_extensions.h"
 #include "gta2_gamma.h"
@@ -70,6 +73,144 @@ static void capture(id<MTLTexture> frame, int w, int h, const uint32_t bits[3], 
     [g_cap_tex getBytes:g_cap_px bytesPerRow:(NSUInteger)w * 4 fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h)
             mipmapLevel:0];
     g_capture(g_cap_px, w, h, w * 4, 32);                /* BGRA in memory: XRGB8888 */
+}
+
+/* GTA2_FRAME_DUMP=DIR:START_TICK:COUNT[:MAXW], a diagnostic for flicker:
+ * every frame the presenter shows for a flip, from world tick START_TICK on,
+ * COUNT of them, appended to DIR/frames.rgb (raw RGB24, no header) with a
+ * line per frame in DIR/frames.txt (index, world tick, ms since the first,
+ * width, height, the flipping draw's blend gta2_fps_alpha (at 60 and 120
+ * the frame shown is the draw before it, gta2_present_pick.h); then whether this
+ * present is a flip's, the presents and flips since the last frame written,
+ * and an id of the texture shown: the same id twice running is the same
+ * frame drawn twice). The same draw as the screen's, into a texture of ours, a
+ * box-filtered mip level of it no wider than MAXW (960) read back; on the
+ * dump's own queue, written by a thread of its own, so the game never waits
+ * unless all its buffers are busy (then the frame is skipped, and counted).
+ * Unset, nothing here runs. docs/macos.md shows how to encode and scan it. */
+#define DUMP_SLOTS 8
+static struct {
+    int on, count, maxw, n, skipped, w, h, level;
+    uint32_t start;
+    FILE *raw, *idx;
+    uint64_t t0;
+    uint64_t flips, flips_dumped, flips_last, hooks;
+    id<MTLCommandQueue> q;
+    dispatch_queue_t io;
+    id<MTLTexture> tex[DUMP_SLOTS];
+    id<MTLBuffer> buf[DUMP_SLOTS];
+    volatile int busy[DUMP_SLOTS];
+} g_dump;
+static void dump_start(void) {
+    const char *v = getenv("GTA2_FRAME_DUMP");
+    if (!v || !*v) return;
+    char spec[1024];
+    snprintf(spec, sizeof spec, "%s", v);
+    char *f[4] = { spec, NULL, NULL, NULL };
+    for (int i = 1; i < 4; i++) { char *c = f[i - 1] ? strchr(f[i - 1], ':') : NULL; if (c) *c = 0, f[i] = c + 1; }
+    g_dump.start = f[1] ? (uint32_t)strtoul(f[1], NULL, 10) : 0;
+    g_dump.count = f[2] ? atoi(f[2]) : 600;
+    g_dump.maxw = f[3] ? atoi(f[3]) : 960;
+    if (g_dump.count <= 0 || g_dump.maxw < 64) { fprintf(stderr, "[dump] GTA2_FRAME_DUMP=DIR:START_TICK:COUNT[:MAXW]\n"); return; }
+    char path[1100];
+    snprintf(path, sizeof path, "%s/frames.rgb", spec);
+    g_dump.raw = fopen(path, "wb");
+    snprintf(path, sizeof path, "%s/frames.txt", spec);
+    g_dump.idx = g_dump.raw ? fopen(path, "w") : NULL;
+    if (!g_dump.raw || !g_dump.idx) { fprintf(stderr, "[dump] %s: cannot write\n", spec); return; }
+    g_dump.io = dispatch_queue_create("gta2.framedump", DISPATCH_QUEUE_SERIAL);
+    g_dump.on = 1;
+    fprintf(stderr, "[dump] the shown frames from world tick %u, %d of them, to %s\n", g_dump.start, g_dump.count, spec);
+}
+static void dump_frame(id<MTLTexture> t, int w, int h, const uint32_t bits[3], const uint8_t lut[3][256]) {
+    if (g_dump.n >= g_dump.count) return;
+    g_dump.hooks++;
+    if (g_dump.flips == g_dump.flips_dumped) return;     /* a repaint, not a flip's frame */
+    uint32_t tick = MEM16(0x005E5BF8u);                  /* the world tick (gta2_replay.c's TICK_VA) */
+    if (tick < g_dump.start) return;
+    g_dump.flips_dumped = g_dump.flips;
+    id<MTLDevice> dev = t.device;
+    if (!g_dump.q) g_dump.q = [dev newCommandQueue];
+    if (g_dump.w != w || g_dump.h != h) {                /* a new size: wait for the old buffers, make new ones */
+        dispatch_sync(g_dump.io, ^{});
+        for (int i = 0; i < DUMP_SLOTS; i++) {
+            while (g_dump.busy[i]) usleep(1000);
+            [g_dump.tex[i] release], [g_dump.buf[i] release];
+            g_dump.tex[i] = nil, g_dump.buf[i] = nil;
+        }
+        int level = 0;
+        while ((w >> level) > g_dump.maxw) level++;
+        g_dump.w = w, g_dump.h = h, g_dump.level = level;
+    }
+    int s = -1;
+    for (int i = 0; i < DUMP_SLOTS && s < 0; i++) if (!__atomic_load_n(&g_dump.busy[i], __ATOMIC_ACQUIRE)) s = i;
+    if (s < 0) { g_dump.skipped++; return; }
+    int L = g_dump.level, ow = w >> L, oh = h >> L;
+    if (ow < 1) ow = 1;
+    if (oh < 1) oh = 1;
+    if (!g_dump.tex[s]) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                     width:(NSUInteger)w height:(NSUInteger)h mipmapped:L > 0];
+        d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, d.storageMode = MTLStorageModePrivate;
+        g_dump.tex[s] = [dev newTextureWithDescriptor:d];
+        g_dump.buf[s] = [dev newBufferWithLength:(NSUInteger)ow * (NSUInteger)oh * 4 options:MTLResourceStorageModeShared];
+    }
+    if (!g_dump.tex[s] || !g_dump.buf[s] || !g_dump.q) return;
+    MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
+    pd.colorAttachments[0].texture = g_dump.tex[s];
+    pd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    pd.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> c = [g_dump.q commandBuffer];
+    id<MTLRenderCommandEncoder> e = [c renderCommandEncoderWithDescriptor:pd];
+    int ok = gta2_metal_present_encode(e, t, w, h, bits, lut) == 0;
+    [e endEncoding];
+    if (!ok) return;                                     /* the command buffer is dropped uncommitted */
+    id<MTLBlitCommandEncoder> b = [c blitCommandEncoder];
+    if (L > 0) [b generateMipmapsForTexture:g_dump.tex[s]];
+    [b copyFromTexture:g_dump.tex[s] sourceSlice:0 sourceLevel:(NSUInteger)L sourceOrigin:MTLOriginMake(0, 0, 0)
+            sourceSize:MTLSizeMake((NSUInteger)ow, (NSUInteger)oh, 1) toBuffer:g_dump.buf[s] destinationOffset:0
+     destinationBytesPerRow:(NSUInteger)ow * 4 destinationBytesPerImage:(NSUInteger)ow * (NSUInteger)oh * 4];
+    [b endEncoding];
+    extern float gta2_fps_alpha(void);                   /* gta2_fps.c: this draw's blend between the last two ticks */
+    float alpha = gta2_fps_alpha();
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!g_dump.n) g_dump.t0 = now;
+    int n = g_dump.n++;
+    double ms = (double)(now - g_dump.t0) / 1e6;
+    __atomic_store_n(&g_dump.busy[s], 1, __ATOMIC_RELEASE);
+    id<MTLBuffer> buf = g_dump.buf[s];
+    FILE *raw = g_dump.raw, *idx = g_dump.idx;
+    int last = g_dump.n == g_dump.count;
+    int flip = hle_dd_flipping(), hooks = (int)g_dump.hooks, nflips = (int)(g_dump.flips - g_dump.flips_last);
+    unsigned tid = (unsigned)(((uintptr_t)t >> 4) & 0xFFFF);
+    g_dump.hooks = 0, g_dump.flips_last = g_dump.flips;
+    [c addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        int good = done.status == MTLCommandBufferStatusCompleted;
+        dispatch_async(g_dump.io, ^{
+            if (good) {
+                const uint8_t *px = (const uint8_t *)buf.contents;
+                uint8_t *row = (uint8_t *)malloc((size_t)ow * 3);
+                for (int y = 0; row && y < oh; y++) {
+                    const uint8_t *p = px + (size_t)y * (size_t)ow * 4;
+                    for (int x = 0; x < ow; x++) row[3 * x] = p[4 * x + 2], row[3 * x + 1] = p[4 * x + 1], row[3 * x + 2] = p[4 * x];
+                    fwrite(row, 1, (size_t)ow * 3, raw);
+                }
+                free(row);
+                fprintf(idx, "%d %u %.2f %d %d %.3f flip %d presents %d flips %d tex %04x\n", n, tick, ms, ow, oh, alpha, flip,
+                        hooks, nflips, tid);
+                fflush(raw), fflush(idx);                /* a run may end at any frame (the watchdog's _exit) */
+            } else {
+                fprintf(idx, "%d %u %.2f failed\n", n, tick, ms);
+            }
+            __atomic_store_n(&g_dump.busy[s], 0, __ATOMIC_RELEASE);
+            if (last) {
+                fprintf(idx, "# %d frames, %d skipped (all buffers busy)\n", g_dump.count, g_dump.skipped);
+                fflush(raw), fflush(idx);
+                fprintf(stderr, "[dump] %d frames written, %d skipped\n", g_dump.count, g_dump.skipped);
+            }
+        });
+    }];
+    [c commit];
 }
 
 /* With the scaler on, the frame is taken when screen.c asks for the target's
@@ -125,6 +266,7 @@ static int gpu_hook(void *encoder, int w, int h) {
             g_captured_once = 1, g_last_capture = now;
             capture(t, w, h, bits, lut);
         }
+        if (g_dump.on) dump_frame(t, w, h, bits, lut);   /* GTA2_FRAME_DUMP */
     }
     return 1;
 }
@@ -132,6 +274,7 @@ static int gpu_hook(void *encoder, int w, int h) {
 /* Each flip's frame, on the GPU: its bloom, in the command buffer that copies it. */
 static void flip_hook(void *cmdbuf, void *frame, int slot, const uint32_t bits[4]) {
     static int told, told_sc;
+    g_dump.flips++;                                      /* GTA2_FRAME_DUMP: a new frame to show */
     if (gta2_metal_present_bloom_frame(cmdbuf, frame, slot, bits) != 0 && !told) {
         told = 1;
         fprintf(stderr, "[present] bloom: a frame's levels could not be made; shown without it\n");
@@ -245,6 +388,7 @@ int gta2_present_start(void (*cap)(const uint8_t *px, int w, int h, int pitch, i
     hle_screen_gpu_size_hook = size_hook;
     hle_metal_flip_hook = flip_hook;
     hle_metal_direct = 1, g_on = 1;
+    dump_start();                                        /* GTA2_FRAME_DUMP, a diagnostic: unset, nothing */
     if (g_scaler_want) gta2_present_scaler(g_scaler_want);   /* --scaler, given before the device was there */
     picture_reapply();                                   /* SMAA, chosen before the device was there */
     picture_apply();                                     /* ambient occlusion needs g_on */
