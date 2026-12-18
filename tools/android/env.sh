@@ -168,16 +168,27 @@ tablet_preflight() {
     tablet_wake
 }
 
-# tablet_wake: KEYCODE_WAKEUP, then a keyguard dismissed (wm dismiss-keyguard, then KEYCODE_MENU, which
-# dismisses one with no PIN on this tablet). Returns 0 once no keyguard shows. Else it prints the smoke's
-# exit-2 line on stdout and returns 2: "device locked" while one shows, "device unavailable" when what
-# dumpsys window says cannot be read (fail closed: an empty answer is never "no keyguard"). The wake and
-# keyguard steps of the preflight, and of session.sh's dismiss_keyguard (a test that wakes the tablet
-# mid-run).
+# tablet_wake: KEYCODE_WAKEUP until dumpsys power says Awake (three tries), then a keyguard dismissed (wm
+# dismiss-keyguard, then KEYCODE_MENU, which dismisses one with no PIN on this tablet). Returns 0 once the
+# tablet is awake and no keyguard shows. Else it prints the smoke's exit-2 line on stdout and returns 2:
+# "device asleep" when it does not wake, "device locked" while a keyguard shows, "device unavailable" when
+# what dumpsys window says cannot be read (fail closed: an empty answer is never "no keyguard"). A game
+# started on a sleeping screen gets no surface and stops at boot with no Vulkan device: it looks like a
+# hang and is not (the screen sleeps after 30 s on this tablet). The wake and keyguard steps of the
+# preflight, of launch.sh, and of session.sh's dismiss_keyguard (a test that wakes the tablet mid-run).
 tablet_wake() {
-    local kg
-    $ADB shell input keyevent KEYCODE_WAKEUP </dev/null
-    sleep 1
+    local kg wake try
+    for try in 1 2 3; do
+        $ADB shell input keyevent KEYCODE_WAKEUP </dev/null
+        sleep 1
+        wake=$($ADB shell dumpsys power </dev/null | grep -o 'mWakefulness=[A-Za-z]*' | head -1 | cut -d= -f2)
+        _pf_say "tablet after the wake-up ($try): ${wake:-unknown}"
+        [[ $wake == Awake ]] && break
+    done
+    if [[ $wake != Awake ]]; then
+        print -r -- "SMOKE FAIL: device asleep (mWakefulness ${wake:-unreadable} after three KEYCODE_WAKEUP)"
+        return 2
+    fi
     kg=$(_pf_keyguard)
     _pf_say "keyguard showing after the wake-up: ${kg:-unknown}"
     if [[ $kg == true ]]; then

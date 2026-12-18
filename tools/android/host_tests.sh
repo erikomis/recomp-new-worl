@@ -234,7 +234,9 @@ FAKE
 )
 
 # A fake adb on PATH for the next three blocks: it keeps the tablet's files/ in $FAKE_DEV, answers what
-# tablet_preflight and launch.sh ask from FAKE_* variables, and logs every call.
+# tablet_preflight and launch.sh ask from FAKE_* variables, and logs every call. KEYCODE_WAKEUP wakes it
+# (the file awake next to $FAKE_DEV: Awake from then on, the launcher in front when FAKE_TOP is empty)
+# unless FAKE_NOWAKE is set.
 fake_adb_bin() {
     mkdir -p "$1/bin" "$1/dev"
     cat > "$1/bin/adb" <<'FAKE'
@@ -259,8 +261,10 @@ case "$*" in
 "shell cmd package list packages"*) echo "package:io.github.gta2recomp uid:10321" ;;
 "shell date"*) echo "01-01 00:00:00.000" ;;
 "shell am start"*) echo "Starting: Intent" ;;
-"shell dumpsys power") echo "  mWakefulness=$FAKE_WAKE" ;;
-"shell dumpsys activity activities") [ -n "$FAKE_TOP" ] && echo "  topResumedActivity=ActivityRecord{1 u0 $FAKE_TOP t1}" ;;
+"shell input keyevent KEYCODE_WAKEUP") [ -n "$FAKE_NOWAKE" ] || touch "$FAKE_DEV/../awake" ;;
+"shell dumpsys power") if [ -f "$FAKE_DEV/../awake" ]; then echo "  mWakefulness=Awake"; else echo "  mWakefulness=$FAKE_WAKE"; fi ;;
+"shell dumpsys activity activities") top=$FAKE_TOP; [ -z "$top" ] && [ -f "$FAKE_DEV/../awake" ] && top=com.launcher/.Home
+    [ -n "$top" ] && echo "  topResumedActivity=ActivityRecord{1 u0 $top t1}" ;;
 "shell dumpsys window") [ -n "$FAKE_KG" ] && echo "  isKeyguardShowing=$FAKE_KG" ;;
 "shell cmd package resolve-activity"*) echo "com.launcher/.Home" ;;
 *"exec uinput -"*) echo "remote pid 4242"; touch "$FAKE_DEV/../ui.on"; cat > /dev/null; rm -f "$FAKE_DEV/../ui.on" ;;
@@ -278,7 +282,7 @@ FAKE
     fake_adb_bin "$tmp/pf"
     export FAKE_DEV=$tmp/pf/dev PATH=$tmp/pf/bin:$PATH
     fail() { print -r -- "preflight: FAIL, $*" >&2; exit 1 }
-    pf() { zsh -f -c 'source "$1"; tablet_preflight 2>/dev/null' zsh "$REPO/tools/android/env.sh"; }
+    pf() { rm -f "$tmp/pf/awake"; zsh -f -c 'source "$1"; tablet_preflight 2>/dev/null' zsh "$REPO/tools/android/env.sh"; }
     out=$(FAKE_WAKE=Awake FAKE_TOP= FAKE_KG=false pf) && fail "an awake tablet with no readable front app passed"
     [[ $out == "SMOKE FAIL: device unavailable (the tablet is awake"* ]] || fail "awake, no front app: '$out'"
     out=$(FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG= pf) && fail "an unreadable keyguard passed"
@@ -288,14 +292,17 @@ FAKE
     out=$(FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG=false pf) || fail "an asleep tablet with no keyguard: '$out'"
     out=$(FAKE_WAKE=Awake FAKE_TOP=io.github.gta2recomp/.GTA2Activity FAKE_KG=false pf) || fail "our app in front: '$out'"
     out=$(FAKE_WAKE= FAKE_TOP= FAKE_KG=false pf) && fail "no wakefulness passed"
-    print "preflight: unreadable front app or keyguard fail closed; asleep, our app in front and no keyguard pass"
+    out=$(FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG=false FAKE_NOWAKE=1 pf) && fail "a tablet that does not wake passed"
+    [[ $out == "SMOKE FAIL: device asleep"* ]] || fail "no wake: '$out'"
+    (( $(grep -c KEYCODE_WAKEUP "$tmp/pf/calls.log") >= 3 )) || fail "fewer than three wake-ups before giving up"
+    print "preflight: unreadable front app or keyguard and a tablet that stays asleep fail closed; asleep then woken, our app in front and no keyguard pass"
 )
 
 # launch.sh ARGSFILE: files/args.txt on the tablet is ARGSFILE read back; without it a stale args.txt (and
 # env.txt) is deleted; ENVFILE alone leaves no args.txt.
 (
     fake_adb_bin "$tmp/ln"
-    export FAKE_DEV=$tmp/ln/dev PATH=$tmp/ln/bin:$PATH GTA2_DEVICE_LOCK=$tmp/ln.lock
+    export FAKE_DEV=$tmp/ln/dev PATH=$tmp/ln/bin:$PATH GTA2_DEVICE_LOCK=$tmp/ln.lock FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG=false
     mkdir "$GTA2_DEVICE_LOCK"
     print -r -- "recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
     fail() { print -r -- "launch args: FAIL, $*" >&2; exit 1 }
@@ -313,7 +320,13 @@ FAKE
     [[ ! -e $FAKE_DEV/args.txt && ! -e $FAKE_DEV/env.txt ]] || fail "a launch with no files left env.txt or args.txt"
     rc=0; zsh "$REPO/tools/android/launch.sh" "$tmp/ln.env" "$tmp/no-such" >/dev/null 2>&1 || rc=$?
     (( rc == 1 )) || fail "a missing ARGSFILE gave exit $rc, not 1"
-    print "launch.sh ARGSFILE: pushed and read back, deleted when not given"
+    rm -f "$tmp/ln/awake"; : > "$tmp/ln/calls.log"
+    rc=0; FAKE_NOWAKE=1 zsh "$REPO/tools/android/launch.sh" "$tmp/ln.env" >/dev/null 2>&1 || rc=$?
+    (( rc == 2 )) || fail "a tablet that stays asleep gave exit $rc, not 2"
+    ! grep -q 'am start' "$tmp/ln/calls.log" || fail "the game was started on a sleeping tablet"
+    rm -f "$tmp/ln/awake"; FAKE_KG=true; rc=0; zsh "$REPO/tools/android/launch.sh" "$tmp/ln.env" >/dev/null 2>&1 || rc=$?
+    (( rc == 2 )) || fail "a keyguard that stays up gave exit $rc, not 2"
+    print "launch.sh ARGSFILE: pushed and read back, deleted when not given; no start on a sleeping or locked tablet"
 )
 
 # session.sh against the fake adb: the cleanup read-back, the fail-closed preflight and the exit hook.

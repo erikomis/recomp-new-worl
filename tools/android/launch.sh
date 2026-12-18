@@ -20,7 +20,7 @@ envfile=${1:-} argsfile=${2:-}
 [[ -z $argsfile || -f $argsfile ]] || { print -u2 "launch: no file $argsfile"; exit 1 }
 
 device_lock_held || exit 2
-$ADB shell input keyevent KEYCODE_WAKEUP </dev/null
+line=$(tablet_wake) || { print -u2 -r -- "launch: $line"; exit 2 }   # a game started on a sleeping screen stops at boot
 $ADB shell input keyevent KEYCODE_HOME </dev/null
 $ADB shell am force-stop $PKG </dev/null
 

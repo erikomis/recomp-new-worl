@@ -297,6 +297,11 @@ Press the ENTER key to quit play. / Press the ESC key to resume play."
 
 - `SMOKE FAIL: device locked (unlock the tablet)`: the keyguard stayed up after
   wake-up and `wm dismiss-keyguard`; unlock the tablet and run again.
+- `SMOKE FAIL: device asleep`: `dumpsys power` did not say `mWakefulness=Awake`
+  after three `KEYCODE_WAKEUP`s. The preflight and `launch.sh` both wake the
+  tablet and check it is awake before the game starts. If the game starts on a
+  sleeping screen (this tablet's screen sleeps after 30 s), it gets no surface
+  and stops at boot with no Vulkan device. That looks like a hang, but it is not one.
 - `SMOKE FAIL: tablet in use`: another app was in front for 9 minutes; the smoke
   leaves it alone.
 - `SMOKE FAIL: device busy`: the device lock is held by another session.
