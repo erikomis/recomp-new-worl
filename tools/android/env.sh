@@ -23,48 +23,85 @@ export GTA2_ANDROID_BUILD=${GTA2_ANDROID_BUILD:-$REPO/build-android}
 export PCRECOMP=${PCRECOMP:-/Users/erik-martins/Desktop/pcrecomp}
 export GTA2_GAME=${GTA2_GAME:-/Users/erik-martins/Desktop/recomp-new-worl/gta2-game/extracted}
 
-# The tablet is shared with other sessions (another port's tests): a whole
-# device sequence (launch, wait, pull, stop) holds this lock, taken once
-# around it, never inside stop.sh. A mkdir lock; its owner file says
-# "recomp-new-worl <what> <date> pid <pid>". A lock whose pid is gone (or,
-# with no owner file, older than a minute) is moved to a stale name, then
-# taken. device_lock waits up to $2 seconds (default 540), then fails.
+# The tablet is shared with other sessions (other ports' tests); the rules all of them follow (Erik's,
+# 2026-12-21): one session at a time, no app started outside the lock, holds of 5 minutes or less. A
+# whole device sequence (launch, wait, pull, stop) holds this lock, taken once around it, never inside
+# stop.sh. A mkdir lock; its owner file says "recomp-new-worl <what> <date> pid <pid>", rewritten every
+# $GTA2_LOCK_BEAT seconds (20) while it is held. The queue: while waiting, $GTA2_DEVICE_LOCK.want holds
+# this pid, refreshed; someone else's .want under 6 minutes old goes first. A lock is abandoned (moved
+# to a stale name, then taken) only when its pid is dead AND its owner file is over 15 minutes old (or
+# with no owner file, the folder is); an owner line starting with "erik" (the owner's own use) never is.
+# device_lock waits up to $2 seconds (default 540), polling every $GTA2_LOCK_POLL (5), then fails.
 #   device_lock "android s0 T2 device run" || exit 2; trap device_unlock EXIT; ...
 export GTA2_DEVICE_LOCK=${GTA2_DEVICE_LOCK:-/Users/Shared/r1android/device-$GTA2_ANDROID_SERIAL.lock}
+GTA2_LOCK_BEAT=${GTA2_LOCK_BEAT:-20} GTA2_LOCK_POLL=${GTA2_LOCK_POLL:-5} GTA2_LOCK_HB=
+# _lock_beat WHAT: the heartbeat, in the background: the owner line rewritten (same pid, the time now)
+# while this shell holds the lock and lives. No output: it must not hold a caller's pipe open.
+_lock_beat() {
+    local what=$1 me=$$ owner
+    while sleep $GTA2_LOCK_BEAT; do
+        kill -0 $me 2>/dev/null || return 0
+        owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null) || return 0
+        [[ $owner == "recomp-new-worl "*" pid $me" ]] || return 0
+        print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $me" > "$GTA2_DEVICE_LOCK/owner.new" &&
+            mv -f "$GTA2_DEVICE_LOCK/owner.new" "$GTA2_DEVICE_LOCK/owner"
+    done
+}
 device_lock() {
-    local what=$1 max=${2:-540} waited=0 owner pid stale
+    local what=$1 max=${2:-540} waited=0 owner pid stale want wpid
+    local wantf=$GTA2_DEVICE_LOCK.want
     while true; do
-        if mkdir "$GTA2_DEVICE_LOCK" 2>/dev/null; then
-            print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
-            return 0
-        fi
-        owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null || true)
-        pid=${owner##* pid }
-        stale=
-        if [[ -n $owner && $pid == <-> ]]; then
-            kill -0 $pid 2>/dev/null || stale="its pid $pid is gone"
-        elif [[ -z $owner && -d $GTA2_DEVICE_LOCK && -n $(find "$GTA2_DEVICE_LOCK" -maxdepth 0 -mmin +1 2>/dev/null) ]]; then
-            stale="no owner file for over a minute"
-        fi
-        if [[ -n $stale ]]; then
-            print -u2 "device_lock: $GTA2_DEVICE_LOCK ($owner) is stale, $stale: taken over"
-            mv "$GTA2_DEVICE_LOCK" "$GTA2_DEVICE_LOCK.stale.$$" 2>/dev/null && rm -rf "$GTA2_DEVICE_LOCK.stale.$$"
-            continue
+        want=$(cat "$wantf" 2>/dev/null || true)
+        wpid=${want##* pid }
+        if [[ -n $want && $wpid != $$ && -n $(find "$wantf" -mmin -6 2>/dev/null) ]]; then
+            owner="(queue) $want"                       # someone else is first in the queue
+        else
+            print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$wantf"
+            if mkdir "$GTA2_DEVICE_LOCK" 2>/dev/null; then
+                print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
+                [[ $(cat "$wantf" 2>/dev/null) == *" pid $$" ]] && rm -f "$wantf"
+                _lock_beat "$what" >/dev/null 2>&1 </dev/null &!
+                GTA2_LOCK_HB=$!
+                return 0
+            fi
+            owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null || true)
+            pid=${owner##* pid }
+            stale=
+            if [[ $owner == erik* ]]; then
+                :                                       # the owner's own use: never abandoned
+            elif [[ -n $owner && $pid == <-> ]]; then
+                kill -0 $pid 2>/dev/null || [[ -z $(find "$GTA2_DEVICE_LOCK/owner" -mmin +15 2>/dev/null) ]] ||
+                    stale="its pid $pid is gone and its owner file is over 15 minutes old"
+            elif [[ -z $owner && -d $GTA2_DEVICE_LOCK && -n $(find "$GTA2_DEVICE_LOCK" -maxdepth 0 -mmin +15 2>/dev/null) ]]; then
+                stale="no owner file for over 15 minutes"
+            fi
+            if [[ -n $stale ]]; then
+                print -u2 "device_lock: $GTA2_DEVICE_LOCK ($owner) is abandoned, $stale: taken over"
+                mv "$GTA2_DEVICE_LOCK" "$GTA2_DEVICE_LOCK.stale.$$" 2>/dev/null && rm -rf "$GTA2_DEVICE_LOCK.stale.$$"
+                continue
+            fi
         fi
         if (( waited >= max )); then
             print -u2 "device_lock: $GTA2_DEVICE_LOCK held for ${max} s by: $owner"
+            [[ $(cat "$wantf" 2>/dev/null) == *" pid $$" ]] && rm -f "$wantf"
             return 1
         fi
         (( waited == 0 )) && print -u2 "device_lock: waiting for $GTA2_DEVICE_LOCK, held by: $owner"
-        sleep 5
-        (( waited += 5 ))
+        sleep $GTA2_LOCK_POLL
+        (( waited += GTA2_LOCK_POLL ))
     done
 }
-# Gives the lock back, only if this process holds it.
+# Gives the lock back, only if this process holds it: the heartbeat ended, the app force-stopped (ours
+# only), HOME pressed, then the lock removed.
 device_unlock() {
     local owner
     owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null || true)
-    [[ $owner == "recomp-new-worl "*" pid $$" ]] && rm -rf "$GTA2_DEVICE_LOCK"
+    if [[ $owner == "recomp-new-worl "*" pid $$" ]]; then
+        [[ -n $GTA2_LOCK_HB ]] && kill $GTA2_LOCK_HB 2>/dev/null
+        $ADB shell am force-stop $PKG </dev/null >/dev/null 2>&1
+        $ADB shell input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1
+        rm -rf "$GTA2_DEVICE_LOCK"
+    fi
     return 0
 }
 

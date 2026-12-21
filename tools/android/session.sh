@@ -74,7 +74,12 @@ session_cleanup() {
         $ADB shell run-as $PKG rm -f files/gta2/state.jsonl </dev/null >/dev/null 2>&1
     fi
     owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null)
-    [[ $owner == "recomp-new-worl "*" pid $$" ]] && rm -rf "$GTA2_DEVICE_LOCK"
+    if [[ $owner == "recomp-new-worl "*" pid $$" ]]; then       # device_unlock, written out
+        [[ -n $GTA2_LOCK_HB ]] && kill $GTA2_LOCK_HB 2>/dev/null
+        $ADB shell am force-stop $PKG </dev/null >/dev/null 2>&1
+        $ADB shell input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1
+        rm -rf "$GTA2_DEVICE_LOCK"
+    fi
 }
 
 check() { python3 -I "$TOOLS/smoke_check.py" "$@" }

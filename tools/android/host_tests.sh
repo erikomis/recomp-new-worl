@@ -275,6 +275,46 @@ FAKE
     chmod +x "$1/bin/adb"
 }
 
+# device_lock and device_unlock, the shared tablet rules (Erik's, 2026-12-21), against a lock in the
+# temporary folder and the fake adb: someone else's fresh .want goes first, a stale one does not; a dead
+# pid's lock is abandoned only once its owner file is over 15 minutes old; an "erik" lock never is; the
+# heartbeat rewrites the owner file; device_unlock force-stops our app, presses HOME, ends the heartbeat.
+(
+    fake_adb_bin "$tmp/dl"
+    export FAKE_DEV=$tmp/dl/dev PATH=$tmp/dl/bin:$PATH GTA2_DEVICE_LOCK=$tmp/dl.lock GTA2_LOCK_POLL=1 GTA2_LOCK_BEAT=1
+    fail() { print -r -- "device_lock: FAIL, $*" >&2; exit 1 }
+    old() { touch -t $(date -v-16M +%Y%m%d%H%M.%S) "$1" }
+    take() { zsh -f -c 'source "$1"; device_lock "host test" 2 2>/dev/null' zsh "$REPO/tools/android/env.sh" }
+    sleep 300 & other=$!
+    print -r -- "someone wait 2026-12-21 pid $other" > "$GTA2_DEVICE_LOCK.want"
+    take && fail "a fresh .want of someone else did not go first"
+    [[ ! -d $GTA2_DEVICE_LOCK ]] || fail "the lock was taken past a fresh .want"
+    old "$GTA2_DEVICE_LOCK.want"
+    take || fail "a .want over 6 minutes old held the lock back"
+    rm -rf "$GTA2_DEVICE_LOCK" "$GTA2_DEVICE_LOCK.want"
+    mkdir "$GTA2_DEVICE_LOCK"; print -r -- "other-game run 2026-12-21 pid 999999" > "$GTA2_DEVICE_LOCK/owner"
+    take && fail "a dead pid's lock with a fresh owner file was taken"
+    old "$GTA2_DEVICE_LOCK/owner"
+    take || fail "a dead pid's lock with an owner file over 15 minutes old was not taken"
+    rm -rf "$GTA2_DEVICE_LOCK"; mkdir "$GTA2_DEVICE_LOCK"; print -r -- "erik playing" > "$GTA2_DEVICE_LOCK/owner"
+    old "$GTA2_DEVICE_LOCK/owner"; old "$GTA2_DEVICE_LOCK"
+    take && fail "an erik lock was taken"
+    rm -rf "$GTA2_DEVICE_LOCK" "$GTA2_DEVICE_LOCK.want"; : > "$tmp/dl/calls.log"
+    zsh -f -c 'source "$1"; device_lock "host test" 2 2>/dev/null || exit 3
+        old=$(stat -f %m "$GTA2_DEVICE_LOCK/owner"); sleep 2.5
+        [[ $(stat -f %m "$GTA2_DEVICE_LOCK/owner") != $old ]] || exit 4
+        device_lock_held 2>/dev/null || exit 5
+        hb=$GTA2_LOCK_HB; device_unlock
+        [[ ! -d $GTA2_DEVICE_LOCK ]] || exit 6
+        sleep 1.5; kill -0 $hb 2>/dev/null && exit 7; exit 0' zsh "$REPO/tools/android/env.sh"
+    rc=$?
+    (( rc == 0 )) || fail "take, beat and give back: step $rc (3 take, 4 no beat, 5 not held, 6 lock left, 7 heartbeat alive)"
+    grep -q "am force-stop io.github.gta2recomp" "$tmp/dl/calls.log" || fail "device_unlock did not force-stop the app"
+    grep -q "KEYCODE_HOME" "$tmp/dl/calls.log" || fail "device_unlock did not press HOME"
+    kill $other 2>/dev/null
+    print "device_lock: the queue, the 15-minute abandon rule, erik's lock, the heartbeat and the release"
+)
+
 # tablet_preflight and tablet_wake fail closed (M23): an awake tablet whose front app cannot be read, and
 # a keyguard state that cannot be read, are "device unavailable", never "free"; a readable asleep tablet
 # with no keyguard passes.

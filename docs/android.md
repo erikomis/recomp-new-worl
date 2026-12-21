@@ -76,7 +76,17 @@ in front" preflight; without the lock they exit 2 before touching the tablet.
 
 - **Device lock.** Every device sequence takes a mkdir lock,
   `/Users/Shared/r1android/device-HND2UPL6.lock`, shared with the other port's
-  tests (AN4).
+  tests (AN4). These are the rules every session on the tablet follows (Erik's,
+  2026-12-21). One session uses the tablet at a time, and no app is started outside
+  the lock. Holds last 5 minutes or less.
+  - While it holds the lock, `device_lock` rewrites the owner file every 20 s.
+  - While it waits, it keeps `device-HND2UPL6.lock.want` fresh with its pid.
+    Someone else's `.want` that is under 6 minutes old goes first.
+  - A lock counts as abandoned only when its pid is dead and its owner file is
+    over 15 minutes old. A lock whose owner line starts with `erik` (the owner
+    using the tablet) never counts as abandoned.
+  - `device_unlock` force-stops this app (ours only), presses HOME, and removes
+    only our own lock.
 - **Never interrupt another app.** A run starts only when the tablet is asleep or
   dozing, or when this app or the launcher is in front. With another app in
   front of an awake tablet, the smoke waits up to 9 minutes, then ends with
