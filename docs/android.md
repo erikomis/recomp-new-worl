@@ -82,6 +82,10 @@ in front" preflight; without the lock they exit 2 before touching the tablet.
   - While it holds the lock, `device_lock` rewrites the owner file every 20 s.
   - While it waits, it keeps `device-HND2UPL6.lock.want` fresh with its pid.
     Someone else's `.want` that is under 6 minutes old goes first.
+  - If the lock folder stays absent for 120 s in a row while it defers, it takes
+    the lock anyway (`GTA2_LOCK_FREE`). On 2026-12-22 the queue stalled for
+    about 3 hours with the lock free, because every session deferred to another's
+    fresh `.want`. The other `.want` is left as it is.
   - A lock counts as abandoned only when its pid is dead and its owner file is
     over 15 minutes old. A lock whose owner line starts with `erik` (the owner
     using the tablet) never counts as abandoned.

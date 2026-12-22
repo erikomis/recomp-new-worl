@@ -31,10 +31,14 @@ export GTA2_GAME=${GTA2_GAME:-/Users/erik-martins/Desktop/recomp-new-worl/gta2-g
 # this pid, refreshed; someone else's .want under 6 minutes old goes first. A lock is abandoned (moved
 # to a stale name, then taken) only when its pid is dead AND its owner file is over 15 minutes old (or
 # with no owner file, the folder is); an owner line starting with "erik" (the owner's own use) never is.
+# The livelock rule (2026-12-22, after 3 hours with the lock free and every session deferring to someone
+# else's fresh .want): a waiter that has seen the lock folder absent for $GTA2_LOCK_FREE seconds (120) in a
+# row while it defers takes it anyway (mkdir is atomic; a real next waiter takes a free lock within
+# seconds), and leaves the other .want as it is.
 # device_lock waits up to $2 seconds (default 540), polling every $GTA2_LOCK_POLL (5), then fails.
 #   device_lock "android s0 T2 device run" || exit 2; trap device_unlock EXIT; ...
 export GTA2_DEVICE_LOCK=${GTA2_DEVICE_LOCK:-/Users/Shared/r1android/device-$GTA2_ANDROID_SERIAL.lock}
-GTA2_LOCK_BEAT=${GTA2_LOCK_BEAT:-20} GTA2_LOCK_POLL=${GTA2_LOCK_POLL:-5} GTA2_LOCK_HB=
+GTA2_LOCK_BEAT=${GTA2_LOCK_BEAT:-20} GTA2_LOCK_POLL=${GTA2_LOCK_POLL:-5} GTA2_LOCK_FREE=${GTA2_LOCK_FREE:-120} GTA2_LOCK_HB=
 # _lock_beat WHAT: the heartbeat, in the background: the owner line rewritten (same pid, the time now)
 # while this shell holds the lock and lives. No output: it must not hold a caller's pipe open.
 _lock_beat() {
@@ -48,15 +52,29 @@ _lock_beat() {
     done
 }
 device_lock() {
-    local what=$1 max=${2:-540} waited=0 owner pid stale want wpid
+    local what=$1 max=${2:-540} waited=0 owner pid stale want wpid defer jump free_since=
     local wantf=$GTA2_DEVICE_LOCK.want
     while true; do
         want=$(cat "$wantf" 2>/dev/null || true)
         wpid=${want##* pid }
+        defer= jump=
         if [[ -n $want && $wpid != $$ && -n $(find "$wantf" -mmin -6 2>/dev/null) ]]; then
-            owner="(queue) $want"                       # someone else is first in the queue
+            defer=1                                     # someone else is first in the queue
+            if [[ -d $GTA2_DEVICE_LOCK ]]; then
+                free_since=
+            elif [[ -z $free_since ]]; then
+                free_since=$SECONDS
+            elif (( SECONDS - free_since >= GTA2_LOCK_FREE )); then
+                print -u2 -r -- "device_lock: the lock stayed free for ${GTA2_LOCK_FREE} s while the queue's first ($want) never took it: taken"
+                defer= jump=1
+            fi
         else
-            print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$wantf"
+            free_since=
+        fi
+        if [[ -n $defer ]]; then
+            owner="(queue) $want"
+        else
+            [[ -n $jump ]] || print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$wantf"
             if mkdir "$GTA2_DEVICE_LOCK" 2>/dev/null; then
                 print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
                 [[ $(cat "$wantf" 2>/dev/null) == *" pid $$" ]] && rm -f "$wantf"
