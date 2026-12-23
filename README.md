@@ -155,6 +155,14 @@ nothing of GTA III is in this repository or its builds (below).
    that folder too, GTA2 is built as well.
 3. **Play**.
 
+For RecompLauncher (the current SDK) the repo carries `recomplauncher.json`
+beside `launcher/launcher.json`, which older launchers still read. It lists
+GTA1 and GTA2 as two games, asks for your copy as the `game` input, runs
+`Setup.cmd` / `setup.sh` to build (`-Yes -Game <your copy>`) and starts
+`Play.cmd` / `play.sh`. The launcher reads it only from a release: the release
+zip must carry it at the top, next to `Setup.cmd`, `setup.sh`, `Play.cmd`,
+`play.sh` and the sources the setup builds from. GTA2 builds on macOS only.
+
 ### The setup script
 
 **Windows:**

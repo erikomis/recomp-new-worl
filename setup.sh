@@ -23,10 +23,10 @@ FORCE=0; YES=0; GAME_ARG=""; TARGETS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --force) FORCE=1 ;;
-    --yes) YES=1 ;;
-    --game-dir|--targets)
+    --yes|-Yes) YES=1 ;;   # -Yes and -Game: the same arguments as tools/setup.ps1, so one manifest serves both
+    --game-dir|--targets|-Game)
       [ $# -ge 2 ] || { echo "usage: ./setup.sh [--game-dir DIR] [--targets gta2] [--yes] [--force]: $1 needs a value" >&2; exit 2; }
-      if [ "$1" = --game-dir ]; then GAME_ARG=$2; else TARGETS=$2; fi
+      if [ "$1" = --game-dir ] || [ "$1" = -Game ]; then GAME_ARG=$2; else TARGETS=$2; fi
       shift ;;
     *) echo "usage: ./setup.sh [--game-dir DIR] [--targets gta2] [--yes] [--force]" >&2; exit 2 ;;
   esac
@@ -110,6 +110,12 @@ PY=$ROOT/.venv/bin/python
 if [ -z "$PCRECOMP" ]; then
   PCRECOMP=$(cd .. && pwd)/pcrecomp-gta
   [ -f "$PCRECOMP/tools/lift/drive32.py" ] || PCRECOMP=$(cd .. && pwd)/pcrecomp
+fi
+# Missing: fetched at the commit docs/macos.md names (GTA2's build checks the
+# win32hle files it patches), as launcher/launcher.json's sources did.
+PCRECOMP_REF=1f2ec771184a0efee103cdc60a69d6eed1f970c1
+if [ ! -f "$PCRECOMP/runtime/win32hle/host.c" ] && [ ! -e "$PCRECOMP" ]; then
+  run "Fetching pcrecomp" sh -c "git clone -q https://github.com/sp00nznet/pcrecomp '$PCRECOMP' && git -C '$PCRECOMP' checkout -q $PCRECOMP_REF"
 fi
 [ -f "$PCRECOMP/runtime/win32hle/host.c" ] || fail "pcrecomp is not beside this folder: git clone https://github.com/sp00nznet/pcrecomp ../pcrecomp"
 export PCRECOMP
