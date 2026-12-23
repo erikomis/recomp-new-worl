@@ -26,7 +26,7 @@ export GTA2_GAME=${GTA2_GAME:-/Users/erik-martins/Desktop/recomp-new-worl/gta2-g
 # The tablet is shared with other sessions (other ports' tests); the rules all of them follow (Erik's,
 # 2026-12-21): one session at a time, no app started outside the lock, holds of 5 minutes or less. A
 # whole device sequence (launch, wait, pull, stop) holds this lock, taken once around it, never inside
-# stop.sh. A mkdir lock; its owner file says "recomp-new-worl <what> <date> pid <pid>", rewritten every
+# stop.sh. A mkdir lock; its owner file says "gta2 recomp-new-worl <what> <date> pid <pid>", rewritten every
 # $GTA2_LOCK_BEAT seconds (20) while it is held. The queue: while waiting, $GTA2_DEVICE_LOCK.want holds
 # this pid, refreshed; someone else's .want under 6 minutes old goes first. A lock is abandoned (moved
 # to a stale name, then taken) only when its pid is dead AND its owner file is over 15 minutes old (or
@@ -38,6 +38,30 @@ export GTA2_GAME=${GTA2_GAME:-/Users/erik-martins/Desktop/recomp-new-worl/gta2-g
 # device_lock waits up to $2 seconds (default 540), polling every $GTA2_LOCK_POLL (5), then fails.
 #   device_lock "android s0 T2 device run" || exit 2; trap device_unlock EXIT; ...
 export GTA2_DEVICE_LOCK=${GTA2_DEVICE_LOCK:-/Users/Shared/r1android/device-$GTA2_ANDROID_SERIAL.lock}
+# The tablet's priority (Erik's, 2026-12-23): $GTA2_PRIO_FILE lists tiers of tags (the first word of a
+# want/owner line; ours is "gta2"); a lower tier goes first. A fresh (< 6 min) want of a better tier holds
+# us back even when the lock is free; a want of a worse tier (or an unlisted tag) is not deferred to.
+# With no priority file the old queue rule stands (every fresh foreign want goes first).
+GTA2_LOCK_TAG="gta2 recomp-new-worl"
+export GTA2_PRIO_FILE=${GTA2_PRIO_FILE:-/Users/Shared/r1android/device-priority.txt}
+# _prio_tier TAG: the tag's tier in $GTA2_PRIO_FILE (9 if not listed, or no file).
+_prio_tier() {
+    [[ -f $GTA2_PRIO_FILE ]] || { print 9; return }
+    awk -v t="$1" '$1 ~ /^[0-9]+$/ { for (i = 2; i <= NF; i++) if (t ~ ("^" $i "$")) { print $1; f = 1; exit } }
+                   END { if (!f) print 9 }' "$GTA2_PRIO_FILE"
+}
+# _prio_better PREFIX: 0 when a fresh want file PREFIX*want* (the lock's path without ".lock", so both
+# device-HND2UPL6.lock.want and device-HND2UPL6.want count) has a better tier than ours; its line in $REPLY.
+_prio_better() {
+    [[ -f $GTA2_PRIO_FILE ]] || return 1
+    local mine=$(_prio_tier gta2) f line
+    for f in ${1}*want*(N.); do
+        [[ -n $(find "$f" -mmin -6 2>/dev/null) ]] || continue
+        line=$(head -1 "$f" 2>/dev/null); [[ -n $line ]] || continue
+        (( $(_prio_tier "${line%% *}") < mine )) && { REPLY=$line; return 0 }
+    done
+    return 1
+}
 GTA2_LOCK_BEAT=${GTA2_LOCK_BEAT:-20} GTA2_LOCK_POLL=${GTA2_LOCK_POLL:-5} GTA2_LOCK_FREE=${GTA2_LOCK_FREE:-120} GTA2_LOCK_HB=
 # _lock_beat WHAT: the heartbeat, in the background: the owner line rewritten (same pid, the time now)
 # while this shell holds the lock and lives. No output: it must not hold a caller's pipe open.
@@ -46,8 +70,8 @@ _lock_beat() {
     while sleep $GTA2_LOCK_BEAT; do
         kill -0 $me 2>/dev/null || return 0
         owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null) || return 0
-        [[ $owner == "recomp-new-worl "*" pid $me" ]] || return 0
-        print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $me" > "$GTA2_DEVICE_LOCK/owner.new" &&
+        [[ $owner == "$GTA2_LOCK_TAG "*" pid $me" ]] || return 0
+        print -r -- "$GTA2_LOCK_TAG $what $(date '+%Y-%m-%d %H:%M:%S') pid $me" > "$GTA2_DEVICE_LOCK/owner.new" &&
             mv -f "$GTA2_DEVICE_LOCK/owner.new" "$GTA2_DEVICE_LOCK/owner"
     done
 }
@@ -58,8 +82,11 @@ device_lock() {
         want=$(cat "$wantf" 2>/dev/null || true)
         wpid=${want##* pid }
         defer= jump=
-        if [[ -n $want && $wpid != $$ && -n $(find "$wantf" -mmin -6 2>/dev/null) ]]; then
-            defer=1                                     # someone else is first in the queue
+        if _prio_better "${GTA2_DEVICE_LOCK%.lock}"; then
+            defer=1 free_since= want=$REPLY             # a better tier is waiting: never take it, even free
+        elif [[ -n $want && $wpid != $$ && -n $(find "$wantf" -mmin -6 2>/dev/null) ]] &&
+             { [[ ! -f $GTA2_PRIO_FILE ]] || (( $(_prio_tier "${want%% *}") <= $(_prio_tier gta2) )); }; then
+            defer=1                                     # someone of our tier or better is first in the queue
             if [[ -d $GTA2_DEVICE_LOCK ]]; then
                 free_since=
             elif [[ -z $free_since ]]; then
@@ -74,9 +101,9 @@ device_lock() {
         if [[ -n $defer ]]; then
             owner="(queue) $want"
         else
-            [[ -n $jump ]] || print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$wantf"
+            [[ -n $jump ]] || print -r -- "$GTA2_LOCK_TAG $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$wantf"
             if mkdir "$GTA2_DEVICE_LOCK" 2>/dev/null; then
-                print -r -- "recomp-new-worl $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
+                print -r -- "$GTA2_LOCK_TAG $what $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
                 [[ $(cat "$wantf" 2>/dev/null) == *" pid $$" ]] && rm -f "$wantf"
                 _lock_beat "$what" >/dev/null 2>&1 </dev/null &!
                 GTA2_LOCK_HB=$!
@@ -114,7 +141,7 @@ device_lock() {
 device_unlock() {
     local owner
     owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null || true)
-    if [[ $owner == "recomp-new-worl "*" pid $$" ]]; then
+    if [[ $owner == "$GTA2_LOCK_TAG "*" pid $$" ]]; then
         [[ -n $GTA2_LOCK_HB ]] && kill $GTA2_LOCK_HB 2>/dev/null
         $ADB shell am force-stop $PKG </dev/null >/dev/null 2>&1
         $ADB shell input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1
@@ -160,7 +187,7 @@ device_lock_held() {
     local owner pid p=$$ i
     owner=$(cat "$GTA2_DEVICE_LOCK/owner" 2>/dev/null || true)
     pid=${owner##* pid }
-    if [[ $owner == "recomp-new-worl "* && $pid == <-> ]]; then
+    if [[ $owner == "$GTA2_LOCK_TAG "* && $pid == <-> ]]; then
         # Up the parent chain from this shell; ps answers nothing once the chain has ended.
         for (( i = 0; i < 64; i++ )); do
             [[ $p == $pid ]] && return 0

@@ -86,6 +86,13 @@ in front" preflight; without the lock they exit 2 before touching the tablet.
     the lock anyway (`GTA2_LOCK_FREE`). On 2026-12-22 the queue stalled for
     about 3 hours with the lock free, because every session deferred to another's
     fresh `.want`. The other `.want` is left as it is.
+  - Priority tiers (Erik's, 2026-12-23), from
+    `/Users/Shared/r1android/device-priority.txt`. The games closest to a stable
+    30 fps go first, and GTA2 is in tier 3. Our want and owner lines start with
+    the tag `gta2`. A fresh want of a better tier (`device-HND2UPL6*want*`) holds
+    us back even when the lock is free; the 120 s rule does not override it. A
+    worse tier's want, or an unlisted tag's, is not deferred to.
+    `GTA2_PRIO_FILE` points elsewhere (the host tests use that).
   - A lock counts as abandoned only when its pid is dead and its owner file is
     over 15 minutes old. A lock whose owner line starts with `erik` (the owner
     using the tablet) never counts as abandoned.

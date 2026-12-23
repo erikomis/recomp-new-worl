@@ -113,7 +113,7 @@ tablet_case() {
 (
     export GTA2_DEVICE_LOCK=$tmp/device.lock
     mkdir "$GTA2_DEVICE_LOCK"
-    owner() { print -r -- "recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $1" > "$GTA2_DEVICE_LOCK/owner" }
+    owner() { print -r -- "gta2 recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $1" > "$GTA2_DEVICE_LOCK/owner" }
     child() { zsh -f -c 'source "$1" && device_lock_held' zsh "$REPO/tools/android/env.sh" 2>/dev/null }
     fail() { print -r -- "device_lock_held: FAIL, $*" >&2; exit 1 }
     owner $$
@@ -194,7 +194,7 @@ FAKE
     done
     export GTA2_DEVICE_LOCK=$tmp/touch.lock
     mkdir "$GTA2_DEVICE_LOCK"
-    print -r -- "recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
+    print -r -- "gta2 recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
     calls() { : > "$FAKE_ADB_LOG"; zsh "$REPO/tools/android/touch.sh" "$@" > "$tmp/touch.out" 2>&1 || fail "touch.sh $* exited $?: $(<$tmp/touch.out)"
               grep '^shell' "$FAKE_ADB_LOG" | tr '\n' ';' }
     [[ $(calls tap rb) == "shell input tap 3285 1095;" ]] || fail "tap rb: $(<$FAKE_ADB_LOG)"
@@ -283,6 +283,7 @@ FAKE
 (
     fake_adb_bin "$tmp/dl"
     export FAKE_DEV=$tmp/dl/dev PATH=$tmp/dl/bin:$PATH GTA2_DEVICE_LOCK=$tmp/dl.lock GTA2_LOCK_POLL=1 GTA2_LOCK_BEAT=1
+    export GTA2_PRIO_FILE=$tmp/no-priority-file     # the queue rules alone; the tiers are tested below
     fail() { print -r -- "device_lock: FAIL, $*" >&2; exit 1 }
     old() { touch -t $(date -v-16M +%Y%m%d%H%M.%S) "$1" }
     take() { zsh -f -c 'source "$1"; device_lock "host test" 2 2>/dev/null' zsh "$REPO/tools/android/env.sh" }
@@ -297,6 +298,23 @@ FAKE
     zsh -f -c 'source "$1"; GTA2_LOCK_FREE=1 device_lock "host test" 3 2>/dev/null' zsh "$REPO/tools/android/env.sh" \
         && fail "the livelock rule took a lock that was held"
     rm -rf "$GTA2_DEVICE_LOCK"
+    # The tiers: a better tier's fresh want (either file name) holds us back even with the lock free and
+    # the livelock rule due; an unlisted (worse) tag's fresh want is not deferred to.
+    print -l "1 r1.* r2.*" "3 pes13.* gta2.*" > $tmp/prio.txt
+    print -r -- "r1 bench 2026-12-23 pid $other" > "$tmp/dl.want"
+    zsh -f -c 'source "$1"; GTA2_PRIO_FILE=$2 GTA2_LOCK_FREE=1 device_lock "host test" 3 2>/dev/null' zsh "$REPO/tools/android/env.sh" $tmp/prio.txt \
+        && fail "the lock was taken while a better tier (r1) waited"
+    rm -f "$tmp/dl.want"; rm -rf "$GTA2_DEVICE_LOCK"
+    print -r -- "newgame run 2026-12-23 pid $other" > "$GTA2_DEVICE_LOCK.want"
+    zsh -f -c 'source "$1"; GTA2_PRIO_FILE=$2 device_lock "host test" 2 2>/dev/null' zsh "$REPO/tools/android/env.sh" $tmp/prio.txt \
+        || fail "an unlisted (worse-tier) want held the lock back"
+    [[ $(<$GTA2_DEVICE_LOCK/owner) == "gta2 recomp-new-worl host test "* ]] || fail "the owner line does not start with the gta2 tag"
+    rm -rf "$GTA2_DEVICE_LOCK"
+    print -r -- "pes13 run 2026-12-23 pid $other" > "$GTA2_DEVICE_LOCK.want"
+    zsh -f -c 'source "$1"; GTA2_PRIO_FILE=$2 device_lock "host test" 2 2>/dev/null' zsh "$REPO/tools/android/env.sh" $tmp/prio.txt \
+        && fail "a same-tier (pes13) fresh want did not go first"
+    rm -rf "$GTA2_DEVICE_LOCK"
+    print -r -- "someone wait 2026-12-21 pid $other" > "$GTA2_DEVICE_LOCK.want"
     old "$GTA2_DEVICE_LOCK.want"
     take || fail "a .want over 6 minutes old held the lock back"
     rm -rf "$GTA2_DEVICE_LOCK" "$GTA2_DEVICE_LOCK.want"
@@ -320,7 +338,7 @@ FAKE
     grep -q "am force-stop io.github.gta2recomp" "$tmp/dl/calls.log" || fail "device_unlock did not force-stop the app"
     grep -q "KEYCODE_HOME" "$tmp/dl/calls.log" || fail "device_unlock did not press HOME"
     kill $other 2>/dev/null
-    print "device_lock: the queue, the livelock rule, the 15-minute abandon rule, erik's lock, the heartbeat and the release"
+    print "device_lock: the queue, the priority tiers, the livelock rule, the 15-minute abandon rule, erik's lock, the heartbeat and the release"
 )
 
 # tablet_preflight and tablet_wake fail closed (M23): an awake tablet whose front app cannot be read, and
@@ -352,7 +370,7 @@ FAKE
     fake_adb_bin "$tmp/ln"
     export FAKE_DEV=$tmp/ln/dev PATH=$tmp/ln/bin:$PATH GTA2_DEVICE_LOCK=$tmp/ln.lock FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG=false
     mkdir "$GTA2_DEVICE_LOCK"
-    print -r -- "recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
+    print -r -- "gta2 recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
     fail() { print -r -- "launch args: FAIL, $*" >&2; exit 1 }
     print -l 'A=1' > "$tmp/ln.env"; print -l '--fps' '60' > "$tmp/ln.args"
     launch() { zsh "$REPO/tools/android/launch.sh" "$@" > "$tmp/ln.out" 2>&1 || fail "launch.sh $* exited $?: $(<$tmp/ln.out)"; }
