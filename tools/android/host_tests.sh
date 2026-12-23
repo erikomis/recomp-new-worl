@@ -376,14 +376,21 @@ FAKE
     launch() { zsh "$REPO/tools/android/launch.sh" "$@" > "$tmp/ln.out" 2>&1 || fail "launch.sh $* exited $?: $(<$tmp/ln.out)"; }
     launch "$tmp/ln.env" "$tmp/ln.args"
     cmp -s "$FAKE_DEV/args.txt" "$tmp/ln.args" || fail "args.txt is not the ARGSFILE"
-    cmp -s "$FAKE_DEV/env.txt" "$tmp/ln.env" || fail "env.txt is not the ENVFILE"
+    [[ $(<$FAKE_DEV/env.txt) == $'A=1\nGTA_AUDIO_MUTE=1' ]] || fail "env.txt is not the ENVFILE plus GTA_AUDIO_MUTE=1: $(<$FAKE_DEV/env.txt)"
     grep -q 'launched pid 4242' "$tmp/ln.out" || fail "no launched pid line"
     launch "$tmp/ln.env"
     [[ ! -e $FAKE_DEV/args.txt ]] || fail "a stale args.txt survived a launch with no ARGSFILE"
     [[ -e $FAKE_DEV/env.txt ]] || fail "env.txt missing"
     print x > "$FAKE_DEV/args.txt"
     launch
-    [[ ! -e $FAKE_DEV/args.txt && ! -e $FAKE_DEV/env.txt ]] || fail "a launch with no files left env.txt or args.txt"
+    [[ ! -e $FAKE_DEV/args.txt ]] || fail "a launch with no ARGSFILE left args.txt"
+    [[ $(<$FAKE_DEV/env.txt) == GTA_AUDIO_MUTE=1 ]] || fail "a launch with no files is not muted: $(<$FAKE_DEV/env.txt 2>/dev/null)"
+    print -l 'A=1' 'GTA_AUDIO_MUTE=' > "$tmp/ln.env2"; launch "$tmp/ln.env2"
+    [[ $(<$FAKE_DEV/env.txt) == $'A=1\nGTA_AUDIO_MUTE=1' ]] || fail "an ENVFILE's own GTA_AUDIO_MUTE line was not replaced"
+    GTA2_TEST_SOUND=1 launch "$tmp/ln.env"
+    cmp -s "$FAKE_DEV/env.txt" "$tmp/ln.env" || fail "GTA2_TEST_SOUND=1 did not push the ENVFILE as it is"
+    print x > "$FAKE_DEV/args.txt"; GTA2_TEST_SOUND=1 launch
+    [[ ! -e $FAKE_DEV/args.txt && ! -e $FAKE_DEV/env.txt ]] || fail "a GTA2_TEST_SOUND launch with no files left env.txt or args.txt"
     rc=0; zsh "$REPO/tools/android/launch.sh" "$tmp/ln.env" "$tmp/no-such" >/dev/null 2>&1 || rc=$?
     (( rc == 1 )) || fail "a missing ARGSFILE gave exit $rc, not 1"
     rm -f "$tmp/ln/awake"; : > "$tmp/ln/calls.log"
@@ -392,7 +399,7 @@ FAKE
     ! grep -q 'am start' "$tmp/ln/calls.log" || fail "the game was started on a sleeping tablet"
     rm -f "$tmp/ln/awake"; FAKE_KG=true; rc=0; zsh "$REPO/tools/android/launch.sh" "$tmp/ln.env" >/dev/null 2>&1 || rc=$?
     (( rc == 2 )) || fail "a keyguard that stays up gave exit $rc, not 2"
-    print "launch.sh ARGSFILE: pushed and read back, deleted when not given; no start on a sleeping or locked tablet"
+    print "launch.sh ARGSFILE: pushed and read back, deleted when not given; every test run muted (GTA2_TEST_SOUND=1 keeps sound); no start on a sleeping or locked tablet"
 )
 
 # session.sh against the fake adb: the cleanup read-back, the fail-closed preflight and the exit hook.

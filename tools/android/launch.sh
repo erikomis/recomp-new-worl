@@ -7,6 +7,10 @@
 # on the tablet (without ENVFILE, files/env.txt; without ARGSFILE,
 # files/args.txt), so no test variable or argument lingers. Starts io.github.gta2recomp/.GTA2Activity and
 # prints "launched pid <n>". tools/android/stop.sh ends a test run.
+# Test runs are silent (the owner's rule, 2026-12-23): the env.txt pushed always holds GTA_AUDIO_MUTE=1
+# (added to ENVFILE's copy, or alone without one); the game logs "MIXER: muted (GTA_AUDIO_MUTE)" and still
+# loads and mixes its sounds, so the log shows the audio working. GTA2_TEST_SOUND=1 leaves it out (a test
+# of the sound itself). stop.sh deletes env.txt, so the owner's own start from the icon keeps its sound.
 # Runs only inside a device sequence that holds env.sh's device_lock (and has
 # passed smoke.sh's "who is in front" preflight): without the lock it exits 2
 # before touching the tablet, as key.sh, shot.sh and pad.sh do.
@@ -41,6 +45,12 @@ push() {
     done
     (( same )) || { print -u2 "launch: files/$name on the tablet is not $file"; exit 1 }
 }
+if [[ ${GTA2_TEST_SOUND:-0} != 1 ]]; then
+    muted=$(mktemp -t gta2-env); trap 'rm -f "$muted"' EXIT
+    [[ -n $envfile ]] && grep -v '^[[:space:]]*GTA_AUDIO_MUTE=' "$envfile" > "$muted" || true
+    print "GTA_AUDIO_MUTE=1" >> "$muted"
+    envfile=$muted
+fi
 push env.txt "$envfile"
 push args.txt "$argsfile"
 # The pid from ActivityManager's "Start proc <pid>:io.github.gta2recomp/..." line, logged from this start on:

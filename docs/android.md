@@ -74,6 +74,12 @@ in front" preflight; without the lock they exit 2 before touching the tablet.
 
 ### Rules for sharing the tablet
 
+- **Silent tests (the owner's rule, 2026-12-23).** `launch.sh` always pushes
+  `GTA_AUDIO_MUTE=1` in `files/env.txt`. The game still loads and mixes its
+  sounds and logs `MIXER: muted (GTA_AUDIO_MUTE)`, so the log is where to check
+  that the audio works. `GTA2_TEST_SOUND=1` leaves the mute out, for a test of
+  the sound itself. `stop.sh` deletes `env.txt`, so a start from the icon keeps
+  its sound.
 - **Device lock.** Every device sequence takes a mkdir lock,
   `/Users/Shared/r1android/device-HND2UPL6.lock`, shared with the other port's
   tests (AN4). These are the rules every session on the tablet follows (Erik's,
