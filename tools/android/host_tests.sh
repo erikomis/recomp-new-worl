@@ -34,6 +34,9 @@
 # 15. vkh_transient's ring against a mock timeline (tests/android/vkh_ring_test.c,
 #     Homebrew's Vulkan headers): the timeline is asked only when the cached done
 #     value says the ring is full, and no allocation overlaps bytes the GPU may read.
+# 16. d3ddll's corner lighting in C (src/macos/gta2_light_native.c) against the lifted
+#     sub_00E02A80 built at -O0 and -O2, with the tablet's defines (the guest at the Mac's base)
+#     (tests/gta2_light_native_test.c), when the lift is here.
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -55,6 +58,20 @@ cc -std=c17 -Wall -Wextra -Werror -DGTA2_PAD_PARSE_ONLY -I "$REPO/src/android" \
 cc -std=c17 -Wall -Wextra -Werror -I "$REPO/src/android" -I /opt/homebrew/include \
     "$REPO/tests/android/vkh_ring_test.c" -o "$tmp/vkh_ring_test"
 "$tmp/vkh_ring_test"
+if [[ -d "$REPO/src/recomp/gen_d3ddll" ]]; then
+    lightdefs=(-DRECOMP_RETADDR=0u -DRECOMP_MEM_BASE=0x100000000000ull -DRECOMP_LOCAL_REGS -DRECOMP_TRACE
+               -fno-strict-aliasing -fwrapv -I "${PCRECOMP:-/Users/erik-martins/Desktop/pcrecomp}/runtime/recomp32" -I "$REPO/src/macos")
+    for o in o0 o2; do
+        python3 -I "$REPO/tools/extract_lifted_fn.py" "$REPO/src/recomp/gen_d3ddll" sub_00E02A80 lifted_light_$o "$tmp/lifted_light_$o.c"
+        cc -c -${o:u} -w $lightdefs "$tmp/lifted_light_$o.c" -o "$tmp/lifted_light_$o.o"
+    done
+    cc -c -O2 -ffp-contract=off -Wall -Wextra -Werror $lightdefs "$REPO/src/macos/gta2_light_native.c" -o "$tmp/light_native.o"
+    cc -O1 -Wall -Wextra -Werror $lightdefs "$REPO/tests/gta2_light_native_test.c" "$tmp/light_native.o" \
+        "$tmp/lifted_light_o0.o" "$tmp/lifted_light_o2.o" -o "$tmp/light_native_test"
+    "$tmp/light_native_test" 20000 2
+else
+    print "corner lighting: no lift in src/recomp/gen_d3ddll, not checked"
+fi
 
 # The touch overlay's layout: plain Java, compiled with the JDK the APK's javac uses (tools/android/package_apk.sh).
 (

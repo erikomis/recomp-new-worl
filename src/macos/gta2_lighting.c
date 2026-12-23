@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "win32hle.h"
+#include "gta2_light_native.h"
 
 extern int hle_metal_pixel_lights;
 void hle_metal_lights(int n, const float (*l)[12], float ambient);
@@ -135,6 +136,11 @@ void gta2_light_done(void) {
 }
 
 void gta2_lighting_report(void) {
+    const gta2_light_native_stats_t *ns = gta2_light_native_stats();
+    if (ns->calls || ns->lifted)
+        fprintf(stderr, "[light] corners: %llu calls lit in C (gta2_light_native.c), %llu by the lifted code; "
+                "%llu lights skipped for a whole polygon\n", (unsigned long long)ns->calls,
+                (unsigned long long)ns->lifted, (unsigned long long)ns->culled);
     if (g_check > 0 && g_checked)
         fprintf(stderr, "[light] check: %llu corner channels against d3ddll's, %llu off by 1, %llu by more (worst %d)\n",
                 (unsigned long long)g_checked, (unsigned long long)g_off1, (unsigned long long)g_off_more, g_worst);

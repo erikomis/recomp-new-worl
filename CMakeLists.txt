@@ -199,6 +199,7 @@ if(APPLE)
             src/macos/gta2_version_hle.c
             src/macos/gta2_hd.c
             src/macos/gta2_lighting.c
+            src/macos/gta2_light_native.c
             src/macos/gta_keys.c
             src/macos/gta_hooks.c
             src/macos/gta_menu.c
@@ -223,6 +224,8 @@ if(APPLE)
         set_source_files_properties(src/macos/gta2_gamma.c PROPERTIES COMPILE_OPTIONS "-O2")
         # The 3D view's map: its change check hashes the 256 chunks every world tick on the game's thread.
         set_source_files_properties(src/macos/gta2_view3d_map.c PROPERTIES COMPILE_OPTIONS "-O2")
+        # d3ddll's corner lighting, bit for bit the lifted code: no fused multiply-add (the pragma says so too).
+        set_source_files_properties(src/macos/gta2_light_native.c PROPERTIES COMPILE_OPTIONS "-O2;-ffp-contract=off")
         if(WITH_FFMPEG)
             target_compile_definitions(gta2 PRIVATE HLE_WITH_FFMPEG)
             target_link_libraries(gta2 PRIVATE PkgConfig::FFMPEG)
@@ -548,6 +551,29 @@ if(APPLE)
             target_link_libraries(gta2_view3d_radar_test PRIVATE m)
             add_test(NAME gta2_view3d_radar COMMAND gta2_view3d_radar_test)
             set_tests_properties(gta2_view3d_radar PROPERTIES ENVIRONMENT "GTA_AUDIO_MUTE=1;ASAN_OPTIONS=abort_on_error=0")
+            # d3ddll's corner lighting in C against the lifted sub_00E02A80, copied out of the lift and built at -O0 (as
+            # here) and -O2 (as on the tablet): every byte of guest memory, the registers, flags and x87 state.
+            set(_light_gen "${CMAKE_BINARY_DIR}/light-lifted")
+            foreach(_o O0 O2)
+                string(TOLOWER ${_o} _ol)
+                add_custom_command(OUTPUT "${_light_gen}/lifted_light_${_ol}.c"
+                    COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_SOURCE_DIR}/tools/extract_lifted_fn.py"
+                        "${CMAKE_SOURCE_DIR}/src/recomp/gen_d3ddll" sub_00E02A80 lifted_light_${_ol}
+                        "${_light_gen}/lifted_light_${_ol}.c"
+                    DEPENDS "${CMAKE_SOURCE_DIR}/tools/extract_lifted_fn.py" ${D3DDLL_RECOMP_SOURCES}
+                    COMMENT "The lifted sub_00E02A80 for gta2_light_native_test (-${_o})")
+                set_source_files_properties("${_light_gen}/lifted_light_${_ol}.c" PROPERTIES
+                    COMPILE_OPTIONS "-${_o};-w;-fno-strict-aliasing;-fwrapv")
+            endforeach()
+            add_executable(gta2_light_native_test tests/gta2_light_native_test.c src/macos/gta2_light_native.c
+                "${_light_gen}/lifted_light_o0.c" "${_light_gen}/lifted_light_o2.c")
+            target_include_directories(gta2_light_native_test PRIVATE src/macos)
+            target_compile_definitions(gta2_light_native_test PRIVATE
+                RECOMP_RETADDR=0u RECOMP_MEM_BASE=0x100000000000ull RECOMP_LOCAL_REGS RECOMP_TRACE)
+            target_compile_options(gta2_light_native_test PRIVATE -fno-strict-aliasing -fwrapv)
+            set_source_files_properties(tests/gta2_light_native_test.c PROPERTIES COMPILE_OPTIONS "-O1")
+            target_link_libraries(gta2_light_native_test PRIVATE m)
+            add_test(NAME gta2_light_native COMMAND gta2_light_native_test 40000 1)
             add_test(NAME gta2_hd_pack COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_SOURCE_DIR}/tools/test_gta2_hd_pack.py")
             # GTA III Xbox disc reader (XDVDFS, IMG, LZO1X); the real-disc part runs when GTA3_XBOX_ISO names the user's own image.

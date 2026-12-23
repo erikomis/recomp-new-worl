@@ -1230,6 +1230,41 @@ original.
 | Lógica | Ticks iguais nas duas cenas, inclusive o `rand` |
 | 4K a 120 FPS, Remastered | 120,0 exibidos/s, p99 8,7 ms. "GPU por flip" do log: cantos 7,9 ms; por pixel sem máscara 10,4 ms; com máscara 8,45 ms (medida imprecisa, veja o bloom) |
 
+**A iluminação dos cantos em C (2026-12-23).** `sub_00E02A80` era a função
+mais cara da thread do jogo no tablet (17,7% a pé, 23,1% dirigindo:
+`work/android/perf-drive-2026-12-22/REPORT.md`): todos os registros de luz
+para cada canto, pela pilha x87 de oito registradores do lift.
+`src/macos/gta2_light_native.c` faz a mesma conta, bit a bit: as mesmas
+operações em double na mesma ordem (o modelo do lift: cada operação
+arredondada a double, cada `fst` a float, o `fistp` pelo RC da palavra de
+controle), sem FMA, e deixa o mesmo estado: as cores, o quadro da pilha
+inteiro (locais, registradores salvos e os argumentos que ela reaproveita),
+eax/ecx/edx, esp, as flags, os registradores x87 como o empurra-e-puxa deixa,
+o traço de entrada e a contagem de laços com o yield. Duas economias exatas:
+as luzes do tipo 1 lidas uma vez por chamada, e uma luz cuja esfera não
+alcança nenhum canto pulada no polígono inteiro (fora do alcance o lift não
+soma nada, nem +0; o teste é um limite inferior de d² feito com as mesmas
+operações a partir da caixa dos cantos, desligado com NaN ou infinito).
+Leiaute que ela não pode garantir (cores ou quadro sobre o que a função lê,
+mais de 1024 registros, entrada por alias) fica com o lift;
+`GTA2_LIGHT_LIFTED=1` desliga. A chamada é uma edição do
+`patch_gen_gta2.py` no topo do corpo levantado.
+
+`tests/gta2_light_native_test.c` (ctest `gta2_light_native` e o passo 16 de
+`tools/android/host_tests.sh`) copia o corpo levantado
+(`tools/extract_lifted_fn.py`), compila em -O0 (como o Mac) e -O2 (como o
+tablet), e compara byte a byte 1 MB de memória do convidado, registradores,
+flags e estado x87, em casos aleatórios e de borda (0, negativos e até 1024
+registros, d² = raio² exato, f = 0 exato, a soma de d² cuja ordem decide o
+alcance, zeros com sinal, subnormais, infinitos, NaN, todo modo de
+arredondamento, o yield no último laço). Sem NaN na entrada os três
+resultados são idênticos. Com NaN na entrada o próprio lift não é
+reprodutível: o ARM devolve o NaN do primeiro operando e o compilador pode
+trocar os operandos (e em -O2 apagar o float → double → float que silencia
+um NaN sinalizador), então -O0 e -O2 deixam NaNs diferentes no quadro da
+pilha (e, por um NaN de posição que vira índice da tabela de raiz, até uma
+cor); ali o teste aceita o valor de qualquer um dos dois builds.
+
 Limites:
 
 - **Postes, faróis, sirenes e explosões:** nas cenas testadas há até 25

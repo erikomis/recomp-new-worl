@@ -166,6 +166,14 @@ D3DDLL_EDITS.append(
     ("RECOMP_CALL(sub_00E061D0); /* 0x00E02939: call 0xe061d0 */",
      "{ extern void gta2_hd_upload_begin(uint32_t, uint32_t); gta2_hd_upload_begin(esi, edi); } RECOMP_CALL(sub_00E061D0); "
      "{ extern void gta2_hd_upload_end(void); gta2_hd_upload_end(); } /* 0x00E02939: call 0xe061d0 */"))
+# d3ddll's corner lighting (sub_00E02A80) in plain C, bit for bit the lifted
+# code (src/macos/gta2_light_native.c, tests/gta2_light_native_test.c): it
+# does the call and returns, or returns 0 and the lifted body runs it
+# (GTA2_LIGHT_LIFTED=1, an alias entry, or a layout it cannot keep). The
+# test copies the body out of the lift without this line
+# (tools/extract_lifted_fn.py).
+D3DDLL_EDITS.append(("void sub_00E02A80(void) {",
+                     "void sub_00E02A80(void) { { extern int gta2_light_native(void); if (gta2_light_native()) return; }"))
 # --hd-pack: a descriptor's palette changed, locked for writing, or freed.
 for _fn in ("sub_00E03FC0", "sub_00E03F70", "sub_00E03D00"):
     D3DDLL_EDITS.append(("void %s(void) {" % _fn,

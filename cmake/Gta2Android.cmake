@@ -293,6 +293,7 @@ set(GTA2_ANDROID_HOST_SOURCES
     src/macos/gta2_version_hle.c
     src/macos/gta2_hd.c
     src/macos/gta2_lighting.c
+    src/macos/gta2_light_native.c
     src/macos/gta_keys.c
     src/macos/gta_hooks.c
     src/macos/gta_menu.c
@@ -334,6 +335,8 @@ target_compile_options(gta2_android PRIVATE -fno-strict-aliasing -fwrapv)
 set_source_files_properties(${GTA2_RECOMP_SOURCES} ${DMAVIDEO_RECOMP_SOURCES} ${D3DDLL_RECOMP_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-O2;-w;-fno-strict-aliasing;-fwrapv;-g0")
 set_source_files_properties(src/macos/gta2_gamma.c src/macos/gta2_view3d_map.c PROPERTIES COMPILE_OPTIONS "-O2")
+# d3ddll's corner lighting, bit for bit the lifted code: no fused multiply-add (the pragma says so too).
+set_source_files_properties(src/macos/gta2_light_native.c PROPERTIES COMPILE_OPTIONS "-O2;-ffp-contract=off")
 # gta2_main.c unchanged: its main() is gta2_host_main, which the app's SDL entry calls (Task 2).
 set_source_files_properties(src/macos/gta2_main.c PROPERTIES
     COMPILE_DEFINITIONS "main=gta2_host_main;SDL_MAIN_HANDLED")
