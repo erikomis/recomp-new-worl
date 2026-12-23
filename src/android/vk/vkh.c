@@ -730,8 +730,15 @@ void *vkh_transient(vkh_cmd_t *c, size_t n, size_t align, VkBuffer *buf, VkDevic
             if (pos % size + n > size) pos = (pos / size + 1) * size;   /* never across the end */
             uint64_t lo;
             vkh_cmd_t *oldest;
-            timeline_now();
-            if (!ring_low(&lo, &oldest) || pos + n - lo <= size) {
+            /* First against the done value already seen: it only lags the GPU, so a command buffer it
+             * counts as running may be done, never the reverse, and lo can only be too low. A fit here
+             * is a fit. Only a miss asks the timeline (a kernel call) and looks again. */
+            int fits = !ring_low(&lo, &oldest) || pos + n - lo <= size;
+            if (!fits && oldest) {
+                timeline_now();
+                fits = !ring_low(&lo, &oldest) || pos + n - lo <= size;
+            }
+            if (fits) {
                 if (c->ring_lo == UINT64_MAX) c->ring_lo = pos;
                 g.ring.head = pos + n;
                 *buf = vkh_buf_handle(g.ring.buf);

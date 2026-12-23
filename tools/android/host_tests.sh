@@ -31,6 +31,9 @@
 #     (tests/android/parity_check_test.py).
 # 14. The two 3D views call the same shared helpers (tests/android/view3d_shared_test.py):
 #     a helper the Mac's view calls and the tablet's does not is a gap.
+# 15. vkh_transient's ring against a mock timeline (tests/android/vkh_ring_test.c,
+#     Homebrew's Vulkan headers): the timeline is asked only when the cached done
+#     value says the ring is full, and no allocation overlaps bytes the GPU may read.
 set -eu
 REPO=${0:A:h:h:h}
 
@@ -49,6 +52,9 @@ cc -std=c17 -Wall -Wextra -Werror -DGTA2_PAD_PARSE_ONLY -I "$REPO/src/android" \
     "$REPO/tests/android/android_pad_test.c" "$REPO/src/android/gta2_android_pad.c" \
     -o "$tmp/android_pad_test"
 "$tmp/android_pad_test"
+cc -std=c17 -Wall -Wextra -Werror -I "$REPO/src/android" -I /opt/homebrew/include \
+    "$REPO/tests/android/vkh_ring_test.c" -o "$tmp/vkh_ring_test"
+"$tmp/vkh_ring_test"
 
 # The touch overlay's layout: plain Java, compiled with the JDK the APK's javac uses (tools/android/package_apk.sh).
 (
