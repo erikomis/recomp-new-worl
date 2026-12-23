@@ -162,6 +162,11 @@ GTA1 and GTA2 as two games, asks for your copy as the `game` input, runs
 `Play.cmd` / `play.sh`. The launcher reads it only from a release: the release
 zip must carry it at the top, next to `Setup.cmd`, `setup.sh`, `Play.cmd`,
 `play.sh` and the sources the setup builds from. GTA2 builds on macOS only.
+The releases it reads are this fork's,
+[erikomis/recomp-new-worl](https://github.com/erikomis/recomp-new-worl/releases):
+`GTA-Recomp-v<version>-macos-arm64.zip` and `-windows-x64.zip`, each the
+tracked sources (no game files) with `recomplauncher.json` on top, made by
+`tools/release_zips.sh <version>`.
 
 ### The setup script
 

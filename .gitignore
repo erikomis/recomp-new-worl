@@ -71,3 +71,4 @@ Grand Theft Auto (Repack) v2/
 # GTA2 on Android: the NDK build (tools/android/build.sh) and its lock
 build-android/
 build-android.lock
+dist/

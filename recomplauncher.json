@@ -2,7 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "Grand Theft Auto",
-  "repo": "sp00nznet/gta",
+  "repo": "erikomis/recomp-new-worl",
   "inputs": [
     {
       "id": "game",
