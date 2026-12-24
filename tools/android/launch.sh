@@ -1,8 +1,9 @@
 #!/bin/zsh
 # GTA2 on Android (docs/android.md): a fresh start of the app on the tablet.
 #   zsh tools/android/launch.sh [ENVFILE [ARGSFILE]]
-# Wakes the screen and goes HOME (never force-stopping another app), force-
-# stops this app, then pushes ENVFILE as files/env.txt and ARGSFILE as
+# Wakes the screen and goes HOME, force-stops this app and the other recomp
+# games a last lock holder may have left running (env.sh's stop_other_recomp:
+# never Punisher, the toolchain or a non-recomp app), then pushes ENVFILE as files/env.txt and ARGSFILE as
 # files/args.txt, each read back until it matches; a file not given is deleted
 # on the tablet (without ENVFILE, files/env.txt; without ARGSFILE,
 # files/args.txt), so no test variable or argument lingers. Starts io.github.gta2recomp/.GTA2Activity and
@@ -27,6 +28,7 @@ device_lock_held || exit 2
 line=$(tablet_wake) || { print -u2 -r -- "launch: $line"; exit 2 }   # a game started on a sleeping screen stops at boot
 $ADB shell input keyevent KEYCODE_HOME </dev/null
 $ADB shell am force-stop $PKG </dev/null
+stop_other_recomp
 
 # push NAME FILE: FILE as files/NAME on the tablet, or files/NAME deleted when FILE is empty. files/ exists
 # only once the app has run: made here. exec-in gives back no exit code, and it can return before cat on

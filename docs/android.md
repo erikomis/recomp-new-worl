@@ -107,7 +107,13 @@ in front" preflight; without the lock they exit 2 before touching the tablet.
 - **Never interrupt another app.** A run starts only when the tablet is asleep or
   dozing, or when this app or the launcher is in front. With another app in
   front of an awake tablet, the smoke waits up to 9 minutes, then ends with
-  `SMOKE FAIL: tablet in use` (AN5). It goes HOME, never force-stops others.
+  `SMOKE FAIL: tablet in use` (AN5). It goes HOME, never force-stops others,
+  with one exception: under our lock, another recomp game (a package name with
+  `recomp` or `erikomis`, except `com.recomp.toolchain` and
+  `io.github.erikomis.punisher`) is a leftover of the last holder. The
+  preflight force-stops it when it is in front, and `launch.sh` force-stops
+  the rest before `am start`. A leftover in front keeps the surface from the
+  next game; a whole hold was lost that way on 2026-12-24.
 - **No test variable survives.** `stop.sh` deletes `env.txt`, `args.txt`,
   `pad.txt` and `pad.tmp`; `launch.sh` without an env file deletes `env.txt` and
   `args.txt`; `smoke.sh` calls `stop.sh` from an exit trap, and after its own

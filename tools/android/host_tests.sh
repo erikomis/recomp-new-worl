@@ -280,13 +280,16 @@ case "$*" in
 "shell run-as io.github.gta2recomp sh -c '[ "*) t=$(printf '%s' "$*" | sed -n "s/.*\[ \(-[a-z]\) files\/\([^ ]*\) \].*/\1 \2/p")
     if test ${t%% *} "$FAKE_DEV/${t#* }"; then echo yes; else echo no; fi ;;
 "shell pm path"*) echo "package:/data/app/x/base.apk" ;;
+"shell pm list packages") printf 'package:%s\n' io.github.gta2recomp com.recomp.toolchain io.github.erikomis.punisher \
+    com.erikomis.pes13 org.x.r2recomp com.android.chrome ;;
+"shell am force-stop "*) [ "$4" = "${FAKE_TOP%%/*}" ] && touch "$FAKE_DEV/../top.stopped" ;;
 "shell pidof"*) echo 4242 ;;
 "shell cmd package list packages"*) echo "package:io.github.gta2recomp uid:10321" ;;
 "shell date"*) echo "01-01 00:00:00.000" ;;
 "shell am start"*) echo "Starting: Intent" ;;
 "shell input keyevent KEYCODE_WAKEUP") [ -n "$FAKE_NOWAKE" ] || touch "$FAKE_DEV/../awake" ;;
 "shell dumpsys power") if [ -f "$FAKE_DEV/../awake" ]; then echo "  mWakefulness=Awake"; else echo "  mWakefulness=$FAKE_WAKE"; fi ;;
-"shell dumpsys activity activities") top=$FAKE_TOP; [ -z "$top" ] && [ -f "$FAKE_DEV/../awake" ] && top=com.launcher/.Home
+"shell dumpsys activity activities") top=$FAKE_TOP; [ -f "$FAKE_DEV/../top.stopped" ] && top=com.launcher/.Home; [ -z "$top" ] && [ -f "$FAKE_DEV/../awake" ] && top=com.launcher/.Home
     [ -n "$top" ] && echo "  topResumedActivity=ActivityRecord{1 u0 $top t1}" ;;
 "shell dumpsys window") [ -n "$FAKE_KG" ] && echo "  isKeyguardShowing=$FAKE_KG" ;;
 "shell cmd package resolve-activity"*) echo "com.launcher/.Home" ;;
@@ -384,7 +387,20 @@ FAKE
     out=$(FAKE_WAKE=Asleep FAKE_TOP= FAKE_KG=false FAKE_NOWAKE=1 pf) && fail "a tablet that does not wake passed"
     [[ $out == "SMOKE FAIL: device asleep"* ]] || fail "no wake: '$out'"
     (( $(grep -c KEYCODE_WAKEUP "$tmp/pf/calls.log") >= 3 )) || fail "fewer than three wake-ups before giving up"
-    print "preflight: unreadable front app or keyguard and a tablet that stays asleep fail closed; asleep then woken, our app in front and no keyguard pass"
+    # Under our lock, another recomp game in front is force-stopped (the last holder's leftover), and the
+    # list of other recomp games never holds ours, the toolchain, Punisher or a non-recomp app.
+    export GTA2_DEVICE_LOCK=$tmp/pf.lock; mkdir "$GTA2_DEVICE_LOCK"
+    print -r -- "gta2 recomp-new-worl host test $(date '+%Y-%m-%d %H:%M:%S') pid $$" > "$GTA2_DEVICE_LOCK/owner"
+    : > "$tmp/pf/calls.log"; rm -f "$tmp/pf/top.stopped"
+    out=$(FAKE_WAKE=Awake FAKE_TOP=com.erikomis.pes13/.Main FAKE_KG=false pf) || fail "a leftover recomp game in front: '$out'"
+    grep -qx "shell am force-stop com.erikomis.pes13" "$tmp/pf/calls.log" || fail "the leftover recomp game in front was not force-stopped"
+    rm -f "$tmp/pf/top.stopped"
+    [[ $(zsh -f -c 'source "$1"; other_recomp_pkgs' zsh "$REPO/tools/android/env.sh" | tr '\n' ' ') == "com.erikomis.pes13 org.x.r2recomp " ]] \
+        || fail "other_recomp_pkgs: $(zsh -f -c 'source "$1"; other_recomp_pkgs' zsh "$REPO/tools/android/env.sh" | tr '\n' ' ')"
+    rm -rf "$GTA2_DEVICE_LOCK"; : > "$tmp/pf/calls.log"
+    zsh -f -c 'source "$1"; stop_other_recomp' zsh "$REPO/tools/android/env.sh"
+    ! grep -q force-stop "$tmp/pf/calls.log" || fail "stop_other_recomp force-stopped without the lock"
+    print "preflight: unreadable front app or keyguard and a tablet that stays asleep fail closed; asleep then woken, our app in front and no keyguard pass; under our lock a leftover recomp game in front is force-stopped (never Punisher or the toolchain), without it nothing"
 )
 
 # launch.sh ARGSFILE: files/args.txt on the tablet is ARGSFILE read back; without it a stale args.txt (and
@@ -401,6 +417,10 @@ FAKE
     cmp -s "$FAKE_DEV/args.txt" "$tmp/ln.args" || fail "args.txt is not the ARGSFILE"
     [[ $(<$FAKE_DEV/env.txt) == $'A=1\nGTA_AUDIO_MUTE=1' ]] || fail "env.txt is not the ENVFILE plus GTA_AUDIO_MUTE=1: $(<$FAKE_DEV/env.txt)"
     grep -q 'launched pid 4242' "$tmp/ln.out" || fail "no launched pid line"
+    grep -qx "shell am force-stop com.erikomis.pes13" "$tmp/ln/calls.log" && grep -qx "shell am force-stop org.x.r2recomp" "$tmp/ln/calls.log" \
+        || fail "launch.sh did not force-stop the other recomp games"
+    ! grep -qE "force-stop (com.recomp.toolchain|io.github.erikomis.punisher|com.android.chrome)" "$tmp/ln/calls.log" \
+        || fail "launch.sh force-stopped the toolchain, Punisher or a non-recomp app"
     launch "$tmp/ln.env"
     [[ ! -e $FAKE_DEV/args.txt ]] || fail "a stale args.txt survived a launch with no ARGSFILE"
     [[ -e $FAKE_DEV/env.txt ]] || fail "env.txt missing"
@@ -422,7 +442,7 @@ FAKE
     ! grep -q 'am start' "$tmp/ln/calls.log" || fail "the game was started on a sleeping tablet"
     rm -f "$tmp/ln/awake"; FAKE_KG=true; rc=0; zsh "$REPO/tools/android/launch.sh" "$tmp/ln.env" >/dev/null 2>&1 || rc=$?
     (( rc == 2 )) || fail "a keyguard that stays up gave exit $rc, not 2"
-    print "launch.sh ARGSFILE: pushed and read back, deleted when not given; every test run muted (GTA2_TEST_SOUND=1 keeps sound); no start on a sleeping or locked tablet"
+    print "launch.sh ARGSFILE: pushed and read back, deleted when not given; every test run muted (GTA2_TEST_SOUND=1 keeps sound); the other recomp games force-stopped first (never Punisher or the toolchain); no start on a sleeping or locked tablet"
 )
 
 # session.sh against the fake adb: the cleanup read-back, the fail-closed preflight and the exit hook.

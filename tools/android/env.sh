@@ -212,6 +212,23 @@ device_lock_held() {
 # Its progress goes to stderr, one "HH:MM:SS ..." line per step.
 #   line=$(tablet_preflight) || { print -r -- "$line"; exit 2 }
 _pf_say() { print -u2 -r -- "$(date +%H:%M:%S) $*" }
+
+# other_recomp_pkgs: the tablet's other recomp games, one per line: a package whose name has recomp or
+# erikomis in it, except com.recomp.toolchain, io.github.erikomis.punisher (a tablet rule: never touched)
+# and ours. stop_other_recomp force-stops each. Both run only while we hold the device lock: a recomp game
+# still running then is a leftover of the last holder (the owner's own use takes the "erik" lock), and in
+# front it keeps the surface from ours (R2's hold of 2026-12-24 was lost that way; PES's guard).
+other_recomp_pkgs() {
+    $ADB shell pm list packages </dev/null | tr -d '\r' | sed -n 's/^package://p' | grep -E 'recomp|erikomis' \
+        | grep -v toolchain | grep -vx io.github.erikomis.punisher | grep -vx "$PKG"
+}
+stop_other_recomp() {
+    local op
+    device_lock_held || return 0
+    for op in $(other_recomp_pkgs); do
+        $ADB shell am force-stop $op </dev/null
+    done
+}
 _pf_keyguard() { $ADB shell dumpsys window </dev/null | grep -o 'isKeyguardShowing=[a-z]*' | head -1 | cut -d= -f2 }
 tablet_preflight() {
     local state home wake top kg waited
@@ -228,6 +245,15 @@ tablet_preflight() {
         top=$($ADB shell dumpsys activity activities </dev/null | grep -m1 -E 'topResumedActivity|ResumedActivity' \
             | grep -oE '[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+' | head -1)
         _pf_say "tablet: ${wake:-unknown}, in front: ${top:-nothing}"
+        # Under our lock, a recomp game in front is the last holder's leftover: force-stopped, not waited for.
+        if [[ $wake == Awake && -n $top ]] && device_lock_held && other_recomp_pkgs | grep -qx "${top%%/*}"; then
+            _pf_say "${top%%/*} is a recomp game the last holder left in front: force-stopping it"
+            $ADB shell am force-stop ${top%%/*} </dev/null
+            sleep 2
+            top=$($ADB shell dumpsys activity activities </dev/null | grep -m1 -E 'topResumedActivity|ResumedActivity' \
+                | grep -oE '[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+' | head -1)
+            _pf_say "in front now: ${top:-nothing}"
+        fi
         if [[ -z $wake ]]; then
             print -r -- "SMOKE FAIL: device unavailable (dumpsys power gave no wakefulness)"
             return 2
