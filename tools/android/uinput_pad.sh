@@ -105,6 +105,8 @@ for (( i = 0; i < 20; i++ )); do
     listed && break
     sleep 0.25
 done
+# the pid line comes before the registration: read again when the pad was listed before the line was seen
+[[ -z $remote ]] && remote=$(sed -n 's/^remote pid \([0-9][0-9]*\).*/\1/p' "$out" | head -1)
 if ! listed; then
     print -u2 "uinput_pad: dumpsys input does not list $NAME 5 s after the registration; uinput said:"
     tr -d '\r' < "$out" >&2

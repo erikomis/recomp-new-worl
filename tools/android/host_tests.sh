@@ -266,6 +266,7 @@ fake_adb_bin() {
 #!/bin/sh
 shift 2   # -s SERIAL
 echo "$@" >> "$FAKE_DEV/../calls.log"
+[ -n "$FAKE_HANG" ] && exec sleep 30   # a call that never answers ("waiting for device")
 last=$(printf '%s' "$*" | grep -o 'files/[a-z0-9./-]*$' | sed 's|files/||')
 case "$1 $2" in
 "get-state ") echo device ;;
@@ -400,7 +401,11 @@ FAKE
     rm -rf "$GTA2_DEVICE_LOCK"; : > "$tmp/pf/calls.log"
     zsh -f -c 'source "$1"; stop_other_recomp' zsh "$REPO/tools/android/env.sh"
     ! grep -q force-stop "$tmp/pf/calls.log" || fail "stop_other_recomp force-stopped without the lock"
-    print "preflight: unreadable front app or keyguard and a tablet that stays asleep fail closed; asleep then woken, our app in front and no keyguard pass; under our lock a leftover recomp game in front is force-stopped (never Punisher or the toolchain), without it nothing"
+    # The adb watchdog: a call that never answers ends after GTA2_ADB_TIMEOUT s with SIGALRM (142).
+    zmodload zsh/datetime; t0=$EPOCHREALTIME; rc=0
+    FAKE_HANG=1 GTA2_ADB_TIMEOUT=1 zsh -f -c 'source "$1"; $ADB shell true' zsh "$REPO/tools/android/env.sh" || rc=$?
+    (( rc == 142 && EPOCHREALTIME - t0 < 10 )) || fail "a hung call gave exit $rc after $(( EPOCHREALTIME - t0 )) s, not 142 within 10 s"
+    print "preflight: unreadable front app or keyguard and a tablet that stays asleep fail closed; asleep then woken, our app in front and no keyguard pass; under our lock a leftover recomp game in front is force-stopped (never Punisher or the toolchain), without it nothing; a hung call ends after GTA2_ADB_TIMEOUT s"
 )
 
 # launch.sh ARGSFILE: files/args.txt on the tablet is ARGSFILE read back; without it a stale args.txt (and

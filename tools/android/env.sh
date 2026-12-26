@@ -15,8 +15,11 @@ export GTA2_ANDROID_SRC=${GTA2_ANDROID_SRC:-$HOME/Android/src}
 export GTA2_ANDROID_SERIAL=${GTA2_ANDROID_SERIAL:-HND2UPL6}
 # An array, so zsh runs it as a command with its words: $ADB shell ... or "${ADB[@]}" shell ...
 # (zsh does not split a scalar). Arrays are not exported: every script sources this file.
+# Every call has a watchdog (PES, 2026-12-25: one adb call sat 22 h in "waiting for device" while its run
+# held the device lock, and a heartbeat keeps a held lock fresh): perl's alarm survives the exec, so adb
+# ends with SIGALRM (exit 142) after GTA2_ADB_TIMEOUT seconds (600; push_data.sh's copy takes 3600).
 typeset -ga ADB
-ADB=(adb -s "$GTA2_ANDROID_SERIAL")
+ADB=(perl -e 'alarm shift; exec @ARGV or die "adb: $!\n"' "${GTA2_ADB_TIMEOUT:-600}" adb -s "$GTA2_ANDROID_SERIAL")
 export PKG=io.github.gta2recomp
 
 export GTA2_ANDROID_BUILD=${GTA2_ANDROID_BUILD:-$REPO/build-android}

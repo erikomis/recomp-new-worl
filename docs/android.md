@@ -114,6 +114,10 @@ in front" preflight; without the lock they exit 2 before touching the tablet.
   preflight force-stops it when it is in front, and `launch.sh` force-stops
   the rest before `am start`. A leftover in front keeps the surface from the
   next game; a whole hold was lost that way on 2026-12-24.
+- **No adb call hangs.** Every call goes through env.sh's `$ADB`, which ends it
+  after `GTA2_ADB_TIMEOUT` seconds (600; `push_data.sh` uses 3600) with exit 142. A
+  call left in "waiting for device" would otherwise keep a run, and its lock, alive
+  for hours (PES lost a day that way on 2026-12-25).
 - **No test variable survives.** `stop.sh` deletes `env.txt`, `args.txt`,
   `pad.txt` and `pad.tmp`; `launch.sh` without an env file deletes `env.txt` and
   `args.txt`; `smoke.sh` calls `stop.sh` from an exit trap, and after its own

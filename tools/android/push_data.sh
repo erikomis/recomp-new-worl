@@ -22,6 +22,7 @@
 # "push: ok, <MB> MB in files/gta2/game". It takes no focus: no device lock.
 set -eu
 setopt pipefail
+export GTA2_ADB_TIMEOUT=${GTA2_ADB_TIMEOUT:-3600}   # the game data goes in one call
 source "${0:A:h}/env.sh"
 here=${0:A:h}
 
